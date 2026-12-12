@@ -1769,4 +1769,202 @@ fn native_target_size_follows_the_window_for_every_layout() {
     assert_eq!(world_logical_size([1920, 1080], Pillarbox), [1280., 960.]);
     assert_eq!(world_logical_size([1920, 1080], Integer), [1280., 960.]);
     assert_eq!(world_logical_size([1920, 1080], Stretch), [1706.6666, 960.]);
+    assert_eq!(
+        world_logical_size([1920, 1080], FrameLayout::Widescreen),
+        [1706.6666, 960.]
+    );
+}
+
+#[test]
+fn frame_layout_widescreen_projection_and_retina_targets_preserve_vertical_fov() {
+    use crate::render_settings::FrameLayout::Widescreen;
+    let original =
+        openmt2001::camera::projection(53., 1., 3000., 1280, 960, [0., 1., 0., 1.]).unwrap();
+    // 4:3 stays bit-identical to Original.
+    let four_by_three = openmt2001::camera::projection_for_size(
+        53.,
+        1.,
+        3000.,
+        world_logical_size([1024, 768], Widescreen),
+        [0., 1., 0., 1.],
+    )
+    .unwrap();
+    assert_eq!(four_by_three.map(f32::to_bits), original.map(f32::to_bits));
+    assert_eq!(
+        physical_size(RenderScale::Native, Widescreen, [1024, 768], 8192),
+        [1024, 768]
+    );
+    // 16:10 (1440x900, 2560x1600, 3024x1964 @ 2x Retina, 1728x1117), 16:9, 21:9.
+    for window in [
+        [1440, 900],
+        [1728, 1117],
+        [2560, 1600],
+        [3024, 1964],
+        [1920, 1080],
+        [2560, 1440],
+        [3440, 1440],
+    ] {
+        let logical = world_logical_size(window, Widescreen);
+        let expected_aspect = window[0] as f32 / window[1] as f32;
+        assert!(
+            (logical[0] / logical[1] - expected_aspect).abs() < 1e-5,
+            "{window:?}: {logical:?}"
+        );
+        assert_eq!(logical[1], 960.);
+        let matrix =
+            openmt2001::camera::projection_for_size(53., 1., 3000., logical, [0., 1., 0., 1.])
+                .unwrap();
+        // Vertical FOV stays bit-identical to 4:3; horizontal FOV expands cleanly (Hor+).
+        assert_eq!(matrix[5].to_bits(), original[5].to_bits(), "{window:?}");
+        let expected_x = original[0] * (4. / 3.) / expected_aspect;
+        assert!(
+            (matrix[0] - expected_x).abs() < 1e-5,
+            "{window:?}: {} != {expected_x}",
+            matrix[0]
+        );
+        assert_eq!(
+            physical_size(RenderScale::Native, Widescreen, window, 8192),
+            window,
+            "{window:?}"
+        );
+    }
+}
+
+#[test]
+fn frame_layout_widescreen_retina_renders_full_world_square_ui_and_crisp_glyph_outline() {
+    use crate::render_settings::{FrameLayout::Widescreen, PresentFilter};
+    let _gpu = crate::gpu_test::guard();
+    let original = renderer(&_gpu);
+    let mut renderer = Renderer::from_device_with_scaled_stars(
+        original.device.clone(),
+        original.queue.clone(),
+        "widescreen retina crisp UI test".into(),
+        Some(LOGICAL_SIZE),
+        1,
+    );
+    renderer.set_aspect_ui(true);
+    renderer.set_ui_mmpx(true);
+    let presenter = OffscreenPresenter {
+        renderer: &renderer,
+        blit: Blit::with_filter(&renderer.device, COLOR_FORMAT, PresentFilter::SharpBilinear),
+        format: COLOR_FORMAT,
+    };
+    let rectangle = |[left, top, right, bottom]: [f32; 4]| {
+        let vertex = |x, y| [x, y, 0.5, 1., 1., 1., 0., 0.];
+        [
+            vertex(left, bottom),
+            vertex(right, bottom),
+            vertex(left, top),
+            vertex(left, top),
+            vertex(right, bottom),
+            vertex(right, top),
+        ]
+    };
+    let solid = |vertices, mode, rgba| TexturedDraw {
+        view_projection: None,
+        vertices,
+        specular: None,
+        diffuse_alpha: None,
+        light_keys: None,
+        mode,
+        width: 1,
+        height: 1,
+        rgba,
+        mipmaps: false,
+        secondary: None,
+    };
+    let identity = glam::Mat4::IDENTITY.to_cols_array();
+    let world_vertices = rectangle([-1., 1., 1., -1.]);
+    // 128x128 square inside the 1280x960 UI canvas.
+    let side = 128.0_f32;
+    let ui_left = -0.5_f32;
+    let ui_top = 0.5_f32;
+    let ui_vertices = rectangle([
+        ui_left,
+        ui_top,
+        ui_left + side * 2. / 1280.,
+        ui_top - side * 2. / 960.,
+    ]);
+    let world = renderer
+        .prepare(
+            &[solid(
+                &world_vertices,
+                SurfaceMode::StaticOpaque,
+                &[12, 180, 48, 255],
+            )],
+            identity,
+            None,
+        )
+        .unwrap();
+    let ui = renderer
+        .prepare(
+            &[solid(
+                &ui_vertices,
+                SurfaceMode::Overlay,
+                &[240, 20, 20, 255],
+            )],
+            identity,
+            None,
+        )
+        .unwrap();
+    // Exercise 16:10 (1440x900) and Retina 14" MacBook Pro aspect (1512x982 = half of 3024x1964).
+    for window in [[1440, 900], [1512, 982]] {
+        let frame = FrameTarget::for_scale(
+            &presenter,
+            &renderer,
+            RenderScale::Native,
+            Widescreen,
+            window,
+        );
+        assert_eq!(frame.physical_size(), window);
+        renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &world);
+        frame.finish_world(&renderer);
+        renderer.draw_overlay(&frame.color_view, &frame.depth_view, &ui);
+        let presented = presenter
+            .blit
+            .capture(
+                &renderer.device,
+                &renderer.queue,
+                &frame.binding,
+                window[0],
+                window[1],
+            )
+            .unwrap();
+        let pixel = |x: u32, y: u32| {
+            let at = ((y * window[0] + x) * 4) as usize;
+            &presented.rgba[at..at + 4]
+        };
+        // Both left and right widescreen wings show the 3D world with zero pillarbox bars.
+        assert_eq!(pixel(10, window[1] / 2), &[12, 180, 48, 255], "{window:?}");
+        assert_eq!(
+            pixel(window[0] - 11, window[1] / 2),
+            &[12, 180, 48, 255],
+            "{window:?}"
+        );
+        // The UI square stays square (undistorted) inside the whole-pixel 4:3 UI viewport.
+        let mut bounds = [window[0], window[1], 0, 0];
+        for (i, px) in presented.rgba.as_chunks::<4>().0.iter().enumerate() {
+            if px[0] > 200 && px[1] < 40 {
+                let (x, y) = (i as u32 % window[0], i as u32 / window[0]);
+                bounds = [
+                    bounds[0].min(x),
+                    bounds[1].min(y),
+                    bounds[2].max(x),
+                    bounds[3].max(y),
+                ];
+            }
+        }
+        let ui_w = bounds[2] + 1 - bounds[0];
+        let ui_h = bounds[3] + 1 - bounds[1];
+        assert!(
+            ui_w.abs_diff(ui_h) <= 1,
+            "{window:?}: UI square distorted {ui_w}x{ui_h}"
+        );
+        // Native SharpBilinear presentation is 1:1 with the rendered FrameTarget.
+        assert_eq!(
+            presented.rgba,
+            readback(&renderer, &frame.color),
+            "{window:?}: Native SharpBilinear must preserve exact rendered pixels"
+        );
+    }
 }

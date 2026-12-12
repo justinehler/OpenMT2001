@@ -399,6 +399,30 @@ pub struct MppModes {
     pub icons: [[f32; 4]; 4],
     pub header: [f32; 4],
 }
+/// Canonical 4:3 interface art bank dimensions for `layout`.
+/// In `Widescreen`, high-DPI/Retina and ultrawide windows (e.g. 3024x1964,
+/// 2560x1600, 1920x1080, 3440x1440) would otherwise divide the 1024x768 bank
+/// art by physical pixels, shrinking and squishing HUD tabs and buttons.
+/// Choosing the matching canonical 4:3 bank keeps bank-2 crispness and exact
+/// 1:1 icon proportions across every widescreen and Retina display.
+/// All legacy layouts retain the raw window dimensions unchanged.
+pub fn display_bank_size(
+    window: [u32; 2],
+    layout: crate::render_settings::FrameLayout,
+) -> [u32; 2] {
+    if layout != crate::render_settings::FrameLayout::Widescreen {
+        return window;
+    }
+    let [_, _, ui_w, ui_h] = crate::present::ui_rect(window, layout);
+    if ui_w >= 1024. || ui_h >= 768. {
+        [1024, 768]
+    } else if ui_w >= 800. || ui_h >= 600. {
+        [800, 600]
+    } else {
+        [640, 480]
+    }
+}
+
 /// Bank selection is 0x4c0e70; 0x4c71c0 makes 1280/1600 use the
 /// 640/800 divisors respectively.
 pub fn resolution_bank(display: [u32; 2]) -> (usize, [u32; 2]) {
@@ -1557,6 +1581,34 @@ mod tests {
                 );
                 assert!(icon[3] <= heading[1], "{display:?}: icon overlaps heading");
             }
+        }
+    }
+
+    #[test]
+    fn widescreen_display_bank_keeps_crisp_square_tabs_on_retina_and_ultrawide() {
+        use crate::render_settings::FrameLayout::{Pillarbox, Stretch, Widescreen};
+        let banks = [[25, 25], [31, 31], [39, 39]];
+        for window in [
+            [1024, 768],  // 4:3
+            [1440, 900],  // 16:10
+            [1728, 1117], // 16" MacBook Pro logical
+            [2560, 1600], // 16:10 Retina
+            [3024, 1964], // 14" MacBook Pro Retina (2x)
+            [1920, 1080], // 16:9
+            [2560, 1440], // 16:9 QHD
+            [3440, 1440], // 21:9 ultrawide
+            [3840, 2160], // 4K
+        ] {
+            let bank_display = super::display_bank_size(window, Widescreen);
+            assert_eq!(bank_display, [1024, 768], "{window:?}");
+            assert_eq!(super::resolution_bank(bank_display).0, 2);
+            assert_eq!(super::city_tab_dimensions(banks, bank_display), [24, 24]);
+        }
+        assert_eq!(super::display_bank_size([960, 600], Widescreen), [800, 600]);
+        assert_eq!(super::display_bank_size([640, 480], Widescreen), [640, 480]);
+        // Legacy layouts remain completely untouched.
+        for layout in [Stretch, Pillarbox] {
+            assert_eq!(super::display_bank_size([3024, 1964], layout), [3024, 1964]);
         }
     }
 

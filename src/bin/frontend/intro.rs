@@ -721,7 +721,7 @@ pub(crate) fn internal_pointer(
         return None;
     }
     let point = [(position[0] - x) / scale[0], (position[1] - y) / scale[1]];
-    let inside = if layout == crate::render_settings::FrameLayout::Aspect {
+    let inside = if layout.preserves_ui_aspect_over_world() {
         point[0] <= 1280. && point[1] <= 960.
     } else {
         point[0] < 1280. && point[1] < 960.
@@ -733,7 +733,7 @@ pub(crate) fn internal_pointer(
     }
 }
 
-/// Picking retains the full-window stretch mapping in aspect mode.
+/// Picking retains the full-window stretch mapping in aspect and widescreen modes.
 pub(crate) fn world_pointer(
     position: [f64; 2],
     size: [u32; 2],
@@ -742,11 +742,10 @@ pub(crate) fn world_pointer(
     internal_pointer(
         position,
         size,
-        match layout {
-            crate::render_settings::FrameLayout::Aspect => {
-                crate::render_settings::FrameLayout::Stretch
-            }
-            other => other,
+        if layout.preserves_ui_aspect_over_world() {
+            crate::render_settings::FrameLayout::Stretch
+        } else {
+            layout
         },
     )
 }
@@ -2359,8 +2358,7 @@ impl Intro {
         if let Some(profile) = &presenter.frame_profile {
             renderer.submission_profile = Some(profile.renderer_hook());
         }
-        renderer
-            .set_aspect_ui(settings.frame_layout == crate::render_settings::FrameLayout::Aspect);
+        renderer.set_aspect_ui(settings.frame_layout.preserves_ui_aspect_over_world());
         renderer.set_ui_mmpx(settings.ui_filter == crate::render_settings::UiFilter::Mmpx2x);
         let software_cursor = assets
             .cursors
@@ -2549,7 +2547,7 @@ impl Intro {
     pub(crate) fn capabilities(&self) -> openmt2001::executable::notice::Report {
         self.assets.inputs.capabilities.clone()
     }
-    fn present_frame(&self, presenter: &Presenter) -> Result<(), String> {
+    fn present_frame(&mut self, presenter: &Presenter) -> Result<(), String> {
         self.content_notice.draw(
             &self.assets.inputs.capabilities,
             self.started.elapsed().as_secs(),
@@ -2606,13 +2604,24 @@ impl Intro {
             self.inspection_cursor_kind(),
         ) && let (Some(cursor), Some(pointer)) = (&self.software_cursor, pointer)
         {
-            cursor.draw(
-                &self.renderer,
-                &self.frame_target.color_view,
-                &self.frame_target.depth_view,
-                kind,
-                pointer,
-            )?;
+            if self.frame_layout == crate::render_settings::FrameLayout::Widescreen {
+                cursor.draw_widescreen(
+                    &mut self.renderer,
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
+                    kind,
+                    pointer,
+                    self.frame_target.physical_size(),
+                )?;
+            } else {
+                cursor.draw(
+                    &self.renderer,
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
+                    kind,
+                    pointer,
+                )?;
+            }
         }
 
         // Recorded overlay passes must reach the queue before the presenter's own submit.

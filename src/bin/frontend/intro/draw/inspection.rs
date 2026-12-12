@@ -11,7 +11,10 @@ impl Intro {
             let interface_input = view.interface_input_enabled();
             let size = presenter.window.inner_size();
             if let Some(menu) = &mut self.menu
-                && menu.update_city_header([size.width, size.height])
+                && menu.update_city_header(crate::ui::display_bank_size(
+                    [size.width, size.height],
+                    self.frame_layout,
+                ))
             {
                 view.utility_report.dirty = true;
                 if let Some(locator) = &mut view.locator {

@@ -1,7 +1,8 @@
 //! Opt-in engine settings; legacy engine.ini is a read-only fallback.
 //!
 //! Values use lowercase names: `preset = original|enhanced|custom`,
-//! `frame_layout = stretch|pillarbox|aspect|integer` (Original and Enhanced default to stretch),
+//! `frame_layout = stretch|pillarbox|aspect|widescreen|integer` (Original defaults to stretch;
+//! Enhanced defaults to widescreen),
 //! `render_scale = native|fixed|0.5..=2.0` (Original and Enhanced default to native: the world is
 //! rasterised at the window's own size like the original; `fixed` is the engine's 1280x960 target),
 //! `msaa = 1|2|4|8`,
@@ -33,7 +34,20 @@ macro_rules! named_values {
 }
 named_values!(WindowMode { Windowed => "windowed", Borderless => "borderless" });
 named_values!(Preset { Original => "original", Enhanced => "enhanced", Custom => "custom" });
-named_values!(FrameLayout { Stretch => "stretch", Pillarbox => "pillarbox", Aspect => "aspect", Integer => "integer" });
+named_values!(FrameLayout {
+    Stretch => "stretch",
+    Pillarbox => "pillarbox",
+    Aspect => "aspect",
+    Widescreen => "widescreen",
+    Integer => "integer",
+});
+impl FrameLayout {
+    /// True when the 3D world renders at the window's true aspect ratio (Hor+)
+    /// while the 4:3 UI canvas stays centred and undistorted.
+    pub fn preserves_ui_aspect_over_world(self) -> bool {
+        matches!(self, Self::Aspect | Self::Widescreen)
+    }
+}
 named_values!(PostAa { Off => "off", Fxaa => "fxaa" });
 named_values!(PresentFilter { Linear => "linear", Nearest => "nearest", SharpBilinear => "sharp-bilinear" });
 named_values!(UiFilter { Original => "original", Mmpx2x => "mmpx2x" });
@@ -107,6 +121,7 @@ impl RenderSettings {
     pub fn enhanced() -> Self {
         Self {
             preset: Preset::Enhanced,
+            frame_layout: FrameLayout::Widescreen,
             msaa: 4,
             anisotropy: 16,
             present_filter: PresentFilter::SharpBilinear,
@@ -510,6 +525,7 @@ impl EnginePage {
                         FrameLayout::Stretch,
                         FrameLayout::Pillarbox,
                         FrameLayout::Aspect,
+                        FrameLayout::Widescreen,
                         FrameLayout::Integer,
                     ],
                     direction,
@@ -524,9 +540,11 @@ impl EnginePage {
                         Some((800, 600)),
                         Some((1024, 768)),
                         Some((1280, 720)),
+                        Some((1440, 900)),
                         Some((1600, 900)),
                         Some((1920, 1080)),
                         Some((2560, 1440)),
+                        Some((2560, 1600)),
                         Some((3840, 2160)),
                     ],
                     direction,
@@ -708,9 +726,9 @@ mod tests {
             (6, 2),
             (7, 5),
             (8, 2),
-            (9, 4),
+            (9, 5),
             (10, 2),
-            (11, 8),
+            (11, 10),
             (12, 2),
         ] {
             page.settings = RenderSettings::original();
@@ -730,6 +748,8 @@ mod tests {
         assert_eq!(page.settings.frame_layout, FrameLayout::Pillarbox);
         page.cycle(1);
         assert_eq!(page.settings.frame_layout, FrameLayout::Aspect);
+        page.cycle(1);
+        assert_eq!(page.settings.frame_layout, FrameLayout::Widescreen);
         page.cycle(1);
         assert_eq!(page.settings.frame_layout, FrameLayout::Integer);
         page.cycle(1);
@@ -754,12 +774,14 @@ mod tests {
         );
         assert_eq!(
             RenderSettings::enhanced().frame_layout,
-            FrameLayout::Stretch
+            FrameLayout::Widescreen
         );
         let mut settings = RenderSettings::parse("frame_layout=pillarbox");
         assert_eq!(settings.frame_layout, FrameLayout::Pillarbox);
         settings.apply_cli(Some("original"), &[]);
         assert_eq!(settings.frame_layout, FrameLayout::Stretch);
+        settings.apply_cli(Some("enhanced"), &[]);
+        assert_eq!(settings.frame_layout, FrameLayout::Widescreen);
         settings.apply_cli(None, &["frame_layout=pillarbox".into()]);
         assert_eq!(settings.frame_layout, FrameLayout::Pillarbox);
         assert!(settings.startup_line().contains("frame_layout=pillarbox"));
@@ -768,6 +790,13 @@ mod tests {
         assert_eq!(
             RenderSettings::parse("frame_layout=aspect").frame_layout,
             FrameLayout::Aspect
+        );
+        settings.apply_cli(None, &["frame_layout=widescreen".into()]);
+        assert_eq!(settings.frame_layout, FrameLayout::Widescreen);
+        assert!(settings.startup_line().contains("frame_layout=widescreen"));
+        assert_eq!(
+            RenderSettings::parse("frame_layout=widescreen").frame_layout,
+            FrameLayout::Widescreen
         );
         settings.apply_cli(None, &["frame_layout=integer".into()]);
         assert_eq!(settings.frame_layout, FrameLayout::Integer);
@@ -806,7 +835,7 @@ mod tests {
         for (key, values) in [
             (
                 "frame_layout",
-                vec!["stretch", "pillarbox", "aspect", "integer"],
+                vec!["stretch", "pillarbox", "aspect", "widescreen", "integer"],
             ),
             ("render_scale", vec!["fixed", "native", "0.5", "1", "2"]),
             ("msaa", vec!["1", "2", "4", "8"]),
@@ -989,7 +1018,7 @@ mod tests {
         assert!(!enhanced.texture_overrides);
         assert_eq!(
             enhanced.startup_line(),
-            "Render settings: enhanced msaa=4 anisotropy=16 present_filter=sharp-bilinear ui_filter=mmpx2x"
+            "Render settings: enhanced msaa=4 anisotropy=16 present_filter=sharp-bilinear ui_filter=mmpx2x frame_layout=widescreen"
         );
         assert_eq!(RenderSettings::parse("msaa=2\npreset=enhanced").msaa, 2);
     }

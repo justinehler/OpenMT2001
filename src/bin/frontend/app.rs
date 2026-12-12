@@ -83,7 +83,7 @@ fn menu_pointer(
     if scale[0] <= 0. || scale[1] <= 0. {
         return None;
     }
-    if layout == crate::render_settings::FrameLayout::Aspect
+    if layout.preserves_ui_aspect_over_world()
         && (position[0] < f64::from(x)
             || position[0] > f64::from(x + width)
             || position[1] < f64::from(y)
@@ -1106,8 +1106,10 @@ impl App {
                     ) {
                         menu.pointer(point);
                         light_click = menu.light_click_on_held_entry();
-                    } else if self.render_settings.frame_layout
-                        == crate::render_settings::FrameLayout::Aspect
+                    } else if self
+                        .render_settings
+                        .frame_layout
+                        .preserves_ui_aspect_over_world()
                     {
                         // Clear the previous hover before a click in the world margin.
                         menu.pointer([-1.; 2]);
@@ -1535,7 +1537,7 @@ pub(crate) struct Options {
     multiplayer_launch: crate::multiplayer_launch::Options,
 }
 
-pub(crate) const HELP: &str = "OpenMT2001 native frontend milestone\n--version, -V (print engine version and build commit, then exit)\n--install-desktop-entry / --uninstall-desktop-entry (Linux: add/remove the applications menu entry)\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect|integer; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--seed <u32|0xhex> (repeatable offline fresh starts; network hosts choose their shared seed)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode; Alt+Enter or F11 toggles borderless fullscreen)\nSettings/Options: F10 opens engine settings anywhere; F3 toggles the FPS overlay.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter or a click skip to the menu while the intro loads and during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310; a host behind a home router must forward this port to its computer)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock.";
+pub(crate) const HELP: &str = "OpenMT2001 native frontend milestone\n--version, -V (print engine version and build commit, then exit)\n--install-desktop-entry / --uninstall-desktop-entry (Linux: add/remove the applications menu entry)\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect|widescreen|integer; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--seed <u32|0xhex> (repeatable offline fresh starts; network hosts choose their shared seed)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode; Alt+Enter or F11 toggles borderless fullscreen)\nSettings/Options: F10 opens engine settings anywhere; F3 toggles the FPS overlay.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter or a click skip to the menu while the intro loads and during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310; a host behind a home router must forward this port to its computer)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock.";
 
 /// Parse without opening logs, game files, setup dialogs or an event loop.
 pub(crate) fn parse_args(args: impl Iterator<Item = String>) -> Result<CommandLine, Error> {
@@ -2020,6 +2022,79 @@ mod pointer_tests {
             Some([640., 240.])
         );
         assert_eq!(menu_pointer([100., 540.], [1920, 1080], Aspect), None);
+    }
+    #[test]
+    fn frame_layout_widescreen_hud_and_world_pointers_across_16_10_16_9_21_9_and_4_3() {
+        use crate::render_settings::FrameLayout::{Stretch, Widescreen};
+        for (window, ui_left, ui_right, left_wing_x, right_wing_x) in [
+            // 16:10 standard and Retina MacBook Pro
+            ([1440, 900], 120., 1320., 40., 1400.),
+            ([3024, 1964], 202., 2821., 80., 2950.),
+            // 16:9
+            ([1920, 1080], 240., 1680., 100., 1820.),
+            ([2560, 1440], 320., 2240., 120., 2440.),
+            // 21:9 ultrawide
+            ([3440, 1440], 760., 2680., 200., 3240.),
+        ] {
+            let mid_y = window[1] as f64 * 0.5;
+            assert_eq!(
+                menu_pointer([ui_left, mid_y], window, Widescreen),
+                Some([0., 240.]),
+                "{window:?} left edge"
+            );
+            assert_eq!(
+                menu_pointer([ui_right, mid_y], window, Widescreen),
+                Some([640., 240.]),
+                "{window:?} right edge"
+            );
+            assert_eq!(
+                menu_pointer([left_wing_x, mid_y], window, Widescreen),
+                None,
+                "{window:?} left wing outside HUD"
+            );
+            assert_eq!(
+                menu_pointer([right_wing_x, mid_y], window, Widescreen),
+                None,
+                "{window:?} right wing outside HUD"
+            );
+            assert_eq!(
+                crate::intro::internal_pointer([left_wing_x, mid_y], window, Widescreen),
+                None
+            );
+            assert_eq!(
+                crate::intro::internal_pointer([right_wing_x, mid_y], window, Widescreen),
+                None
+            );
+            assert_eq!(
+                crate::intro::internal_pointer([ui_left, mid_y], window, Widescreen),
+                Some([0, 480])
+            );
+            assert_eq!(
+                crate::intro::internal_pointer([ui_right, mid_y], window, Widescreen),
+                Some([1280, 480])
+            );
+            // World picking covers BOTH left and right widescreen wings accurately.
+            for x in [left_wing_x, ui_left, window[0] as f64 * 0.5, right_wing_x] {
+                assert_eq!(
+                    crate::intro::world_pointer([x, mid_y], window, Widescreen),
+                    crate::intro::internal_pointer([x, mid_y], window, Stretch),
+                    "{window:?} x={x}"
+                );
+            }
+        }
+        // 4:3 (1024x768) has zero wings and maps full window to both HUD and world.
+        assert_eq!(
+            menu_pointer([0., 384.], [1024, 768], Widescreen),
+            Some([0., 240.])
+        );
+        assert_eq!(
+            menu_pointer([1024., 384.], [1024, 768], Widescreen),
+            Some([640., 240.])
+        );
+        assert_eq!(
+            crate::intro::world_pointer([512., 384.], [1024, 768], Widescreen),
+            Some([640, 480])
+        );
     }
     #[test]
     fn frame_layout_integer_maps_inside_centred_multiple_and_rejects_border() {

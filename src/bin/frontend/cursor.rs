@@ -731,6 +731,32 @@ impl Software {
             1.,
         ]
     }
+    fn widescreen_projection([x, y]: [f32; 2], target: [u32; 2]) -> [f32; 16] {
+        let [tw, th] = target.map(|v| v.max(1) as f32);
+        let [ux, uy, uw, uh] =
+            openmt2001::render::aspect_ui_viewport(target[0].max(1), target[1].max(1))
+                .map(|v| v as f32);
+        let sx = uw / 640.;
+        let sy = uh / 480.;
+        [
+            2. * sx / tw,
+            0.,
+            0.,
+            0.,
+            0.,
+            -2. * sy / th,
+            0.,
+            0.,
+            0.,
+            0.,
+            1.,
+            0.,
+            -1. + 2. * (ux + x * sx) / tw,
+            1. - 2. * (uy + y * sy) / th,
+            0.,
+            1.,
+        ]
+    }
     pub fn draw(
         &self,
         renderer: &openmt2001::render::Renderer,
@@ -742,6 +768,24 @@ impl Software {
         if let Some(scene) = self.scenes.get(kind) {
             renderer.update_camera(scene, 0, Self::projection(pointer), None)?;
             renderer.draw_overlay(color, depth, scene);
+        }
+        Ok(())
+    }
+    /// Draw the software cursor across the full widescreen target while keeping
+    /// its size locked to the centred 4:3 UI scale so it remains crisp, square,
+    /// and visible inside the left/right widescreen wings.
+    pub fn draw_widescreen(
+        &self,
+        renderer: &mut openmt2001::render::Renderer,
+        color: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        kind: usize,
+        pointer: [f32; 2],
+        target: [u32; 2],
+    ) -> Result<(), String> {
+        if let Some(scene) = self.scenes.get(kind) {
+            renderer.update_camera(scene, 0, Self::widescreen_projection(pointer, target), None)?;
+            renderer.draw_full_window_overlay(color, depth, scene);
         }
         Ok(())
     }
@@ -769,15 +813,28 @@ pub fn presentation(
 }
 
 /// Map physical client coordinates to the cursor's virtual UI space.
+/// In `Widescreen`, positions across the entire window (including the left and
+/// right widescreen wings) stay admitted in square 4:3-scaled UI coordinates so
+/// the custom game cursor never drops to the OS arrow while picking in the wings.
 pub fn pointer(position: [f64; 2], size: [u32; 2], layout: FrameLayout) -> Option<[f32; 2]> {
     let [x, y, width, height] = crate::present::ui_rect(size, layout);
     let [px, py] = position.map(|v| v as f32);
+    if width <= 0. || height <= 0. {
+        return None;
+    }
+    if layout == FrameLayout::Widescreen {
+        let [win_w, win_h] = size.map(|v| v as f32);
+        if px < 0. || py < 0. || px >= win_w || py >= win_h {
+            return None;
+        }
+        return Some([(px - x) * 640. / width, (py - y) * 480. / height]);
+    }
     let beyond = if layout == FrameLayout::Aspect {
         px > x + width || py > y + height
     } else {
         px >= x + width || py >= y + height
     };
-    if width <= 0. || height <= 0. || px < x || py < y || beyond {
+    if px < x || py < y || beyond {
         return None;
     }
     Some([(px - x) * 640. / width, (py - y) * 480. / height])
@@ -804,6 +861,64 @@ mod mode_tests {
             pointer([100., 540.], [1920, 1080], FrameLayout::Aspect),
             None
         );
+    }
+    #[test]
+    fn frame_layout_widescreen_cursor_stays_square_and_tracks_full_viewport_including_wings() {
+        for (window, expected_scale) in [
+            ([1024, 768], [1.6, 1.6]),
+            ([1440, 900], [1.875, 1.875]),
+            ([1920, 1080], [2.25, 2.25]),
+            ([2560, 1440], [3.0, 3.0]),
+            ([3440, 1440], [3.0, 3.0]),
+        ] {
+            assert_eq!(
+                ui_scale(window, false, FrameLayout::Widescreen),
+                expected_scale,
+                "{window:?}"
+            );
+        }
+        // Retina 14" MacBook Pro (3024x1964): whole-pixel 2619x1964 UI canvas
+        // stays square to within 1/2619 (< 0.05%).
+        let retina_scale = ui_scale([3024, 1964], false, FrameLayout::Widescreen);
+        assert!((retina_scale[0] - retina_scale[1]).abs() < 0.002);
+        // Left/right wings stay active (unlike Aspect) and project back to the exact physical pixel.
+        for window in [
+            [1440, 900],
+            [3024, 1964],
+            [1920, 1080],
+            [2560, 1440],
+            [3440, 1440],
+            [1024, 768],
+        ] {
+            let [ux, _, uw, _] = crate::present::ui_rect(window, FrameLayout::Widescreen);
+            let right_ui = (ux + uw).min(window[0] as f32 - 1.);
+            for px in [10., ux, ux + uw * 0.5, right_ui, window[0] as f32 - 10.] {
+                let py = window[1] as f32 * 0.5;
+                let pt = pointer(
+                    [f64::from(px), f64::from(py)],
+                    window,
+                    FrameLayout::Widescreen,
+                )
+                .expect("in-window widescreen cursor must stay active");
+                let m = Software::widescreen_projection(pt, window);
+                // Origin (0,0) of cursor quad maps to the exact physical pixel (px, py).
+                let ndc_x = m[12];
+                let ndc_y = m[13];
+                let out_x = (ndc_x + 1.) * 0.5 * window[0] as f32;
+                let out_y = (1. - ndc_y) * 0.5 * window[1] as f32;
+                assert!((out_x - px).abs() < 1e-3, "{window:?} px={px} -> {out_x}");
+                assert!((out_y - py).abs() < 1e-3, "{window:?} py={py} -> {out_y}");
+            }
+            assert_eq!(pointer([-1., 100.], window, FrameLayout::Widescreen), None);
+            assert_eq!(
+                pointer(
+                    [f64::from(window[0]), 100.],
+                    window,
+                    FrameLayout::Widescreen
+                ),
+                None
+            );
+        }
     }
     #[test]
     fn frame_layout_integer_cursor_uses_exact_integer_scale_and_rejects_border() {

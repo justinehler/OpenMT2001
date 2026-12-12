@@ -467,13 +467,13 @@ impl Presenter {
         let binding = binding.clone();
         // Fullscreen 2D images have no world behind them.
         let layout = self.blit.frame_layout;
-        if layout == FrameLayout::Aspect {
+        if layout.preserves_ui_aspect_over_world() {
             self.blit.frame_layout = FrameLayout::Pillarbox;
             self.blit.sharp_binding.borrow_mut().take();
         }
         let result = self.present_binding(&binding);
         self.blit.frame_layout = layout;
-        if layout == FrameLayout::Aspect {
+        if layout.preserves_ui_aspect_over_world() {
             self.blit.sharp_binding.borrow_mut().take();
         }
         result
@@ -696,7 +696,10 @@ impl Presenter {
 /// original stretches over the whole window.
 pub fn frame_rect(window: [u32; 2], layout: FrameLayout) -> [f32; 4] {
     let [width, height] = window.map(|v| v as f32);
-    if matches!(layout, FrameLayout::Stretch | FrameLayout::Aspect) {
+    if matches!(
+        layout,
+        FrameLayout::Stretch | FrameLayout::Aspect | FrameLayout::Widescreen
+    ) {
         return [0., 0., width, height];
     }
     if layout == FrameLayout::Integer {
@@ -721,15 +724,21 @@ pub fn frame_rect(window: [u32; 2], layout: FrameLayout) -> [f32; 4] {
     ]
 }
 
-/// UI always occupies one 4:3 canvas in the opt-in aspect layout.
+/// UI always occupies one 4:3 canvas in aspect and widescreen layouts.
+/// Widescreen locks that canvas to the renderer's whole-pixel `aspect_ui_viewport`
+/// so Retina/HiDPI 16:10 displays (e.g. 3024x1964, 2560x1600, 1728x1117) keep
+/// HUD pointer mapping, cursor scaling, and glyph texel boundaries aligned.
 pub fn ui_rect(window: [u32; 2], layout: FrameLayout) -> [f32; 4] {
-    frame_rect(
-        window,
-        match layout {
-            FrameLayout::Aspect => FrameLayout::Pillarbox,
-            other => other,
-        },
-    )
+    match layout {
+        FrameLayout::Widescreen => {
+            if window[0] == 0 || window[1] == 0 {
+                return [0., 0., 0., 0.];
+            }
+            openmt2001::render::aspect_ui_viewport(window[0], window[1]).map(|v| v as f32)
+        }
+        FrameLayout::Aspect => frame_rect(window, FrameLayout::Pillarbox),
+        other => frame_rect(window, other),
+    }
 }
 
 /// A presented frame read back from the GPU.
@@ -1058,6 +1067,38 @@ mod tests {
             super::ui_rect([1920, 1080], FrameLayout::Aspect),
             [240., 0., 1440., 1080.]
         );
+    }
+
+    #[test]
+    fn frame_layout_widescreen_fills_window_and_locks_ui_to_whole_pixel_four_by_three() {
+        for (window, expected_ui) in [
+            // 4:3
+            ([1024, 768], [0., 0., 1024., 768.]),
+            // 16:10 standard and Retina MacBook Pro sizes
+            ([1440, 900], [120., 0., 1200., 900.]),
+            ([1728, 1117], [119., 0., 1489., 1117.]),
+            ([2560, 1600], [213., 0., 2133., 1600.]),
+            ([3024, 1964], [202., 0., 2619., 1964.]),
+            // 16:9
+            ([1920, 1080], [240., 0., 1440., 1080.]),
+            ([2560, 1440], [320., 0., 1920., 1440.]),
+            // 21:9 ultrawide
+            ([3440, 1440], [760., 0., 1920., 1440.]),
+            // Degenerate zero-area window
+            ([0, 0], [0., 0., 0., 0.]),
+        ] {
+            assert_eq!(
+                frame_rect(window, FrameLayout::Widescreen),
+                [0., 0., window[0] as f32, window[1] as f32],
+                "{window:?}"
+            );
+            let ui = super::ui_rect(window, FrameLayout::Widescreen);
+            assert_eq!(ui, expected_ui, "{window:?}");
+            assert!(
+                ui.iter().all(|v| v.fract() == 0.),
+                "widescreen UI viewport must sit on whole pixels: {window:?} -> {ui:?}"
+            );
+        }
     }
 
     #[test]

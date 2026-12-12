@@ -724,6 +724,7 @@ impl Intro {
                                 view.prompt_reply = previous.prompt_reply.take();
                                 view.cursor = previous.cursor;
                                 view.pointer = previous.pointer;
+                                view.world_pointer = previous.world_pointer;
                                 view.mouse_buttons = previous.mouse_buttons;
                                 view.camera_capture_pending =
                                     previous.camera_capture_pending.take();

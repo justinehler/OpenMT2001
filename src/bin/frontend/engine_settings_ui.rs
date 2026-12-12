@@ -36,15 +36,17 @@ pub const FRAME_LAYOUT_CHOICES: &[FrameLayout] = &[
     FrameLayout::Stretch,
     FrameLayout::Pillarbox,
     FrameLayout::Aspect,
+    FrameLayout::Widescreen,
     FrameLayout::Integer,
 ];
 
-/// Display label for `FrameLayout` (1-line match for future layouts such as widescreen).
+/// Display label for `FrameLayout`.
 pub fn frame_layout_label(layout: FrameLayout) -> &'static str {
     match layout {
         FrameLayout::Stretch => "Stretch",
         FrameLayout::Pillarbox => "Pillarbox",
         FrameLayout::Aspect => "Aspect",
+        FrameLayout::Widescreen => "Widescreen",
         FrameLayout::Integer => "Integer",
     }
 }
@@ -75,9 +77,11 @@ const WINDOW_SIZE_CHOICES: &[Option<(u32, u32)>] = &[
     Some((800, 600)),
     Some((1024, 768)),
     Some((1280, 720)),
+    Some((1440, 900)),
     Some((1600, 900)),
     Some((1920, 1080)),
     Some((2560, 1440)),
+    Some((2560, 1600)),
     Some((3840, 2160)),
 ];
 
@@ -1096,7 +1100,7 @@ mod tests {
         // Verify exact cycle lengths for every non-preset row.
         for (row, expected_count) in [
             (SettingRow::WindowMode, 2),
-            (SettingRow::WindowSize, 8),
+            (SettingRow::WindowSize, WINDOW_SIZE_CHOICES.len()),
             (SettingRow::FrameLayout, FRAME_LAYOUT_CHOICES.len()),
             (SettingRow::RenderScale, RENDER_SCALE_CHOICES.len()),
             (SettingRow::Msaa, 4),
@@ -1135,7 +1139,7 @@ mod tests {
         assert!(!path.exists());
 
         ui.open();
-        // Click right stepper on FrameLayout (Stretch -> Pillarbox -> Aspect -> Integer).
+        // Click right stepper on FrameLayout (Stretch -> Pillarbox -> Aspect -> Widescreen -> Integer).
         let fl_row = SettingRow::FrameLayout.index();
         ui.pointer(Some(center(EngineSettingsUi::row_right_arrow_bounds(
             fl_row,
@@ -1324,5 +1328,71 @@ mod tests {
         ui.pointer(None);
         ui.mouse_left(false, &store);
         assert_eq!(ui.settings.msaa, 8);
+    }
+
+    #[test]
+    fn widescreen_layout_is_selectable_persisted_and_aligned_with_overlays() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-ui-widescreen");
+        let path = scratch.0.join("config.json");
+        let store = shared_store(&path);
+        let mut ui = EngineSettingsUi::new(RenderSettings::original(), RenderSettings::original());
+        ui.open();
+
+        // Cycle FrameLayout forward to Widescreen (Stretch -> Pillarbox -> Aspect -> Widescreen).
+        ui.selected = SettingRow::FrameLayout.index();
+        assert_eq!(
+            SettingRow::FrameLayout.display_value(&ui.settings),
+            "Stretch"
+        );
+        for expected in [
+            (FrameLayout::Pillarbox, "Pillarbox"),
+            (FrameLayout::Aspect, "Aspect"),
+            (FrameLayout::Widescreen, "Widescreen"),
+        ] {
+            let apply = ui.handle_key(KeyAction::Right, &store);
+            assert_eq!(ui.settings.frame_layout, expected.0);
+            assert_eq!(
+                SettingRow::FrameLayout.display_value(&ui.settings),
+                expected.1
+            );
+            assert!(apply.needs_restart);
+        }
+        assert_eq!(
+            storage::load(&scratch.0, &path).unwrap().frame_layout,
+            FrameLayout::Widescreen
+        );
+
+        // Enhanced preset defaults to Widescreen and surfaces its label.
+        ui.apply_enhanced_preset(&store);
+        assert_eq!(ui.settings.frame_layout, FrameLayout::Widescreen);
+        assert_eq!(
+            SettingRow::FrameLayout.display_value(&ui.settings),
+            "Widescreen"
+        );
+
+        // Widescreen pointer mapping matches centered 4:3 UI rect and rejects wings.
+        for window in [[1440, 900], [1920, 1080], [3024, 1964], [3440, 1440]] {
+            let [ux, uy, uw, uh] = crate::present::ui_rect(window, FrameLayout::Widescreen);
+            let close = center(CLOSE_BUTTON);
+            let win_x = ux + close[0] * (uw / 640.);
+            let win_y = uy + close[1] * (uh / 480.);
+            ui.pointer(Some([
+                (win_x - ux) / (uw / 640.),
+                (win_y - uy) / (uh / 480.),
+            ]));
+            assert!(ui.hovering_interactive(), "{window:?}");
+            // Left and right widescreen wings map outside 0..640 and never trigger controls.
+            ui.pointer(Some([(ux * 0.5 - ux) / (uw / 640.), 240.]));
+            assert!(!ui.hovering_interactive(), "{window:?} left wing");
+            ui.pointer(Some([(ux + uw + ux * 0.5 - ux) / (uw / 640.), 240.]));
+            assert!(!ui.hovering_interactive(), "{window:?} right wing");
+        }
+
+        // Both the F10 panel and F3 FPS pill stay strictly within the 640x480 logical UI
+        // canvas so aspect_ui_viewport never clips either overlay in Widescreen.
+        let [pl, pt, pr, pb] = PANEL_BOUNDS;
+        assert!(pl >= 0. && pt >= 0. && pr <= 640. && pb <= 480.);
+        let [fl, ft, fr, fb] = crate::fps_overlay::PILL_BOUNDS;
+        assert!(fl >= 0. && ft >= 0. && fr <= 640. && fb <= 480.);
     }
 }
