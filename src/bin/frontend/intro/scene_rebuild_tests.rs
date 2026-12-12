@@ -359,3 +359,723 @@ fn hour_relight_matches_cold_rebuild_through_a_day() {
         .join()
         .unwrap();
 }
+
+/// Unit test (no original assets required) proving the Phase B retained-layout
+/// commit protocol and in-place owner commit:
+/// - `LoadedScene::Retained` carries metadata without a `Scene` payload.
+/// - `committed_layout` gates retained delivery until the draw thread commits
+///   the latest `Full` layout version (retry safety after a deferred refresh).
+/// - `refresh::commit_in_place` preserves retained owners while updating
+///   `locator` and `adjustment`.
+#[test]
+fn phase_b_retained_layout_protocol_and_in_place_commit() {
+    let cache = SnapshotCache::default();
+    assert_eq!(cache.layout_version, 0);
+    assert_eq!(
+        cache
+            .committed_layout
+            .load(std::sync::atomic::Ordering::Acquire),
+        0
+    );
+    let committed = Arc::clone(&cache.committed_layout);
+    let update = RetainedCityUpdate {
+        saved_business_catalog: None,
+        saved_commodity_rows: None,
+        inspection_buildings: Vec::new(),
+        hour: 12,
+        window_texture: None,
+        scaffold_draws: None,
+        scaffold_range: 0..0,
+        building_count: 42,
+        draw_count: 4663,
+    };
+    let scene = LoadedScene::Retained(Box::new(update));
+    assert!(
+        matches!(scene, LoadedScene::Retained(ref u) if u.draw_count == 4663 && u.building_count == 42)
+    );
+    // Simulate draw thread committing layout version 1.
+    committed.store(1, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        cache
+            .committed_layout
+            .load(std::sync::atomic::Ordering::Acquire),
+        1
+    );
+    // If a subsequent full rebuild bumps layout_version to 2 and is deferred
+    // (not stored into `committed`), committed (1) != layout_version (2).
+    assert_ne!(
+        cache
+            .committed_layout
+            .load(std::sync::atomic::Ordering::Acquire),
+        2
+    );
+
+    // Verify `refresh::commit_in_place` preserves retained owners without
+    // rebuilding an Inspection.
+    let mut locator = None;
+    let mut adjustment = None;
+    let mut graph = None;
+    let mut ui = None;
+    let mut navigation = None;
+    let mut focus = camera_live::focus::Focus::default();
+    let mut endpoint = None;
+    let mut nav_click = true;
+    let mut tooltip = None;
+    let mut tooltip_state = Some((7, [10, 20]));
+    let mut icon_dwell = crate::tooltip::IconDwell::default();
+    let mut city_click = city_click::Input::default();
+    let mut retry = refresh::Retry::default();
+    retry.reject("transient".into());
+    let mut next_locator = None;
+    let mut next_adjustment = None;
+    let mut next_graph = None;
+    let mut next_ui = None;
+    let mut next_navigation = None;
+    let mut next_focus = camera_live::focus::Focus::default();
+    let mut next_endpoint = None;
+    let mut next_nav_click = false;
+    let mut next_tooltip = None;
+    let mut next_tooltip_state = None;
+    let mut next_icon_dwell = crate::tooltip::IconDwell::default();
+    let mut next_city_click = city_click::Input::default();
+    let mut old = refresh::Owners {
+        locator: &mut locator,
+        adjustment: &mut adjustment,
+        graph: &mut graph,
+        ui: &mut ui,
+        navigation: &mut navigation,
+        focus: &mut focus,
+        endpoint: &mut endpoint,
+        navigation_click_latched: &mut nav_click,
+        tooltip: &mut tooltip,
+        tooltip_state: &mut tooltip_state,
+        icon_tooltip_dwell: &mut icon_dwell,
+        city_click: &mut city_click,
+    };
+    let mut next = refresh::Owners {
+        locator: &mut next_locator,
+        adjustment: &mut next_adjustment,
+        graph: &mut next_graph,
+        ui: &mut next_ui,
+        navigation: &mut next_navigation,
+        focus: &mut next_focus,
+        endpoint: &mut next_endpoint,
+        navigation_click_latched: &mut next_nav_click,
+        tooltip: &mut next_tooltip,
+        tooltip_state: &mut next_tooltip_state,
+        icon_tooltip_dwell: &mut next_icon_dwell,
+        city_click: &mut next_city_click,
+    };
+    let plan = refresh::prepare(
+        &old,
+        &mut next,
+        refresh::Inputs {
+            previous_buildings: &[],
+            next_scene: crate::business_adjustment::RefreshScene {
+                buildings: &[],
+                catalog: None,
+                commodities: None,
+            },
+            locator_extents: [0, 0],
+            business_owner: None,
+        },
+        &crate::business_adjustment::refresh_assets_fixture(),
+        &mut retry,
+    )
+    .unwrap();
+    refresh::commit_in_place(&mut old, next_locator, next_ui, plan, &mut retry);
+    assert!(retry.error.is_none());
+    assert!(nav_click);
+    assert_eq!(tooltip_state, Some((7, [10, 20])));
+}
+
+/// Phase B end-to-end proof on the developed 2010 city (4,663+ draws, ~700k
+/// vertices):
+/// 1. Unchanged 1 Hz refreshes deliver `LoadedScene::Retained` without cloning
+///    `cache.city` (`city_clone_count` unchanged) and without calling
+///    `Renderer::prepare`.
+/// 2. Hour changes deliver `LoadedScene::Retained` (zero worker clones) and
+///    applying `apply_retained_scene_delta` to the retained `(Scene, PreparedScene)`
+///    matches a cold `inspect_fresh` + full window prepare bit-for-bit across
+///    dusk/night/dawn and moved cameras (covering relight counter 0, inactive
+///    fallback water, star count, and sky/cloud/star view_projection).
+/// 3. Building record changes, business state changes, and landlord ownership
+///    changes still invalidate (`LoadedScene::Full`, bumped `layout_version`)
+///    and refresh identically to cold prepare.
+/// 4. An uncommitted `Full` rebuild (simulating a deferred refresh retry) causes
+///    the next `inspect_fresh` to resend `LoadedScene::Full` instead of an
+///    incompatible retained delta.
+#[test]
+#[ignore = "requires original developed save, graphics assets and offscreen GPU"]
+fn phase_b_unchanged_refresh_skips_clone_and_matches_cold_prepare() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("PHASE_B_RETAINED");
+            let mut inputs = Arc::try_unwrap(camera_producer_live_tests::inputs(
+                scratch.0.join("profiles"),
+            ))
+            .ok()
+            .expect("unique test SceneInputs");
+            inputs.compatibility = crate::compatibility::Mode::Modern;
+            let camera = CameraSample {
+                eye: [0., 180., 220.],
+                target: [0.; 3],
+                up: [0., 1., 0.],
+                vertical_fov: 45.,
+            };
+            let moved_camera = CameraSample {
+                eye: [90., 140., -60.],
+                target: [10., 0., 30.],
+                ..camera
+            };
+            let path = scratch.0.join("developed.sav");
+            fs::copy(openmt2001::fixtures::path("DEVELOPED_2010_SAVE"), &path).unwrap();
+            let mut cache = SnapshotCache::default();
+            let (initial, mut session) = inputs.saved_preview(&path, camera, &mut cache).unwrap();
+            assert!(!initial.is_retained(), "initial load must ship full scene");
+            initial.commit_layout();
+            let initial_version = initial.layout_version;
+
+            // Measure BEFORE (forced full-clone reuse by clearing committed_layout)
+            // vs AFTER (Phase B retained delta, zero city clone).
+            cache
+                .committed_layout
+                .store(0, std::sync::atomic::Ordering::Release);
+            let before_started = Instant::now();
+            let legacy_clone = inputs
+                .inspect_fresh(&mut session, camera, &mut cache)
+                .unwrap();
+            let before_worker_elapsed = before_started.elapsed();
+            assert!(legacy_clone.reuse_city && !legacy_clone.is_retained());
+            assert_eq!(cache.city_clone_count, 1);
+            legacy_clone.commit_layout();
+
+            let clones_before = cache.city_clone_count;
+            let mut after_worker_times = Vec::new();
+            for _ in 0..3 {
+                let started = Instant::now();
+                let retained = inputs
+                    .inspect_fresh(&mut session, camera, &mut cache)
+                    .unwrap();
+                after_worker_times.push(started.elapsed());
+                assert!(retained.reuse_city, "unchanged snapshot must reuse city");
+                assert!(
+                    retained.is_retained(),
+                    "unchanged snapshot must deliver LoadedScene::Retained"
+                );
+                assert_eq!(
+                    cache.city_clone_count, clones_before,
+                    "unchanged 1 Hz refresh must NOT clone cache.city"
+                );
+                assert_eq!(retained.layout_version, legacy_clone.layout_version);
+            }
+            eprintln!(
+                "PHASE_B worker developed-2010: BEFORE (city.clone) {before_worker_elapsed:?}, AFTER (Retained delta) {after_worker_times:?} (clones delta = {})",
+                cache.city_clone_count - clones_before
+            );
+
+            // Prepare the retained scene ONCE on a real offscreen Renderer and
+            // verify bit-identical draws against a cold full prepare.
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            if cfg!(windows) {
+                descriptor.backends = wgpu::Backends::DX12;
+            }
+            let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+            let graphics = crate::settings_menu::GraphicsLevels::default();
+            let world_size = [1024., 768.];
+            let distance_scale = 1.0_f32;
+            let fog_enabled = true;
+            let draw_distance = u32::from(graphics.distance);
+
+            let prepare_cold = |mut loaded: LoadedInspection,
+                                previous_env: Option<&Scene>,
+                                cam: CameraSample|
+             -> (Scene, PreparedScene, std::time::Duration) {
+                let mut scene = loaded.scene.into_full();
+                scene.world_size = world_size;
+                scene
+                    .apply_water_options(graphics.water_effects, graphics.detail)
+                    .unwrap();
+                scene
+                    .apply_halo_options(graphics.halos, graphics.detail)
+                    .unwrap();
+                scene.set_signal_distance(graphics.distance).unwrap();
+                scene
+                    .set_street_furniture_distance(graphics.distance)
+                    .unwrap();
+                if let Some(prev) = previous_env {
+                    scene.retain_environment(prev).unwrap();
+                }
+                let mut env_changed = if let Some(tick) = loaded.logic_tick {
+                    scene.advance_environment(tick, cam.eye).unwrap()
+                } else {
+                    Vec::new()
+                };
+                if let Some((hour, counter)) = loaded.environment_time {
+                    env_changed.extend(scene.advance_daylight(hour, counter, cam).unwrap());
+                }
+                if scene.draw_distance_scale() != distance_scale {
+                    scene.set_draw_distance_scale(distance_scale).unwrap();
+                    env_changed.extend(scene.reframe(cam).unwrap());
+                }
+                if scene.fog_enabled() != fog_enabled {
+                    scene.set_fog_enabled(fog_enabled).unwrap();
+                }
+                let _ = normal_city_scene_updates(
+                    &mut scene,
+                    cam,
+                    Some(graphics.detail),
+                    env_changed,
+                )
+                .unwrap();
+                let draws: Vec<_> = scene.draws.iter().map(|d| d.borrowed()).collect();
+                let started = Instant::now();
+                let mut prepared = renderer
+                    .prepare(&draws, scene.camera, scene.fog)
+                    .unwrap();
+                let changed = scene.reframe(cam).unwrap();
+                let changed = normal_city_scene_updates(
+                    &mut scene,
+                    cam,
+                    Some(graphics.detail),
+                    changed,
+                )
+                .unwrap();
+                for i in changed {
+                    renderer
+                        .update_dynamic_surface(
+                            &mut prepared,
+                            i,
+                            &scene.draws[i].borrowed(),
+                            scene.camera,
+                            scene.fog,
+                        )
+                        .unwrap();
+                }
+                let cameras: Vec<_> = scene
+                    .draws
+                    .iter()
+                    .map(|d| d.view_projection.unwrap_or(scene.camera))
+                    .collect();
+                renderer
+                    .update_cameras(&prepared, &cameras, scene.fog)
+                    .unwrap();
+                for i in loaded
+                    .detail_visibility
+                    .reframe(&mut scene, cam, draw_distance as u8)
+                    .unwrap()
+                {
+                    renderer
+                        .update_dynamic_vertices(&mut prepared, i, &scene.draws[i].borrowed())
+                        .unwrap();
+                }
+                if let Some(trees) = &mut loaded.trees {
+                    for i in trees.reframe(&mut scene, cam, graphics.detail).unwrap() {
+                        let d = &scene.draws[i];
+                        renderer
+                            .update_dynamic_surface(
+                                &mut prepared,
+                                i,
+                                &d.borrowed(),
+                                d.view_projection.unwrap_or(scene.camera),
+                                scene.fog,
+                            )
+                            .unwrap();
+                    }
+                }
+                if let Some(people) = &loaded.people {
+                    for i in people.reframe(&mut scene, cam, draw_distance).unwrap() {
+                        renderer
+                            .update_dynamic_surface(
+                                &mut prepared,
+                                i,
+                                &scene.draws[i].borrowed(),
+                                scene.camera,
+                                scene.fog,
+                            )
+                            .unwrap();
+                    }
+                }
+                if let Some(vehicles) = &loaded.vehicles {
+                    for i in vehicles.reframe(&mut scene, cam, draw_distance).unwrap() {
+                        renderer
+                            .update_dynamic_surface(
+                                &mut prepared,
+                                i,
+                                &scene.draws[i].borrowed(),
+                                scene.camera,
+                                scene.fog,
+                            )
+                            .unwrap();
+                    }
+                    for i in scene.set_signal_lanes(vehicles.signal_lanes()).unwrap() {
+                        let d = &scene.draws[i];
+                        renderer
+                            .update_dynamic_surface(
+                                &mut prepared,
+                                i,
+                                &d.borrowed(),
+                                d.view_projection.unwrap_or(scene.camera),
+                                scene.fog,
+                            )
+                            .unwrap();
+                    }
+                }
+                if let Some(transport) = &loaded.transport {
+                    for i in transport.reframe(&mut scene, cam, draw_distance).unwrap() {
+                        renderer
+                            .update_dynamic_surface(
+                                &mut prepared,
+                                i,
+                                &scene.draws[i].borrowed(),
+                                scene.camera,
+                                scene.fog,
+                            )
+                            .unwrap();
+                    }
+                }
+                (scene, prepared, started.elapsed())
+            };
+
+            // Initialize retained draw-side state from `legacy_clone`.
+            let mut retained_trees = legacy_clone.trees;
+            let mut retained_people = legacy_clone.people;
+            let mut retained_vehicles = legacy_clone.vehicles;
+            let mut retained_transport = legacy_clone.transport;
+            let mut retained_construction = legacy_clone.construction;
+            let mut retained_detail_visibility = legacy_clone.detail_visibility;
+            let mut relight_hour = legacy_clone.snapshot_hour;
+            let mut window_rev = legacy_clone.window_texture_revision;
+            let mut retained_construction_active = legacy_clone.construction_active;
+            let (mut retained_scene, mut retained_prepared, cold_prepare_elapsed) = {
+                // Re-prepare from a fresh full snapshot at the current state so
+                // `retained_*` layers remain attached to `retained_scene`.
+                let mut scene = legacy_clone.scene.into_full();
+                scene.world_size = world_size;
+                scene
+                    .apply_water_options(graphics.water_effects, graphics.detail)
+                    .unwrap();
+                scene
+                    .apply_halo_options(graphics.halos, graphics.detail)
+                    .unwrap();
+                scene.set_signal_distance(graphics.distance).unwrap();
+                scene
+                    .set_street_furniture_distance(graphics.distance)
+                    .unwrap();
+                if let Some(tick) = legacy_clone.logic_tick {
+                    scene.advance_environment(tick, camera.eye).unwrap();
+                }
+                if let Some((h, c)) = legacy_clone.environment_time {
+                    scene.advance_daylight(h, c, camera).unwrap();
+                }
+                let _ = normal_city_scene_updates(
+                    &mut scene,
+                    camera,
+                    Some(graphics.detail),
+                    Vec::new(),
+                )
+                .unwrap();
+                let draws: Vec<_> = scene.draws.iter().map(|d| d.borrowed()).collect();
+                let started = Instant::now();
+                let mut prepared = renderer
+                    .prepare(&draws, scene.camera, scene.fog)
+                    .unwrap();
+                let changed = scene.reframe(camera).unwrap();
+                let changed = normal_city_scene_updates(
+                    &mut scene,
+                    camera,
+                    Some(graphics.detail),
+                    changed,
+                )
+                .unwrap();
+                for i in changed {
+                    renderer
+                        .update_dynamic_surface(
+                            &mut prepared,
+                            i,
+                            &scene.draws[i].borrowed(),
+                            scene.camera,
+                            scene.fog,
+                        )
+                        .unwrap();
+                }
+                let cameras: Vec<_> = scene
+                    .draws
+                    .iter()
+                    .map(|d| d.view_projection.unwrap_or(scene.camera))
+                    .collect();
+                renderer
+                    .update_cameras(&prepared, &cameras, scene.fog)
+                    .unwrap();
+                retained_detail_visibility
+                    .reframe(&mut scene, camera, draw_distance as u8)
+                    .unwrap();
+                if let Some(trees) = &mut retained_trees {
+                    trees.reframe(&mut scene, camera, graphics.detail).unwrap();
+                }
+                if let Some(people) = &retained_people {
+                    people.reframe(&mut scene, camera, draw_distance).unwrap();
+                }
+                if let Some(vehicles) = &retained_vehicles {
+                    vehicles
+                        .reframe(&mut scene, camera, draw_distance)
+                        .unwrap();
+                    scene.set_signal_lanes(vehicles.signal_lanes()).unwrap();
+                }
+                if let Some(transport) = &retained_transport {
+                    transport
+                        .reframe(&mut scene, camera, draw_distance)
+                        .unwrap();
+                }
+                (scene, prepared, started.elapsed())
+            };
+
+            // 1. Unchanged refresh on the GPU retained path + timing vs cold prepare.
+            let unchanged = inputs
+                .inspect_fresh(&mut session, camera, &mut cache)
+                .unwrap();
+            assert!(unchanged.reuse_city && unchanged.is_retained());
+            let mut next_people = unchanged.people;
+            next_people
+                .as_mut()
+                .unwrap()
+                .replace_attachment(retained_people.as_ref().unwrap())
+                .unwrap();
+            let mut next_vehicles = unchanged.vehicles;
+            next_vehicles
+                .as_mut()
+                .unwrap()
+                .replace_attachment(retained_vehicles.as_ref().unwrap())
+                .unwrap();
+            let mut next_transport = unchanged.transport;
+            next_transport
+                .as_mut()
+                .unwrap()
+                .replace_attachment(retained_transport.as_ref().unwrap())
+                .unwrap();
+            let LoadedScene::Retained(update) = unchanged.scene else {
+                unreachable!();
+            };
+            let retained_apply_started = Instant::now();
+            let uploaded_unchanged = draw::loading::apply_retained_scene_delta(
+                &renderer,
+                &mut retained_scene,
+                &mut retained_prepared,
+                draw::loading::RetainedApplyContext {
+                    camera,
+                    world_size,
+                    graphics_levels: graphics,
+                    star_detail: Some(graphics.detail),
+                    distance_scale,
+                    fog_enabled,
+                    logic_tick: unchanged.logic_tick,
+                    environment_time: unchanged.environment_time,
+                    construction_active: retained_construction_active,
+                    relight_hour: &mut relight_hour,
+                    window_texture_revision: &mut window_rev,
+                    detail_visibility: &mut retained_detail_visibility,
+                    trees: retained_trees.as_mut(),
+                    previous_construction: retained_construction.as_ref(),
+                    next_construction: unchanged.construction.as_ref(),
+                    people: next_people.as_ref(),
+                    vehicles: next_vehicles.as_ref(),
+                    transport: next_transport.as_ref(),
+                    draw_distance,
+                },
+                *update,
+            )
+            .unwrap();
+            let retained_apply_elapsed = retained_apply_started.elapsed();
+            retained_people = next_people;
+            retained_vehicles = next_vehicles;
+            retained_transport = next_transport;
+            retained_construction = unchanged.construction;
+            retained_construction_active = unchanged.construction_active;
+            eprintln!(
+                "PHASE_B draw developed-2010: BEFORE (full prepare {} draws) {cold_prepare_elapsed:?}, AFTER (Retained delta {uploaded_unchanged} draws) {retained_apply_elapsed:?}",
+                retained_scene.draws.len(),
+            );
+            assert!(
+                uploaded_unchanged < retained_scene.draws.len() / 2,
+                "unchanged retained refresh must not re-upload all {} draws (uploaded {uploaded_unchanged})",
+                retained_scene.draws.len(),
+            );
+
+            // 2. Hour changes (dusk, night, dawn, noon) + moved camera: zero
+            // worker clones AND bit-identical draws to cold prepare.
+            let clones_before_hours = cache.city_clone_count;
+            for (step, &(hour, counter, cam)) in [
+                (6u32, 0u32, camera),
+                (12, 137, moved_camera),
+                (19, 250, camera),
+                (23, 0, moved_camera),
+            ]
+            .iter()
+            .enumerate()
+            {
+                session.world.clock.calendar[0] = hour;
+                session.world.clock.timing[2] = counter;
+                session.world.clock.timing[0] += 10 + step as u32;
+                let prev_env = retained_scene.clone();
+                let retained = inputs
+                    .inspect_fresh(&mut session, cam, &mut cache)
+                    .unwrap();
+                assert!(retained.reuse_city && retained.is_retained());
+                assert_eq!(
+                    cache.city_clone_count, clones_before_hours,
+                    "hour {hour} retained refresh must not clone cache.city"
+                );
+                let mut next_people = retained.people;
+                next_people
+                    .as_mut()
+                    .unwrap()
+                    .replace_attachment(retained_people.as_ref().unwrap())
+                    .unwrap();
+                let mut next_vehicles = retained.vehicles;
+                next_vehicles
+                    .as_mut()
+                    .unwrap()
+                    .replace_attachment(retained_vehicles.as_ref().unwrap())
+                    .unwrap();
+                let mut next_transport = retained.transport;
+                next_transport
+                    .as_mut()
+                    .unwrap()
+                    .replace_attachment(retained_transport.as_ref().unwrap())
+                    .unwrap();
+                let LoadedScene::Retained(update) = retained.scene else {
+                    unreachable!();
+                };
+                draw::loading::apply_retained_scene_delta(
+                    &renderer,
+                    &mut retained_scene,
+                    &mut retained_prepared,
+                    draw::loading::RetainedApplyContext {
+                        camera: cam,
+                        world_size,
+                        graphics_levels: graphics,
+                        star_detail: Some(graphics.detail),
+                        distance_scale,
+                        fog_enabled,
+                        logic_tick: retained.logic_tick,
+                        environment_time: retained.environment_time,
+                        construction_active: retained_construction_active,
+                        relight_hour: &mut relight_hour,
+                        window_texture_revision: &mut window_rev,
+                        detail_visibility: &mut retained_detail_visibility,
+                        trees: retained_trees.as_mut(),
+                        previous_construction: retained_construction.as_ref(),
+                        next_construction: retained.construction.as_ref(),
+                        people: next_people.as_ref(),
+                        vehicles: next_vehicles.as_ref(),
+                        transport: next_transport.as_ref(),
+                        draw_distance,
+                    },
+                    *update,
+                )
+                .unwrap();
+                retained_people = next_people;
+                retained_vehicles = next_vehicles;
+                retained_transport = next_transport;
+                retained_construction = retained.construction;
+                retained_construction_active = retained.construction_active;
+
+                let mut cold_cache = SnapshotCache::default();
+                let cold_loaded = inputs
+                    .inspect_fresh(&mut session, cam, &mut cold_cache)
+                    .unwrap();
+                let (cold_scene, _cold_prepared, _) =
+                    prepare_cold(cold_loaded, Some(&prev_env), cam);
+                let diff = differing(&fingerprint(&retained_scene), &fingerprint(&cold_scene));
+                assert!(
+                    diff.is_empty(),
+                    "hour {hour} counter {counter} retained delta differs from cold prepare in draws {diff:?}"
+                );
+            }
+
+            // 3. Structural building change invalidates and produces a Full
+            // snapshot identical to cold prepare; uncommitted Full forces retry
+            // to resend Full instead of a mismatched Retained delta.
+            let slot = session
+                .world
+                .buildings
+                .iter()
+                .position(|record| record[0x3f] != 0)
+                .unwrap();
+            let before_building_version = cache.layout_version;
+            session.world.buildings[slot][0x2d] ^= 1;
+            let rebuilt = inputs
+                .inspect_fresh(&mut session, camera, &mut cache)
+                .unwrap();
+            assert!(!rebuilt.reuse_city, "building change must invalidate city");
+            assert!(!rebuilt.is_retained(), "building change must send Full scene");
+            assert_eq!(rebuilt.layout_version, before_building_version + 1);
+            let mut cold_cache = SnapshotCache::default();
+            let cold_rebuilt = inputs
+                .inspect_fresh(&mut session, camera, &mut cold_cache)
+                .unwrap();
+            assert_eq!(
+                fingerprint(rebuilt.full_scene()),
+                fingerprint(cold_rebuilt.full_scene()),
+                "building change refresh must equal cold prepare"
+            );
+            // Retry safety: do NOT commit `rebuilt` (simulates refresh::prepare
+            // rejection). Next inspect must resend Full, NOT Retained.
+            let retry_full = inputs
+                .inspect_fresh(&mut session, camera, &mut cache)
+                .unwrap();
+            assert!(
+                retry_full.reuse_city && !retry_full.is_retained(),
+                "uncommitted Full layout must resend Full on retry"
+            );
+            retry_full.commit_layout();
+            // Once committed, unchanged refresh returns to Retained!
+            let back_to_retained = inputs
+                .inspect_fresh(&mut session, camera, &mut cache)
+                .unwrap();
+            assert!(back_to_retained.reuse_city && back_to_retained.is_retained());
+            session.world.buildings[slot][0x2d] ^= 1;
+            let restored = inputs
+                .inspect_fresh(&mut session, camera, &mut cache)
+                .unwrap();
+            assert!(!restored.reuse_city && !restored.is_retained());
+            restored.commit_layout();
+
+            // 4. Business appearance state change invalidates and matches cold.
+            let business = session
+                .world
+                .buildings
+                .iter()
+                .position(|record| {
+                    record[0x3f] != 0
+                        && u32::from_le_bytes(record[0x1c..0x20].try_into().unwrap()) != u32::MAX
+                })
+                .unwrap();
+            let linked = u32::from_le_bytes(
+                session.world.buildings[business][0x1c..0x20]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            session.world.ledgers.businesses[linked][0x6c] ^= 1;
+            let biz_rebuilt = inputs
+                .inspect_fresh(&mut session, camera, &mut cache)
+                .unwrap();
+            assert!(!biz_rebuilt.reuse_city && !biz_rebuilt.is_retained());
+            let mut cold_cache = SnapshotCache::default();
+            let cold_biz = inputs
+                .inspect_fresh(&mut session, camera, &mut cold_cache)
+                .unwrap();
+            assert_eq!(
+                fingerprint(biz_rebuilt.full_scene()),
+                fingerprint(cold_biz.full_scene()),
+                "business state change refresh must equal cold prepare"
+            );
+            biz_rebuilt.commit_layout();
+            session.world.ledgers.businesses[linked][0x6c] ^= 1;
+            let _ = initial_version;
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

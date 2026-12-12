@@ -72,6 +72,51 @@ impl Intro {
                 self.loading = None;
                 let refreshing = self.refreshing_fresh;
                 self.refreshing_fresh = false;
+                if let Ok(loaded) = &result
+                    && matches!(loaded.scene, LoadedScene::Retained(_))
+                {
+                    let loaded = result.expect("checked Ok");
+                    let outcome =
+                        self.apply_retained_refresh(loaded, inspection_camera, refreshing);
+                    if let Some(menu) = &mut self.menu {
+                        match outcome {
+                            Ok(()) => {
+                                self.refresh_retry.complete();
+                                if self.loading_connected {
+                                    menu.multiplayer.finish(None);
+                                } else if self.loading_skirmish {
+                                    menu.skirmish.finish(None);
+                                } else if self.loading_from_setup {
+                                    menu.single.message = None;
+                                } else {
+                                    menu.load.message = None;
+                                }
+                            }
+                            Err(e) => {
+                                if refreshing {
+                                    self.refresh_retry.reject(e.to_string());
+                                    eprintln!("Scene refresh deferred: {e}");
+                                }
+                                if self.loading_connected {
+                                    menu.multiplayer.finish(Some(e.to_string()));
+                                } else if self.loading_skirmish {
+                                    menu.skirmish.finish(Some(e.to_string()));
+                                } else if self.loading_from_setup {
+                                    menu.single.message = Some(e.to_string());
+                                } else {
+                                    menu.load.refuse(e);
+                                }
+                            }
+                        }
+                        if self.loading_from_setup {
+                            menu.single.busy = false;
+                        } else {
+                            menu.load.busy = false;
+                        }
+                        menu.invalidate();
+                    }
+                    return Ok(());
+                }
                 let shared_previous = std::cell::Cell::new(false);
                 let result = result.and_then(|mut loaded| {
                     let camera_initial = if loaded.camera_publisher.is_some() {
@@ -97,7 +142,18 @@ impl Intro {
                         |view| view.settings_menu.graphics);
                     let star_detail = self.inspection.as_ref().map_or(Some(graphics_levels.detail),
                         Inspection::normal_star_detail);
-                    let mut scene = loaded.scene;
+                    let layout_version = loaded.layout_version;
+                    let committed_layout = loaded.committed_layout.take();
+                    let relight_hour = loaded
+                        .snapshot_hour
+                        .or_else(|| loaded.environment_time.map(|(hour, _)| hour));
+                    let window_texture_revision = loaded.window_texture_revision;
+                    let mut scene = match loaded.scene {
+                        LoadedScene::Full(scene) => *scene,
+                        LoadedScene::Retained(_) => {
+                            return Err("retained city update entered full load path".into());
+                        }
+                    };
                     let world_size_changed = scene.world_size != self.world_size;
                     scene.world_size = self.world_size;
                     scene.apply_water_options(graphics_levels.water_effects, graphics_levels.detail)?;
@@ -460,6 +516,9 @@ impl Intro {
                         return_camera: None,
                         reframe_pending: false,
                         scene,
+                        layout_version,
+                        relight_hour,
+                        window_texture_revision,
                         landlord_medallion_draws: loaded.landlord_medallion_draws,
                         prepared,
                         markers,
@@ -563,11 +622,25 @@ impl Intro {
                         }
                         return Err(error.into());
                     }
-                    Ok((view, plan, camera_inbox, property_install,pending_music_era))
+                    Ok((
+                        view,
+                        plan,
+                        camera_inbox,
+                        property_install,
+                        pending_music_era,
+                        committed_layout,
+                    ))
                 });
                 if let Some(menu) = &mut self.menu {
                     match result {
-                        Ok((mut view, plan, camera_inbox, property_install, pending_music_era)) => {
+                        Ok((
+                            mut view,
+                            plan,
+                            camera_inbox,
+                            property_install,
+                            pending_music_era,
+                            committed_layout,
+                        )) => {
                             if let Some(plan) = plan {
                                 let previous = self
                                     .inspection
@@ -776,7 +849,12 @@ impl Intro {
                             let focus_sender = (!refreshing && self.focus.enabled())
                                 .then(|| view._fresh_session.clone())
                                 .flatten();
+                            let committed_version = view.layout_version;
                             self.inspection = Some(view);
+                            if let Some(committed) = committed_layout {
+                                committed
+                                    .store(committed_version, std::sync::atomic::Ordering::Release);
+                            }
                             if let Some(sender) = focus_sender {
                                 self.focus.attach(sender)?;
                                 if let Some(process) = &self.process_frontend {
@@ -841,4 +919,478 @@ impl Intro {
         }
         Ok(())
     }
+
+    /// Apply a Phase B retained city refresh directly onto the draw thread's
+    /// existing `Inspection`, keeping `previous.scene` and `previous.prepared`
+    /// without cloning or re-preparing all city draws.
+    ///
+    /// All fallible validation, layer attachment checks, and `refresh::prepare`
+    /// complete on detached values BEFORE mutating `self.inspection`.
+    fn apply_retained_refresh(
+        &mut self,
+        mut loaded: LoadedInspection,
+        inspection_camera: CameraSample,
+        refreshing: bool,
+    ) -> Result<(), crate::load::Failure> {
+        if !refreshing {
+            return Err("retained city update requires an active refresh".into());
+        }
+        if loaded.camera_inbox.is_some() {
+            return Err("scene refresh must retain its actual endpoint".into());
+        }
+        if loaded.camera_publisher.is_some() {
+            return Err("warm snapshot cannot allocate another producer".into());
+        }
+        let update = match loaded.scene {
+            LoadedScene::Retained(update) => *update,
+            LoadedScene::Full(_) => {
+                return Err("full scene entered retained refresh path".into());
+            }
+        };
+        let (
+            remapped_selected,
+            remapped_return_camera,
+            next_locator,
+            next_camera_ui,
+            next_navigator,
+            plan,
+        ) = {
+            let previous = self
+                .inspection
+                .as_mut()
+                .ok_or("refresh has no retained inspection")?;
+            if previous.layout_version != loaded.layout_version {
+                return Err("retained scene layout version mismatch".into());
+            }
+            let extra_draws = usize::from(previous.pulse_draw.is_some())
+                + usize::from(previous.smoke_draw.is_some());
+            if previous.scene.draws.len() != update.draw_count + extra_draws {
+                return Err("retained scene draw count mismatch".into());
+            }
+            if update.scaffold_range.end > previous.scene.draws.len() {
+                return Err("retained scaffold range leaves scene".into());
+            }
+            if let Some(draws) = &update.scaffold_draws
+                && draws.len() != update.scaffold_range.len()
+            {
+                return Err("retained scaffold draw count changed".into());
+            }
+            if let Some(prev_construction) = &previous.construction
+                && prev_construction.range() != update.scaffold_range
+            {
+                return Err("retained scaffold range changed".into());
+            }
+            match (&mut loaded.people, &previous.people) {
+                (Some(next), Some(prev)) => next.replace_attachment(prev)?,
+                (None, None) => {}
+                _ => return Err("resident layer presence changed on retained refresh".into()),
+            }
+            match (&mut loaded.vehicles, &previous.vehicles) {
+                (Some(next), Some(prev)) => next.replace_attachment(prev)?,
+                (None, None) => {}
+                _ => return Err("vehicle layer presence changed on retained refresh".into()),
+            }
+            match (&mut loaded.transport, &previous.transport) {
+                (Some(next), Some(prev)) => next.replace_attachment(prev)?,
+                (None, None) => {}
+                _ => return Err("transport layer presence changed on retained refresh".into()),
+            }
+            let menu = self.menu.as_ref().ok_or("refresh menu assets missing")?;
+            menu.validate_inspection_building_names(&update.inspection_buildings)?;
+            let next_navigator = if loaded.navigator_owners != previous.navigator_owners {
+                Some(
+                    self.assets
+                        .navigator
+                        .prepare_with_ownership(&self.renderer, &loaded.navigator_owners)?,
+                )
+            } else {
+                None
+            };
+            let mut next_locator = if let Some(inputs) = loaded.runtime_locator.as_ref() {
+                menu.locator_assets().runtime_state(inputs).map(Some)?
+            } else {
+                menu.locator_assets().state_from_records(
+                    update.saved_business_catalog.as_ref(),
+                    &previous.scene.saved_players,
+                    update.saved_commodity_rows.as_ref(),
+                )?
+            };
+            if next_locator.is_none() && loaded.city_people.is_some() {
+                next_locator = Some(menu.locator_assets().people_state()?);
+            }
+            if let (Some(locator), Some(report)) = (&mut next_locator, loaded.city_people) {
+                locator.attach_people(report);
+            }
+            if let Some(locator) = &mut next_locator {
+                if let Some(players) = loaded.player_info {
+                    locator.attach_players(players);
+                }
+                locator.refresh_scene_buildings(&update.inspection_buildings);
+                locator.attach_polls(loaded.consumer_polls);
+                locator.attach_ownership(loaded.city_ownership);
+                locator.attach_rights(loaded.city_rights);
+                locator.attach_prestige(loaded.city_prestige);
+            }
+            let mut next_camera_ui =
+                if previous.camera_endpoint.is_some() && previous.camera_ui.is_none() {
+                    Some(camera_live::State::new(
+                        camera_live::Globals::after_normal_initialization(
+                            camera_live::OriginalGraphicsPolicy::NormalD3d,
+                            false,
+                        ),
+                        camera_live::Cursor::new(0, 0)?,
+                        None,
+                        None,
+                    ))
+                } else {
+                    None
+                };
+            let remapped_selected = refresh::remap_selection(
+                previous.selected,
+                &previous.scene.inspection_buildings,
+                &update.inspection_buildings,
+            );
+            let remapped_return_camera = previous.return_camera.map(|mut state| {
+                state.selected = refresh::remap_selection(
+                    state.selected,
+                    &previous.scene.inspection_buildings,
+                    &update.inspection_buildings,
+                );
+                state
+            });
+            let inputs = refresh::Inputs {
+                previous_buildings: &previous.scene.inspection_buildings,
+                next_scene: crate::business_adjustment::RefreshScene {
+                    buildings: &update.inspection_buildings,
+                    catalog: update.saved_business_catalog.as_ref(),
+                    commodities: update.saved_commodity_rows.as_ref(),
+                },
+                locator_extents: menu.locator_assets().refresh_extents(),
+                business_owner: previous.live_status.as_ref().and_then(|s| s.business_owner),
+            };
+            let mut next_adjustment = None;
+            let mut next_graph = None;
+            let mut next_navigation = None;
+            let mut next_focus = camera_live::focus::Focus::default();
+            let mut next_endpoint = None;
+            let mut next_nav_click = false;
+            let mut next_tooltip = None;
+            let mut next_tooltip_state = None;
+            let mut next_icon_dwell = crate::tooltip::IconDwell::default();
+            let mut next_city_click = city_click::Input::default();
+            let old = refresh::Owners {
+                locator: &mut previous.locator,
+                adjustment: &mut previous.adjustment,
+                graph: &mut previous.ui_graph,
+                ui: &mut previous.camera_ui,
+                navigation: &mut previous.camera_navigation,
+                focus: &mut previous.camera_focus,
+                endpoint: &mut previous.camera_endpoint,
+                navigation_click_latched: &mut previous.navigation_click_latched,
+                tooltip: &mut previous.tooltip,
+                tooltip_state: &mut previous.tooltip_state,
+                icon_tooltip_dwell: &mut previous.icon_tooltip_dwell,
+                city_click: &mut previous.city_click,
+            };
+            let mut next = refresh::Owners {
+                locator: &mut next_locator,
+                adjustment: &mut next_adjustment,
+                graph: &mut next_graph,
+                ui: &mut next_camera_ui,
+                navigation: &mut next_navigation,
+                focus: &mut next_focus,
+                endpoint: &mut next_endpoint,
+                navigation_click_latched: &mut next_nav_click,
+                tooltip: &mut next_tooltip,
+                tooltip_state: &mut next_tooltip_state,
+                icon_tooltip_dwell: &mut next_icon_dwell,
+                city_click: &mut next_city_click,
+            };
+            let plan = refresh::prepare(
+                &old,
+                &mut next,
+                inputs,
+                menu.adjustment_assets(),
+                &mut self.refresh_retry,
+            )?;
+            (
+                remapped_selected,
+                remapped_return_camera,
+                next_locator,
+                next_camera_ui,
+                next_navigator,
+                plan,
+            )
+        };
+        // All detached preparation succeeded. Apply incremental scene + GPU
+        // updates directly into the retained Inspection.
+        let previous = self
+            .inspection
+            .as_mut()
+            .expect("validated retained inspection");
+        let profile_prepare =
+            std::env::var_os("OPENMT2001_PROFILE_SNAPSHOTS").map(|_| Instant::now());
+        let graphics_levels = previous.settings_menu.graphics;
+        let star_detail = previous.normal_star_detail();
+        let draw_distance = u32::from(graphics_levels.distance);
+        let distance_scale = self.assets.scene.draw_distance_scale();
+        let updated_draws = apply_retained_scene_delta(
+            &self.renderer,
+            &mut previous.scene,
+            &mut previous.prepared,
+            RetainedApplyContext {
+                camera: inspection_camera,
+                world_size: self.world_size,
+                graphics_levels,
+                star_detail,
+                distance_scale,
+                fog_enabled: self.fog_enabled,
+                logic_tick: loaded.logic_tick,
+                environment_time: loaded.environment_time,
+                construction_active: previous.construction_active,
+                relight_hour: &mut previous.relight_hour,
+                window_texture_revision: &mut previous.window_texture_revision,
+                detail_visibility: &mut previous.detail_visibility,
+                trees: previous.trees.as_mut(),
+                previous_construction: previous.construction.as_ref(),
+                next_construction: loaded.construction.as_ref(),
+                people: loaded.people.as_ref(),
+                vehicles: loaded.vehicles.as_ref(),
+                transport: loaded.transport.as_ref(),
+                draw_distance,
+            },
+            update,
+        )?;
+        if let Some(started) = profile_prepare {
+            eprintln!(
+                "Snapshot frontend tick{:?} refreshing{refreshing} reuse_city{} full_preparefalse draws{} updated_draws{updated_draws} detached_prepare host elapsed {:?}; includes waits, excludes subsequent updates and GPU execution",
+                loaded.logic_tick,
+                loaded.reuse_city,
+                previous.scene.draws.len(),
+                started.elapsed(),
+            );
+        }
+        refresh::commit_in_place(
+            &mut refresh::Owners::of(previous),
+            next_locator,
+            next_camera_ui,
+            plan,
+            &mut self.refresh_retry,
+        );
+        let old_selected = previous.selected;
+        previous.selected = remapped_selected;
+        previous.return_camera = remapped_return_camera;
+        let lost_building = old_selected.is_some_and(|hit| hit.building.is_some())
+            && previous.selected.is_some_and(|hit| hit.building.is_none());
+        if lost_building
+            && let Some(hit) = previous.selected
+            && !previous.camera_turns.iter().any(|pending| {
+                matches!(
+                    pending.event,
+                    camera_producer::Event::Block { selected, .. } if selected == hit
+                )
+            })
+        {
+            previous.focus_category(hit.category, &self.assets.selection);
+        }
+        previous.people = loaded.people;
+        previous.people_pending = None;
+        previous.last_people_query = Instant::now();
+        previous.vehicles = loaded.vehicles;
+        previous.vehicles_pending = None;
+        previous.transport = loaded.transport;
+        previous.transport_pending = None;
+        previous.environment_pending = None;
+        previous.construction_active = loaded.construction_active;
+        previous.construction = loaded.construction;
+        previous.environment_tick = loaded.logic_tick.unwrap_or(0);
+        previous.environment_time = loaded.environment_time;
+        previous.last_snapshot = Instant::now();
+        previous.snapshot_tick = previous.live_status.as_ref().map_or(0, |s| s.ticks);
+        previous.block_information = loaded.block_information;
+        let mut next_comparison = loaded.comparison.map(crate::comparison::View::new);
+        if let (Some(comparison), Some(old)) = (&mut next_comparison, &previous.comparison) {
+            comparison.retain_ui_from(old);
+        }
+        previous.comparison = next_comparison;
+        if let Some(navigator) = next_navigator {
+            previous.navigator = navigator;
+        }
+        previous.navigator_owners = loaded.navigator_owners;
+        if let Some(menu) = &self.menu
+            && let Some(locator) = &mut previous.locator
+            && !locator.has_strategic()
+        {
+            locator.select_poll_category(previous.selected.and_then(|hit| {
+                self.assets
+                    .selection
+                    .blocks
+                    .get(hit.category)
+                    .map(|block| block.id)
+            }));
+            locator.pointer(
+                menu.locator_assets(),
+                if previous.strategic && previous.adjustment.is_none() {
+                    previous.pointer
+                } else {
+                    None
+                },
+            );
+        }
+        previous.sync_property_report_selection(&self.assets.selection.blocks);
+        previous.utility_report.refresh_property_offer();
+        previous.reframe_pending = true;
+        Ok(())
+    }
+}
+
+pub(in crate::intro) struct RetainedApplyContext<'a> {
+    pub(in crate::intro) camera: CameraSample,
+    pub(in crate::intro) world_size: [f32; 2],
+    pub(in crate::intro) graphics_levels: crate::settings_menu::GraphicsLevels,
+    pub(in crate::intro) star_detail: Option<u8>,
+    pub(in crate::intro) distance_scale: f32,
+    pub(in crate::intro) fog_enabled: bool,
+    pub(in crate::intro) logic_tick: Option<u32>,
+    pub(in crate::intro) environment_time: Option<(u32, u32)>,
+    pub(in crate::intro) construction_active: bool,
+    pub(in crate::intro) relight_hour: &'a mut Option<u32>,
+    pub(in crate::intro) window_texture_revision: &'a mut Option<u64>,
+    pub(in crate::intro) detail_visibility: &'a mut DetailVisibility,
+    pub(in crate::intro) trees: Option<&'a mut crate::tree_scene::Layer>,
+    pub(in crate::intro) previous_construction: Option<&'a construction_scaffold::Layer>,
+    pub(in crate::intro) next_construction: Option<&'a construction_scaffold::Layer>,
+    pub(in crate::intro) people: Option<&'a crate::people_scene::Layer>,
+    pub(in crate::intro) vehicles: Option<&'a crate::vehicle_scene::Layer>,
+    pub(in crate::intro) transport: Option<&'a crate::transport_scene::Layer>,
+    pub(in crate::intro) draw_distance: u32,
+}
+
+/// Apply a `RetainedCityUpdate` to a retained `(Scene, PreparedScene)` pair in
+/// place without calling `Renderer::prepare`. Returns the number of draws
+/// uploaded to the GPU.
+pub(in crate::intro) fn apply_retained_scene_delta(
+    renderer: &Renderer,
+    scene: &mut Scene,
+    prepared: &mut PreparedScene,
+    ctx: RetainedApplyContext<'_>,
+    update: RetainedCityUpdate,
+) -> Result<usize, String> {
+    scene.saved_business_catalog = update.saved_business_catalog;
+    scene.saved_commodity_rows = update.saved_commodity_rows;
+    scene.inspection_buildings = update.inspection_buildings;
+    let world_size_changed = scene.world_size != ctx.world_size;
+    scene.world_size = ctx.world_size;
+    let mut geometry_changed = Vec::new();
+    geometry_changed.extend(scene.apply_water_options(
+        ctx.graphics_levels.water_effects,
+        ctx.graphics_levels.detail,
+    )?);
+    geometry_changed
+        .extend(scene.apply_halo_options(ctx.graphics_levels.halos, ctx.graphics_levels.detail)?);
+    geometry_changed.extend(scene.set_signal_distance(ctx.graphics_levels.distance)?);
+    geometry_changed.extend(scene.set_street_furniture_distance(ctx.graphics_levels.distance)?);
+    if let Some((revision, pixels)) = update.window_texture
+        && *ctx.window_texture_revision != Some(revision)
+    {
+        renderer.publish_window_texture(pixels.clone())?;
+        geometry_changed.extend(scene.set_window_pixels(pixels)?);
+        *ctx.window_texture_revision = Some(revision);
+    }
+    if let (Some(prev_c), Some(next_c)) = (ctx.previous_construction, ctx.next_construction)
+        && prev_c.buildings() != next_c.buildings()
+    {
+        let patched = scene
+            .patch_runtime_poses(prev_c.buildings(), next_c.buildings())?
+            .ok_or("retained scene pose patch unexpectedly rejected")?;
+        geometry_changed.extend(patched);
+    }
+    if let Some(draws) = update.scaffold_draws {
+        for (index, draw) in update.scaffold_range.clone().zip(draws) {
+            scene.vertex_count -= scene.draws[index].vertices.len();
+            scene.vertex_count += draw.vertices.len();
+            scene.draws[index] = draw;
+            geometry_changed.push(index);
+        }
+    } else if ctx.construction_active
+        && let Some(prev_c) = ctx.previous_construction
+    {
+        geometry_changed.extend(prev_c.clear_draws(scene)?);
+    }
+    if *ctx.relight_hour != Some(update.hour) {
+        geometry_changed.extend(scene.relight_for_hour(update.hour, ctx.camera)?);
+        *ctx.relight_hour = Some(update.hour);
+    }
+    if let Some(tick) = ctx.logic_tick {
+        geometry_changed.extend(scene.advance_environment(tick, ctx.camera.eye)?);
+    }
+    let mut colour_changed = Vec::new();
+    if let Some((hour, counter)) = ctx.environment_time {
+        let daylight = scene.advance_daylight_split(hour, counter, ctx.camera)?;
+        geometry_changed.extend(daylight.geometry);
+        colour_changed = daylight.colours;
+    }
+    let distance_scale_changed = scene.draw_distance_scale() != ctx.distance_scale;
+    if distance_scale_changed {
+        scene.set_draw_distance_scale(ctx.distance_scale)?;
+    }
+    if scene.fog_enabled() != ctx.fog_enabled {
+        scene.set_fog_enabled(ctx.fog_enabled)?;
+    }
+    if world_size_changed
+        || distance_scale_changed
+        || ctx.trees.is_some()
+        || ctx.people.is_some()
+        || ctx.vehicles.is_some()
+        || ctx.transport.is_some()
+    {
+        geometry_changed.extend(scene.reframe(ctx.camera)?);
+    }
+    geometry_changed.extend(ctx.detail_visibility.reframe(
+        scene,
+        ctx.camera,
+        ctx.draw_distance as u8,
+    )?);
+    if let Some(trees) = ctx.trees {
+        geometry_changed.extend(trees.reframe(scene, ctx.camera, ctx.graphics_levels.detail)?);
+    }
+    if let Some(people) = ctx.people {
+        geometry_changed.extend(people.reframe(scene, ctx.camera, ctx.draw_distance)?);
+    }
+    if let Some(vehicles) = ctx.vehicles {
+        geometry_changed.extend(vehicles.reframe(scene, ctx.camera, ctx.draw_distance)?);
+        geometry_changed.extend(scene.set_signal_lanes(vehicles.signal_lanes())?);
+    }
+    if let Some(transport) = ctx.transport {
+        geometry_changed.extend(transport.reframe(scene, ctx.camera, ctx.draw_distance)?);
+    }
+    let geometry_changed =
+        normal_city_scene_updates(scene, ctx.camera, ctx.star_detail, geometry_changed)?;
+    let mut uploaded = 0usize;
+    if !colour_changed.is_empty() {
+        let recoloured: Vec<_> = colour_changed
+            .into_iter()
+            .filter(|index| geometry_changed.binary_search(index).is_err())
+            .map(|index| (index, scene.draws[index].borrowed()))
+            .collect();
+        uploaded += recoloured.len();
+        if !recoloured.is_empty() {
+            renderer.update_colours_batch(prepared, &recoloured)?;
+        }
+    }
+    if !geometry_changed.is_empty() {
+        uploaded += geometry_changed.len();
+        let updates: Vec<_> = geometry_changed
+            .iter()
+            .map(|&index| (index, scene.draws[index].borrowed()))
+            .collect();
+        renderer.update_dynamic_vertices_batch(prepared, &updates)?;
+    }
+    let cameras: Vec<_> = scene
+        .draws
+        .iter()
+        .map(|draw| draw.view_projection.unwrap_or(scene.camera))
+        .collect();
+    renderer.update_cameras(prepared, &cameras, scene.fog)?;
+    Ok(uploaded)
 }

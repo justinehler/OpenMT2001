@@ -140,23 +140,23 @@ fn capture_saved_preview_strategic_composition() {
                 direct.as_ref().map(|report| (report.markers.len(),
                     report.markers.iter().filter(|marker| marker.visible).count())));
             // Use the verified native overview pose, as the actual compass transition does.
-            loaded.scene.reframe(navigation.camera).unwrap();
+            loaded.scene.full_mut().reframe(navigation.camera).unwrap();
             let mut state = if let Some(inputs) = loaded.runtime_locator.as_ref() {
                 locator_assets.runtime_state(inputs).unwrap()
-            } else { locator_assets.state(&loaded.scene).unwrap().unwrap() };
+            } else { locator_assets.state(loaded.scene.full()).unwrap().unwrap() };
             let markers = loaded.city_people.as_ref().unwrap().markers.len();
             assert_eq!(markers, session.world.creation.auxiliary.used());
             assert!(loaded.city_people.as_ref().unwrap().markers.iter().any(|m| m.visible));
             state.attach_people(loaded.city_people.take().unwrap());
             state.attach_players(loaded.player_info.take().unwrap());
-            state.refresh_scene(&loaded.scene);
+            state.refresh_scene(loaded.scene.full());
             state.attach_polls(loaded.consumer_polls);
             state.attach_ownership(loaded.city_ownership.take());
             state.attach_rights(loaded.city_rights.take());
             state.attach_prestige(loaded.city_prestige.take());
             let mut comparison = crate::comparison::View::new(loaded.comparison.take().unwrap());
             comparison.prepare(&comparison_assets, &renderer, state.financial_records()).unwrap();
-            let map = map_assets.prepare(&renderer, loaded.scene.camera,
+            let map = map_assets.prepare(&renderer, loaded.scene.full().camera,
                 loaded.block_information.as_ref().map(|report| &report.title_colors)).unwrap();
             let mini = navigator.prepare_with_ownership(&renderer, &loaded.navigator_owners).unwrap();
             let mut host = crate::live_host::Host::new(navigation.camera.eye);
@@ -172,10 +172,10 @@ fn capture_saved_preview_strategic_composition() {
             for (mode, name) in [(0, "people"), (1, "prestige"), (2, "rights"), (3, "ownership")] {
                 let [l, t, r, b] = city_buttons[mode];
                 let point = Some([(l + r) as i32, (t + b) as i32]);
-                state.mouse(&locator_assets, &loaded.scene, point, true);
-                state.mouse(&locator_assets, &loaded.scene, point, false);
+                state.mouse(&locator_assets, loaded.scene.full(), point, true);
+                state.mouse(&locator_assets, loaded.scene.full(), point, false);
                 assert_eq!(state.take_tutorial_control(), Some(24 + mode as u32));
-                let panel = locator_assets.prepare(&renderer, &state, &loaded.scene).unwrap();
+                let panel = locator_assets.prepare(&renderer, &state, loaded.scene.full()).unwrap();
                 crate::capture_test::capture_prepared_world_overlays(&renderer, &map, &[],
                     &[&mini, &panel, comparison.prepared.as_ref().unwrap(), &compass[0],
                         time.prepared.as_ref().unwrap(), &chance],
@@ -183,16 +183,16 @@ fn capture_saved_preview_strategic_composition() {
             }
             // Actual Locator toggle exposes the existing business footprint producer.
             let point = Some([34, 226]);
-            state.mouse(&locator_assets, &loaded.scene, point, true);
-            state.mouse(&locator_assets, &loaded.scene, point, false);
+            state.mouse(&locator_assets, loaded.scene.full(), point, true);
+            state.mouse(&locator_assets, loaded.scene.full(), point, false);
             assert_eq!(state.take_tutorial_control(), Some(22));
-            let panel = locator_assets.prepare(&renderer, &state, &loaded.scene).unwrap();
+            let panel = locator_assets.prepare(&renderer, &state, loaded.scene.full()).unwrap();
             crate::capture_test::capture_prepared_world_overlays(&renderer, &map, &[],
                 &[&mini, &panel, comparison.prepared.as_ref().unwrap(), &compass[0],
                         time.prepared.as_ref().unwrap(), &chance],
                 &format!("frontend/strategic-preview-{suffix}-businesses.png"));
             eprintln!("{key}: actual saved-preview {} buildings, {markers} People markers",
-                loaded.scene.inspection_buildings.len());
+                loaded.scene.full().inspection_buildings.len());
         }
     }).unwrap().join().unwrap();
 }
