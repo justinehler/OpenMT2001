@@ -608,7 +608,10 @@ fn finish(
                 .and_then(|notice| notice.content_differences.clone()),
         );
         dialogs.storage_info(file, &paths, report, config);
-        if !dialogs.final_report(&report.description(), notice.is_some()) {
+        if !dialogs.final_report(
+            &report.description(),
+            notice.as_ref().is_some_and(|notice| notice.warning),
+        ) {
             return Ok(None);
         }
     } else if let Some(notice) = &notice

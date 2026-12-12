@@ -353,7 +353,7 @@ mod tests {
             request.scrollable,
             "long text must not push buttons off screen"
         );
-        assert!(request.description.contains("Rules target version 1.4"));
+        assert!(request.description.contains("Rules follow version 1.4"));
         assert!(request.description.contains("Patch:"));
         assert!(
             backend.recorded_details.is_empty(),
