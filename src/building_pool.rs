@@ -147,6 +147,14 @@ pub trait GeometryBinding {
 /// Original447a90's category bounds write. The same bounds refresh runs after
 /// both insertion and removal, so it is kept as one numeric state helper.
 pub(crate) fn refresh_category_bounds(category: &mut [u8; 0x17c], height: f32) {
+    refresh_category_bounds_with_precision(category, height, crate::x87::Precision::Pc64);
+}
+
+pub(crate) fn refresh_category_bounds_with_precision(
+    category: &mut [u8; 0x17c],
+    height: f32,
+    precision: crate::x87::Precision,
+) {
     for corner in 0..8 {
         let point = [
             if corner & 1 == 0 { -41_f32 } else { 41. },
@@ -158,14 +166,28 @@ pub(crate) fn refresh_category_bounds(category: &mut [u8; 0x17c], height: f32) {
             category[at..at + 4].copy_from_slice(&value.to_le_bytes());
         }
     }
-    let half = f64::from(height) * 0.5;
-    let radius_squared = half * half + 3362.;
+    let (center_y, radius_squared, radius) = (|| -> Result<(f32, f32, f32), &'static str> {
+        use crate::x87::Sum;
+        let half = precision.mul(Sum::from_f32(height)?, Sum::from_f32(0.5)?);
+        let squared = precision.add(precision.mul(half, half), Sum::from_f32(3362.)?);
+        let radius = precision.sqrt(squared)?.to_f32();
+        Ok((half.to_f32(), squared.to_f32(), radius))
+    })()
+    .unwrap_or_else(|_| {
+        let half = f64::from(height) * 0.5;
+        let radius_squared = half * half + 3362.;
+        (
+            half as f32,
+            radius_squared as f32,
+            radius_squared.sqrt() as f32,
+        )
+    });
     for (offset, value) in [
         (0x148, 0_f32),
-        (0x14c, half as f32),
+        (0x14c, center_y),
         (0x150, 0.),
-        (0x154, radius_squared as f32),
-        (0x158, radius_squared.sqrt() as f32),
+        (0x154, radius_squared),
+        (0x158, radius),
     ] {
         category[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
@@ -234,7 +256,7 @@ pub fn bind_category_with_precision(
         reference = u32::from_le_bytes(record[0x44..0x48].try_into().unwrap());
         visited += 1;
     }
-    refresh_category_bounds(category, height);
+    refresh_category_bounds_with_precision(category, height, precision);
     let record = &mut records[slot];
     let count = i32::from_le_bytes(record[0x220..0x224].try_into().unwrap());
     if count > ((RECORD_SIZE - 0x224) / 12) as i32 {

@@ -387,20 +387,14 @@ impl Intro {
         Ok(())
     }
     pub(crate) fn chat_text_focused(&self) -> bool {
-        self.inspection.as_ref().is_some_and(|view| {
-            view.chat_panel.open
-                && !view.options_visible()
-                && !view.settings_visible()
-                && !view.save_visible()
-                && view.interface_input_enabled()
-                && !view.stats_requested
-                && view.result.is_none()
-                && view.result_pending.is_none()
-                && !view
-                    .live_status
-                    .as_ref()
-                    .is_some_and(|status| status.stats.is_some() || status.result_request.is_some())
-        })
+        self.inspection
+            .as_ref()
+            .is_some_and(Inspection::chat_text_focused)
+    }
+    pub(crate) fn text_focused(&self) -> bool {
+        self.inspection
+            .as_ref()
+            .is_some_and(Inspection::text_focused)
     }
     pub fn inspection_text(&mut self, text: &str) {
         if self.chat_text_focused()
@@ -2344,12 +2338,112 @@ mod property_focus_tests {
             .join()
             .unwrap();
     }
+    #[test]
+    fn save_as_name_box_admits_named_space_through_inspection_key_route() {
+        use crate::chat_panel::{InspectionKey, inspection_key_route};
+        use winit::{
+            event::ElementState,
+            keyboard::{Key, ModifiersState, NamedKey},
+        };
+        let mut view = Box::new(
+            camera_live::host_primary_containing_tests::inspection_products(
+                openmt2001::render_scene::Scene::routing_test_fixture(),
+                [0.; 4],
+                [0.; 4],
+                [0.; 4],
+                crate::auction_audio::Assets::routing_test_fixture(),
+                crate::transport_audio::Assets::routing_test_fixture(),
+                crate::era_audio::Assets::routing_test_fixture(),
+                crate::gameplay_sound::Assets::default(),
+            ),
+        );
+        let save_assets = crate::save_dialog::scroll_test_support::synthetic_assets();
+        view.game_options.open = true;
+        view.save_dialog = crate::save_dialog::scroll_test_support::view(0);
+        assert!(!view.text_focused(), "save list alone does not focus text");
+        view.save_dialog = crate::save_dialog::scroll_test_support::naming();
+        assert!(view.text_focused(), "Save As name modal must focus text");
+
+        let mut dispatch =
+            |key: Key, state: ElementState, modifiers: ModifiersState, synthetic: bool| {
+                match inspection_key_route(&key, state, modifiers, view.text_focused(), synthetic) {
+                    Some(InspectionKey::Text(text)) => view.save_dialog.input(&save_assets, text),
+                    Some(InspectionKey::Named(named)) if state == ElementState::Pressed => {
+                        let _ = view.save_dialog.key(named);
+                    }
+                    _ => (),
+                }
+            };
+        dispatch(
+            Key::Character("a".into()),
+            ElementState::Pressed,
+            ModifiersState::empty(),
+            false,
+        );
+        dispatch(
+            Key::Named(NamedKey::Space),
+            ElementState::Pressed,
+            ModifiersState::empty(),
+            false,
+        );
+        dispatch(
+            Key::Named(NamedKey::Space),
+            ElementState::Released,
+            ModifiersState::empty(),
+            false,
+        );
+        // Ctrl+Space and synthetic Space must not insert spaces.
+        dispatch(
+            Key::Named(NamedKey::Space),
+            ElementState::Pressed,
+            ModifiersState::CONTROL,
+            false,
+        );
+        dispatch(
+            Key::Named(NamedKey::Space),
+            ElementState::Pressed,
+            ModifiersState::empty(),
+            true,
+        );
+        dispatch(
+            Key::Character("b".into()),
+            ElementState::Pressed,
+            ModifiersState::empty(),
+            false,
+        );
+
+        assert_eq!(
+            view.save_dialog.key(NamedKey::Enter),
+            Some(crate::save_dialog::Action::NewName("a b".into()))
+        );
+        assert!(!view.text_focused(), "closing the modal drops text focus");
+    }
 }
 
 #[path = "panel_admission.rs"]
 mod panel_admission;
 
 impl Inspection {
+    pub(crate) fn chat_text_focused(&self) -> bool {
+        self.chat_panel.open
+            && !self.options_visible()
+            && !self.settings_visible()
+            && !self.save_visible()
+            && self.interface_input_enabled()
+            && !self.stats_requested
+            && self.result.is_none()
+            && self.result_pending.is_none()
+            && !self
+                .live_status
+                .as_ref()
+                .is_some_and(|status| status.stats.is_some() || status.result_request.is_some())
+    }
+    pub(crate) fn save_name_focused(&self) -> bool {
+        self.options_visible() && self.save_visible() && self.save_dialog.naming()
+    }
+    pub(crate) fn text_focused(&self) -> bool {
+        self.chat_text_focused() || self.save_name_focused()
+    }
     pub(super) fn apply_player_pause_reason(&mut self, reason3: i8, suppressed: bool) {
         let enabled = reason3 <= 0 && !suppressed;
         if let Some(status) = &mut self.live_status {

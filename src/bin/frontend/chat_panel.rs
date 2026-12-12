@@ -19,24 +19,24 @@ pub fn inspection_key_route<'a>(
     key: &'a Key,
     state: ElementState,
     modifiers: ModifiersState,
-    chat_focused: bool,
+    text_focused: bool,
     synthetic: bool,
 ) -> Option<InspectionKey<'a>> {
     let typing =
         state == ElementState::Pressed && !modifiers.control_key() && !modifiers.super_key();
     match key {
-        Key::Named(NamedKey::Space) if typing && chat_focused && !synthetic => {
+        Key::Named(NamedKey::Space) if typing && text_focused && !synthetic => {
             Some(InspectionKey::Text(" "))
         }
         // Held-key reconciliation restores physical state, not the character
         // queue used by the original editor (0x4c6960/0x443aa0).
         Key::Named(NamedKey::Backspace | NamedKey::Enter)
-            if state == ElementState::Pressed && chat_focused && synthetic =>
+            if state == ElementState::Pressed && text_focused && synthetic =>
         {
             None
         }
         Key::Named(key) => Some(InspectionKey::Named(*key)),
-        Key::Character(text) if typing && (!chat_focused || !synthetic) => {
+        Key::Character(text) if typing && (!text_focused || !synthetic) => {
             Some(InspectionKey::Text(text))
         }
         _ => None,

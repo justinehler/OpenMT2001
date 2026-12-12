@@ -187,6 +187,38 @@ impl Snapshot {
             .find(|t| self.rows.iter().all(|r| r.player.token != *t))
             .ok_or(Error::Row)
     }
+    /// Whether another populated row already carries `name` (ASCII case-insensitive).
+    pub fn name_taken_elsewhere(&self, own_row: usize, name: &[u8]) -> bool {
+        self.rows.iter().enumerate().any(|(index, slot)| {
+            index != own_row
+                && matches!(slot.player.kind, RowKind::Human | RowKind::Ai)
+                && slot.player.name.eq_ignore_ascii_case(name)
+        })
+    }
+    /// Disambiguate a human player's name against populated rows by appending
+    /// `" 2"`, `" 3"`, ... while staying within the 31-byte wire limit.
+    fn unique_name(&self, requested: Vec<u8>, own_row: Option<usize>) -> Vec<u8> {
+        let taken = |candidate: &[u8]| {
+            self.rows.iter().enumerate().any(|(index, slot)| {
+                own_row != Some(index)
+                    && matches!(slot.player.kind, RowKind::Human | RowKind::Ai)
+                    && slot.player.name.eq_ignore_ascii_case(candidate)
+            })
+        };
+        if !taken(&requested) {
+            return requested;
+        }
+        for number in 2usize.. {
+            let suffix = format!(" {number}");
+            let base_len = requested.len().min(31 - suffix.len());
+            let mut candidate = requested[..base_len].to_vec();
+            candidate.extend_from_slice(suffix.as_bytes());
+            if !taken(&candidate) {
+                return candidate;
+            }
+        }
+        unreachable!()
+    }
     pub fn request(&mut self, peer: u8, request: Request) -> Result<()> {
         request.validate()?;
         self.change(|next| match request {
@@ -201,6 +233,7 @@ impl Snapshot {
                 } else {
                     next.unused(-1, 1)?
                 };
+                let name = next.unique_name(name, None);
                 let row = next
                     .rows
                     .iter_mut()
@@ -223,7 +256,11 @@ impl Snapshot {
             }
             Request::Name { name } => {
                 let row = next.local_row(peer).ok_or(Error::Peer)?;
-                next.rows[row].player.name = name;
+                next.rows[row].player.name = if name.is_empty() {
+                    name
+                } else {
+                    next.unique_name(name, Some(row))
+                };
                 Ok(())
             }
             Request::ToggleReady => {

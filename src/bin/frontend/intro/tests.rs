@@ -1067,6 +1067,7 @@ fn original_city_refresh_matches_independent_prepare() {
             vertices: &vertices,
             specular: Some(&specular),
             diffuse_alpha: Some(&alpha),
+            light_keys: None,
             mode: if blend {
                 SurfaceMode::FacadeBlend
             } else {
@@ -1149,6 +1150,7 @@ fn original_city_refresh_matches_independent_prepare() {
                 vertices: if case == 4 { &[] } else { &left },
                 specular: None,
                 diffuse_alpha: None,
+                light_keys: None,
                 mode: SurfaceMode::StaticLit,
                 width: 1,
                 height: 1,
@@ -1161,6 +1163,7 @@ fn original_city_refresh_matches_independent_prepare() {
                 vertices: &right,
                 specular: None,
                 diffuse_alpha: None,
+                light_keys: None,
                 mode: SurfaceMode::StaticLit,
                 width: 1,
                 height: 1,
@@ -4634,8 +4637,8 @@ fn starting_out_early_controls_and_options_remain_live() {
         .spawn(move || worker_inputs.preview_worker(setup, camera, tx))
         .unwrap();
 
-    let loaded = rx.recv().unwrap().unwrap();
-    let sender = loaded.fresh_session.as_ref().unwrap().clone();
+    let mut loaded = rx.recv().unwrap().unwrap();
+    let sender = loaded.fresh_session.take().unwrap();
     let status_raw = || {
         let (reply, answer) = mpsc::channel();
         sender
@@ -5203,4 +5206,282 @@ fn frame_layout_aspect_city_pointer_keeps_ui_and_world_coordinates_separate() {
             internal_pointer(point, [1920, 1080], Stretch)
         );
     }
+}
+
+#[test]
+#[ignore = "requires original Starting Out graphics/script inputs"]
+fn actor_coalesce_matches_immediate_under_live_city_motion() {
+    let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
+    let map = openmt2001::fixtures::path("MAP");
+    let parameter = openmt2001::fixtures::path("PARAMETERS");
+    let executable = read("OPENMT2001_EXE");
+    let exe_path = openmt2001::fixtures::path("EXE");
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("omt-actor-coalesce");
+    let inputs = Arc::new(SceneInputs {
+        offline_seed: Some(0),
+        game_data: test_game_data(&executable),
+        capabilities: openmt2001::executable::notice::Report::current(),
+        process_runtime: None,
+        compatibility: crate::compatibility::Mode::StrictV14,
+        style: test_board_style(&executable),
+        time_runtime: Default::default(),
+        profile_root: profile_scratch.0.clone(),
+        character_names: crate::fresh_city::character_names(
+            &openmt2001::pe::PeImage::parse(&executable).unwrap(),
+            &exe_path
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("US/language/usa"),
+        )
+        .unwrap(),
+        installer: parameter.parent().unwrap().parent().unwrap().to_path_buf(),
+        language: exe_path
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("US/language/usa"),
+        maps: map.parent().unwrap().to_path_buf(),
+        build_file: read("OPENMT2001_BUILD_FILE"),
+        executable,
+        directory: read("OPENMT2001_ARCHIVE_DIR"),
+        archive: read("OPENMT2001_ARCHIVE_BIN"),
+        suncols: read("OPENMT2001_SUNCOLS"),
+    });
+    let scripts = inputs.maps.parent().unwrap();
+    let catalog = crate::campaign_store::load_catalog(
+        &openmt2001::pe::PeImage::parse(&inputs.executable).unwrap(),
+        scripts,
+    )
+    .unwrap();
+    let setup = crate::singleplayer::Setup {
+        preview: crate::singleplayer::Preview::Scenario(200003),
+        difficulty: crate::singleplayer::Difficulty::Easy,
+        character_index: 2,
+        profile_name: b"ActorCoalesce".to_vec(),
+        catalog,
+        profile_path: crate::campaign_store::profile_path(&inputs.profile_root, b"ActorCoalesce"),
+    };
+    let mut controls = openmt2001::camera::BlockCamera {
+        center: [0.; 3],
+        angle: -std::f32::consts::FRAC_PI_2,
+        height: 180.,
+        radius: 220.,
+    };
+    let (eye, target) = controls.tick([false; 4]);
+    let camera = CameraSample {
+        eye,
+        target,
+        up: [0., 1., 0.],
+        vertical_fov: 45.,
+    };
+    let (tx, rx) = mpsc::channel();
+    let worker_inputs = inputs.clone();
+    let worker = std::thread::Builder::new()
+        .name("actor-coalesce-live-test".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || worker_inputs.preview_worker(setup, camera, tx))
+        .unwrap();
+
+    let mut loaded = rx.recv().unwrap().unwrap();
+    let sender = loaded.fresh_session.take().unwrap();
+
+    let mut immediate_scene = loaded.scene.clone();
+    let mut coalesced_scene = loaded.scene.clone();
+    let mut immediate_people = loaded.people;
+    let mut immediate_vehicles = loaded.vehicles;
+    let mut immediate_transport = loaded.transport;
+    let mut coalesced_people: Option<crate::people_scene::Layer> = None;
+    let mut coalesced_vehicles: Option<crate::vehicle_scene::Layer> = None;
+    let mut coalesced_transport: Option<crate::transport_scene::Layer> = None;
+
+    let query_actors = |people_prev: &crate::people_scene::Layer,
+                        vehicles_prev: &crate::vehicle_scene::Layer,
+                        transport_prev: &crate::transport_scene::Layer| {
+        let (reply, answer) = mpsc::channel();
+        sender.send(FreshRequest::Residents { reply }).unwrap();
+        let mut people = answer.recv().unwrap().unwrap();
+        people.replace_attachment(people_prev).unwrap();
+
+        let (reply, answer) = mpsc::channel();
+        sender.send(FreshRequest::Vehicles { reply }).unwrap();
+        let mut vehicles = answer.recv().unwrap().unwrap();
+        vehicles.replace_attachment(vehicles_prev).unwrap();
+
+        let (reply, answer) = mpsc::channel();
+        sender.send(FreshRequest::Transport { reply }).unwrap();
+        let mut transport = answer.recv().unwrap().unwrap();
+        transport.replace_attachment(transport_prev).unwrap();
+
+        let (reply, answer) = mpsc::channel();
+        sender.send(FreshRequest::LogicTick(reply)).unwrap();
+        let clock = answer.recv().unwrap();
+        (people, vehicles, transport, clock)
+    };
+
+    let assert_scenes_equal = |a: &Scene, b: &Scene, label: &str| {
+        assert_eq!(a.draws.len(), b.draws.len(), "{label}: draw count");
+        for (i, (da, db)) in a.draws.iter().zip(&b.draws).enumerate() {
+            assert_eq!(da.mode, db.mode, "{label}: draw {i} mode");
+            assert_eq!(
+                da.view_projection, db.view_projection,
+                "{label}: draw {i} view_projection"
+            );
+            assert_eq!(da.vertices, db.vertices, "{label}: draw {i} vertices");
+            assert_eq!(da.specular, db.specular, "{label}: draw {i} specular");
+            assert_eq!(
+                da.diffuse_alpha, db.diffuse_alpha,
+                "{label}: draw {i} diffuse_alpha"
+            );
+        }
+        assert_eq!(
+            a.descriptor_spans.len(),
+            b.descriptor_spans.len(),
+            "{label}: descriptor span count"
+        );
+        for (sa, sb) in a.descriptor_spans.iter().zip(&b.descriptor_spans) {
+            assert_eq!(sa.descriptor, sb.descriptor, "{label}: span descriptor");
+            assert_eq!(sa.draw, sb.draw, "{label}: span draw");
+            assert_eq!(sa.vertices, sb.vertices, "{label}: span vertices");
+            assert_eq!(sa.base_colour, sb.base_colour, "{label}: span base_colour");
+        }
+    };
+
+    let mut env_tick = 0u32;
+    let mut env_time = None;
+    let mut immediate_rebuilds = 0usize;
+    let mut coalesced_rebuilds = 0usize;
+    let mut saw_motion = false;
+    let distance = 35u32;
+
+    // Run 4 frames with multiple simulation ticks advancing between draws,
+    // alternating frames with and without a logic-tick refresh.
+    for (step, apply_logic_tick) in [(1u32, true), (2, false), (3, true), (4, false)] {
+        sender.send(FreshRequest::Run(true)).unwrap();
+        let target_ticks = step * 15;
+        let deadline = Instant::now() + std::time::Duration::from_secs(6);
+        loop {
+            let (reply, answer) = mpsc::channel();
+            sender
+                .send(FreshRequest::Status {
+                    camera: camera.eye,
+                    reply,
+                })
+                .unwrap();
+            let status = answer.recv().unwrap();
+            assert!(status.failure.is_none(), "worker failed: {status:?}");
+            if status.ticks >= target_ticks {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "ticks stalled at {}",
+                status.ticks
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        // Pause while sampling both paths so immediate and coalesced receive
+        // identical snapshots from the same simulation tick.
+        sender.send(FreshRequest::Run(false)).unwrap();
+        let p_ref = coalesced_people
+            .as_ref()
+            .unwrap_or_else(|| immediate_people.as_ref().unwrap());
+        let v_ref = coalesced_vehicles
+            .as_ref()
+            .unwrap_or_else(|| immediate_vehicles.as_ref().unwrap());
+        let t_ref = coalesced_transport
+            .as_ref()
+            .unwrap_or_else(|| immediate_transport.as_ref().unwrap());
+        let (p1, v1, t1, clock) = query_actors(p_ref, v_ref, t_ref);
+        let (p2, v2, t2, _) = query_actors(p_ref, v_ref, t_ref);
+        if p1.differs_from(immediate_people.as_ref().unwrap()) {
+            saw_motion = true;
+        }
+
+        // Immediate path: rebuilds on arrival.
+        p1.reframe(&mut immediate_scene, camera, distance).unwrap();
+        v1.reframe(&mut immediate_scene, camera, distance).unwrap();
+        t1.reframe(&mut immediate_scene, camera, distance).unwrap();
+        immediate_rebuilds += 3;
+        immediate_people = Some(p1);
+        immediate_vehicles = Some(v1);
+        immediate_transport = Some(t1);
+
+        // Coalesced path: stores arrived layers and marks ActorReframes.
+        coalesced_people = Some(p2);
+        coalesced_vehicles = Some(v2);
+        coalesced_transport = Some(t2);
+        let mut pending = draw::world_sessions::ActorReframes::ALL;
+
+        if apply_logic_tick
+            && (clock.ticks != env_tick || env_time != Some((clock.hour, clock.fraction)))
+        {
+            for scene in [&mut immediate_scene, &mut coalesced_scene] {
+                scene.advance_environment(clock.ticks, camera.eye).unwrap();
+                scene
+                    .advance_daylight_split(clock.hour, clock.fraction, camera)
+                    .unwrap();
+            }
+            // Immediate rebuilds a second time on the logic tick.
+            draw::world_sessions::ActorReframes::ALL
+                .apply(
+                    &mut immediate_scene,
+                    camera,
+                    distance,
+                    immediate_people.as_ref(),
+                    immediate_vehicles.as_ref(),
+                    immediate_transport.as_ref(),
+                )
+                .unwrap();
+            immediate_rebuilds += 3;
+
+            // Coalesced rebuilds once on the logic tick and clears pending.
+            draw::world_sessions::ActorReframes::ALL
+                .apply(
+                    &mut coalesced_scene,
+                    camera,
+                    distance,
+                    coalesced_people.as_ref(),
+                    coalesced_vehicles.as_ref(),
+                    coalesced_transport.as_ref(),
+                )
+                .unwrap();
+            coalesced_rebuilds += 3;
+            pending = Default::default();
+            env_tick = clock.ticks;
+            env_time = Some((clock.hour, clock.fraction));
+        }
+
+        // Flush remaining pending marks (only non-empty when no logic tick ran).
+        let flush = std::mem::take(&mut pending);
+        if flush != Default::default() {
+            flush
+                .apply(
+                    &mut coalesced_scene,
+                    camera,
+                    distance,
+                    coalesced_people.as_ref(),
+                    coalesced_vehicles.as_ref(),
+                    coalesced_transport.as_ref(),
+                )
+                .unwrap();
+            coalesced_rebuilds += usize::from(flush.people)
+                + usize::from(flush.vehicles)
+                + usize::from(flush.transport);
+        }
+
+        assert_scenes_equal(&immediate_scene, &coalesced_scene, &format!("step {step}"));
+    }
+    assert!(
+        saw_motion,
+        "live simulation must move residents across ticks"
+    );
+    assert!(
+        coalesced_rebuilds < immediate_rebuilds,
+        "coalescing must avoid redundant actor rebuilds ({coalesced_rebuilds} vs {immediate_rebuilds})"
+    );
+    drop(sender);
+    worker.join().unwrap();
 }

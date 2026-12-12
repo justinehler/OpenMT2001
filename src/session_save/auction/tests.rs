@@ -306,6 +306,72 @@ fn malformed_dispatch_suffix_is_rejected() {
     assert!(AuctionContinuation::decode(&bad).is_err());
 }
 
+#[test]
+fn tutorial_settled_and_pending_auctions_capture_and_round_trip() {
+    // Tutorial 13 settles an auction controller and keeps it dormant past midnight.
+    let mut settled = Auction::default();
+    settled.controller.reference = 0x7f4758;
+    settled.controller.record[0x7c] = 0;
+    settled.controller.record[0x7d] = 0;
+    settled.controller.active_count = 0;
+    put(&mut settled.controller.record, 4, 1);
+    let captured = AuctionContinuation::capture_state(&settled, 1, 1, Some(host(false)), 0)
+        .expect("settled tutorial auction must save cleanly at midnight");
+    let mut dormant_save = Vec::new();
+    for (tag, payload) in [
+        (0x200u32, vec![0; 20]),
+        (0x400, super::super::words([0, 0, 0, 0, 0, 1])),
+    ] {
+        dormant_save.extend(tag.to_le_bytes());
+        dormant_save.extend((payload.len() as u32).to_le_bytes());
+        dormant_save.extend(payload);
+    }
+    dormant_save.extend(u32::MAX.to_le_bytes());
+    dormant_save.extend([0; 4]);
+    extension::append_version(&mut dormant_save, &[(14, captured.encode())], 2).unwrap();
+    let parsed = SaveFile::parse(&dormant_save).unwrap();
+    let ext = extension::Extension::parse(&parsed).unwrap().unwrap();
+    let decoded = AuctionContinuation::decode(ext.required(14).unwrap()).unwrap();
+    decoded.validate_native(&parsed).unwrap();
+    let mut restored = Auction::default();
+    let mut players = players();
+    decoded
+        .apply_runtime(
+            &mut restored,
+            &mut players,
+            Some(1),
+            AuctionLoadMode::RestartRoom,
+        )
+        .unwrap();
+    assert_eq!(restored.controller.reference, 0x7f4758);
+    assert_eq!(restored.controller.record, settled.controller.record);
+    assert_eq!(restored.controller.active_count, 0);
+
+    // Pending announcement in a tutorial also captures and validates natively.
+    let pending = mid_bidding(false);
+    let captured_pending = AuctionContinuation::capture_state(&pending, 1, 1, Some(host(false)), 0)
+        .expect("pending tutorial auction announcement must save cleanly at midnight");
+    let mut pending_save = Vec::new();
+    for (tag, payload) in [
+        (0x200u32, vec![0; 20]),
+        (0x400, super::super::words([0, 0, 0, 0, 0, 1])),
+        (0x8000, pending.controller.record.to_vec()),
+    ] {
+        pending_save.extend(tag.to_le_bytes());
+        pending_save.extend((payload.len() as u32).to_le_bytes());
+        pending_save.extend(payload);
+    }
+    pending_save.extend(u32::MAX.to_le_bytes());
+    pending_save.extend([0; 4]);
+    extension::append_version(&mut pending_save, &[(14, captured_pending.encode())], 2).unwrap();
+    let parsed_pending = SaveFile::parse(&pending_save).unwrap();
+    let decoded_pending = AuctionContinuation::decode(&captured_pending.encode()).unwrap();
+    decoded_pending.validate_native(&parsed_pending).unwrap();
+
+    // Out-of-range tutorial states stay rejected.
+    assert!(AuctionContinuation::capture_state(&settled, 2, 1, Some(host(false)), 0).is_err());
+}
+
 #[cfg(feature = "lua4")]
 #[test]
 #[ignore = "requires supplied v1.4 scripts, archive, models and parameters"]

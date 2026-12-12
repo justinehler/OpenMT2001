@@ -480,7 +480,7 @@ impl Intro {
                             timer.stage(tick_cost::ENVIRONMENT);
                             let daylight =
                                 view.scene
-                                    .advance_daylight_split(hour, counter, view.camera)?;
+                                    .advance_daylight_table(hour, counter, view.camera)?;
                             changed.extend(daylight.geometry);
                             timer.stage(tick_cost::DAYLIGHT);
                             if let Some(trees) = &mut view.trees {
@@ -491,28 +491,15 @@ impl Intro {
                                 )?);
                             }
                             timer.stage(tick_cost::TREES);
-                            if let Some(people) = &view.people {
-                                changed.extend(people.reframe(
-                                    &mut view.scene,
-                                    view.camera,
-                                    u32::from(view.settings_menu.graphics.distance),
-                                )?);
-                            }
                             let distance = u32::from(view.settings_menu.graphics.distance);
-                            if let Some(vehicles) = &view.vehicles {
-                                changed.extend(vehicles.reframe(
-                                    &mut view.scene,
-                                    view.camera,
-                                    distance,
-                                )?);
-                            }
-                            if let Some(transport) = &view.transport {
-                                changed.extend(transport.reframe(
-                                    &mut view.scene,
-                                    view.camera,
-                                    distance,
-                                )?);
-                            }
+                            changed.extend(draw::world_sessions::ActorReframes::ALL.apply(
+                                &mut view.scene,
+                                view.camera,
+                                distance,
+                                view.people.as_ref(),
+                                view.vehicles.as_ref(),
+                                view.transport.as_ref(),
+                            )?);
                             timer.stage(tick_cost::ACTORS);
                             let star_detail = view.normal_star_detail();
                             let changed = normal_city_scene_updates(
@@ -522,25 +509,16 @@ impl Intro {
                                 changed,
                             )?;
                             timer.stage(tick_cost::NORMAL);
-                            // Draws a relight only recoloured need just their colours.
-                            let recoloured: Vec<usize> = daylight
-                                .colours
-                                .into_iter()
-                                .filter(|index| !changed.contains(index))
-                                .collect();
+                            // Lit static city draws read the per-tick light-key table
+                            // directly in the vertex shader: upload only the small
+                            // deduplicated table instead of rewriting per-vertex colours.
+                            self.renderer.sync_light_table(
+                                &mut view.prepared,
+                                view.scene.light_table(),
+                                view.scene.light_table_generation(),
+                            )?;
                             let mut vertices = 0;
-                            let draws = changed.len() + recoloured.len();
-                            let updates = recoloured
-                                .iter()
-                                .map(|&index| {
-                                    let draw = &view.scene.draws[index];
-                                    vertices += draw.vertices.len();
-                                    (index, draw.borrowed())
-                                })
-                                .collect::<Vec<_>>();
-                            self.renderer
-                                .update_colours_batch(&mut view.prepared, &updates)?;
-                            drop(updates);
+                            let draws = changed.len();
                             for index in changed {
                                 let draw = &view.scene.draws[index];
                                 vertices += draw.vertices.len();
@@ -564,6 +542,8 @@ impl Intro {
                             )?;
                             timer.stage(tick_cost::CAMERAS);
                             timer.finish(draws, vertices);
+                            // This pass rebuilt the actor draws from their latest layers.
+                            self.actor_reframes = Default::default();
                             view.environment_tick = tick;
                             view.environment_time = Some((hour, counter));
                         }
