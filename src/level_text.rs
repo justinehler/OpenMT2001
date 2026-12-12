@@ -13,11 +13,13 @@ pub fn ascii(s: &str) -> Vec<u8> {
         })
         .collect()
 }
+type LevelTextEntry = (Option<Vec<u8>>, Option<Vec<u8>>);
+
 /// Owned glyph text only: no script runtime, filesystem, or borrowed catalog.
 /// First duplicate ID wins, matching Catalog::find.
 #[derive(Default)]
 pub struct LevelTextCatalog {
-    entries: std::collections::BTreeMap<u32, (Option<Vec<u8>>, Option<Vec<u8>>)>,
+    entries: std::collections::BTreeMap<u32, LevelTextEntry>,
 }
 impl LevelTextCatalog {
     pub fn new(catalog: &crate::level_catalog::Catalog, strings: &[Vec<u8>]) -> Self {

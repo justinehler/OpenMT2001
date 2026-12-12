@@ -42,6 +42,15 @@ impl Presentation {
     }
 }
 
+#[derive(Default)]
+struct RestoreOptions<'a> {
+    catalog: Option<crate::level_catalog::Catalog>,
+    profile_path: Option<std::path::PathBuf>,
+    presentation: Option<&'a mut Vec<Presentation>>,
+    style: Option<&'a crate::board_style::Style>,
+    process: Option<crate::process_runtime::Handle>,
+}
+
 /// 450a30 checks packet+0xc before its command-kind switch. Its unsigned JA
 /// readmits any future packet on the total-clock list. A value of -1 reaches
 /// 480900's immediate sentinel and recursively re-enters 450a30 instead.
@@ -524,7 +533,7 @@ impl<'data> Session<'data> {
         policy: Policy,
         saved_bytes: &[u8],
     ) -> Result<Self, String> {
-        Self::load_original_with_catalog(input, policy, saved_bytes, None, None, None, None, None)
+        Self::load_original_with_catalog(input, policy, saved_bytes, RestoreOptions::default())
     }
 
     /// Presentation-aware loading returns original synchronous UI calls for
@@ -549,11 +558,11 @@ impl<'data> Session<'data> {
             input,
             policy,
             saved_bytes,
-            None,
-            None,
-            Some(&mut calls),
-            style,
-            None,
+            RestoreOptions {
+                presentation: Some(&mut calls),
+                style,
+                ..Default::default()
+            },
         )?;
         Ok((session, calls))
     }
@@ -569,11 +578,11 @@ impl<'data> Session<'data> {
             input,
             policy,
             saved_bytes,
-            Some(catalog),
-            Some(profile_path),
-            None,
-            None,
-            None,
+            RestoreOptions {
+                catalog: Some(catalog),
+                profile_path: Some(profile_path),
+                ..Default::default()
+            },
         )
     }
 
@@ -589,11 +598,12 @@ impl<'data> Session<'data> {
             input,
             policy,
             saved_bytes,
-            None,
-            None,
-            Some(&mut calls),
-            style,
-            process,
+            RestoreOptions {
+                presentation: Some(&mut calls),
+                style,
+                process,
+                ..Default::default()
+            },
         )?;
         Ok((session, calls))
     }
@@ -602,24 +612,23 @@ impl<'data> Session<'data> {
         input: Inputs<'_, 'data>,
         policy: Policy,
         saved_bytes: &[u8],
-        catalog: Option<crate::level_catalog::Catalog>,
-        profile_path: Option<std::path::PathBuf>,
-        presentation: Option<&mut Vec<Presentation>>,
-        style: Option<&crate::board_style::Style>,
-        process: Option<crate::process_runtime::Handle>,
+        options: RestoreOptions<'_>,
     ) -> Result<Self, String> {
         Self::load_original_joined(
             input,
             policy,
             saved_bytes,
-            catalog,
-            profile_path,
-            presentation,
-            style,
-            process,
+            options.catalog,
+            options.profile_path,
+            options.presentation,
+            options.style,
+            options.process,
             None,
         )
     }
+
+    // Public save-restore entry point mirroring load_original_joined_with_port for frontend/headless callers.
+    #[allow(clippy::too_many_arguments)]
     pub fn load_original_joined(
         input: Inputs<'_, 'data>,
         policy: Policy,

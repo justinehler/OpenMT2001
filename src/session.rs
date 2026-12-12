@@ -212,6 +212,28 @@ pub struct Session<'data> {
     pub result_presentation: Option<result::ResultPresentation>,
 }
 
+struct CatalogLaunchOptions<'a> {
+    supplied_catalog: Option<crate::level_catalog::Catalog>,
+    profile_path: Option<std::path::PathBuf>,
+    style: Option<&'a crate::board_style::Style>,
+    compatibility: crate::compatibility::Mode,
+    skirmish: Option<SkirmishLaunch>,
+    process: Option<crate::process_runtime::Handle>,
+}
+
+impl Default for CatalogLaunchOptions<'_> {
+    fn default() -> Self {
+        Self {
+            supplied_catalog: None,
+            profile_path: None,
+            style: None,
+            compatibility: crate::compatibility::Mode::StrictV14,
+            skirmish: None,
+            process: None,
+        }
+    }
+}
+
 pub struct CommandAssets<'a, 'data> {
     pub image: &'a crate::pe::PeImage<'data>,
     pub board: &'a crate::board::Board,
@@ -1510,17 +1532,7 @@ impl<'data> Session<'data> {
     }
 
     pub fn initialize(input: Inputs<'_, 'data>, policy: Policy) -> Result<Self, String> {
-        Self::initialize_with_catalog(
-            input,
-            policy,
-            None,
-            None,
-            false,
-            None,
-            crate::compatibility::Mode::StrictV14,
-            None,
-            None,
-        )
+        Self::initialize_with_catalog(input, policy, CatalogLaunchOptions::default())
     }
 
     /// Start from the host's loaded campaign profile, preserving its unlocks
@@ -1534,13 +1546,11 @@ impl<'data> Session<'data> {
         Self::initialize_with_catalog(
             input,
             policy,
-            Some(catalog),
-            Some(profile_path),
-            false,
-            None,
-            crate::compatibility::Mode::StrictV14,
-            None,
-            None,
+            CatalogLaunchOptions {
+                supplied_catalog: Some(catalog),
+                profile_path: Some(profile_path),
+                ..Default::default()
+            },
         )
     }
 
@@ -1554,13 +1564,12 @@ impl<'data> Session<'data> {
         Self::initialize_with_catalog(
             input,
             policy,
-            Some(catalog),
-            Some(profile_path),
-            false,
-            Some(style),
-            crate::compatibility::Mode::StrictV14,
-            None,
-            None,
+            CatalogLaunchOptions {
+                supplied_catalog: Some(catalog),
+                profile_path: Some(profile_path),
+                style: Some(style),
+                ..Default::default()
+            },
         )
     }
 
@@ -1576,13 +1585,12 @@ impl<'data> Session<'data> {
         Self::initialize_with_catalog(
             input,
             policy,
-            Some(catalog),
-            Some(profile_path),
-            false,
-            None,
-            compatibility,
-            None,
-            None,
+            CatalogLaunchOptions {
+                supplied_catalog: Some(catalog),
+                profile_path: Some(profile_path),
+                compatibility,
+                ..Default::default()
+            },
         )
     }
 
@@ -1597,13 +1605,13 @@ impl<'data> Session<'data> {
         Self::initialize_with_catalog(
             input,
             policy,
-            Some(catalog),
-            Some(profile_path),
-            false,
-            Some(style),
-            compatibility,
-            None,
-            None,
+            CatalogLaunchOptions {
+                supplied_catalog: Some(catalog),
+                profile_path: Some(profile_path),
+                style: Some(style),
+                compatibility,
+                ..Default::default()
+            },
         )
     }
 
@@ -1667,13 +1675,14 @@ impl<'data> Session<'data> {
         Self::initialize_with_catalog(
             input,
             policy,
-            Some(catalog),
-            profile_path,
-            false,
-            style,
-            crate::compatibility::Mode::StrictV14,
-            Some(launch),
-            process,
+            CatalogLaunchOptions {
+                supplied_catalog: Some(catalog),
+                profile_path,
+                style,
+                skirmish: Some(launch),
+                process,
+                ..Default::default()
+            },
         )
     }
 
@@ -1716,13 +1725,13 @@ impl<'data> Session<'data> {
         Self::initialize_with_catalog(
             input,
             policy,
-            Some(catalog),
-            profile_path,
-            false,
-            Some(style),
-            compatibility,
-            None,
-            None,
+            CatalogLaunchOptions {
+                supplied_catalog: Some(catalog),
+                profile_path,
+                style: Some(style),
+                compatibility,
+                ..Default::default()
+            },
         )
     }
 
@@ -1735,13 +1744,10 @@ impl<'data> Session<'data> {
         Self::initialize_with_catalog(
             input,
             policy,
-            None,
-            None,
-            false,
-            None,
-            crate::compatibility::Mode::StrictV14,
-            None,
-            Some(process),
+            CatalogLaunchOptions {
+                process: Some(process),
+                ..Default::default()
+            },
         )
     }
     pub fn initialize_campaign_with_style_and_compatibility_in_process(
@@ -1756,13 +1762,14 @@ impl<'data> Session<'data> {
         Self::initialize_with_catalog(
             input,
             policy,
-            Some(catalog),
-            Some(profile_path),
-            false,
-            Some(style),
-            compatibility,
-            None,
-            process,
+            CatalogLaunchOptions {
+                supplied_catalog: Some(catalog),
+                profile_path: Some(profile_path),
+                style: Some(style),
+                compatibility,
+                process,
+                ..Default::default()
+            },
         )
     }
     pub fn initialize_skirmish_with_style_in_process(
@@ -1804,41 +1811,37 @@ impl<'data> Session<'data> {
         Self::initialize_with_catalog(
             input,
             policy,
-            Some(catalog),
-            profile_path,
-            false,
-            Some(style),
-            compatibility,
-            None,
-            process,
+            CatalogLaunchOptions {
+                supplied_catalog: Some(catalog),
+                profile_path,
+                style: Some(style),
+                compatibility,
+                process,
+                ..Default::default()
+            },
         )
     }
 
     fn initialize_with_catalog(
         input: Inputs<'_, 'data>,
         policy: Policy,
-        supplied_catalog: Option<crate::level_catalog::Catalog>,
-        profile_path: Option<std::path::PathBuf>,
-        load_mode: bool,
-        style: Option<&crate::board_style::Style>,
-        compatibility: crate::compatibility::Mode,
-        skirmish: Option<SkirmishLaunch>,
-        process: Option<crate::process_runtime::Handle>,
+        options: CatalogLaunchOptions<'_>,
     ) -> Result<Self, String> {
         Self::initialize_joined(
             input,
             policy,
-            supplied_catalog,
-            profile_path,
-            load_mode,
-            style,
-            compatibility,
-            skirmish,
-            process,
+            options.supplied_catalog,
+            options.profile_path,
+            false,
+            options.style,
+            options.compatibility,
+            options.skirmish,
+            options.process,
             None,
         )
     }
 
+    // Public session startup entry point mirroring initialize_joined_inner for frontend/headless callers.
     #[allow(clippy::too_many_arguments)]
     pub fn initialize_joined(
         input: Inputs<'_, 'data>,

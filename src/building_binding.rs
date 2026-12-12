@@ -307,10 +307,7 @@ pub fn initial_rent(
 
 #[cfg(test)]
 mod tests {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/building_image.rs"
-    ));
+    use crate::test_building_image::fixture;
 
     #[test]
     fn nonpositive_construction_volume_stores_real_indefinite_rent() {

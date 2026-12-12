@@ -458,10 +458,7 @@ mod tests {
 #[cfg(test)]
 mod configured_parameter_tests {
     use super::*;
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/building_image.rs"
-    ));
+    use crate::test_building_image::fixture;
 
     #[test]
     fn ai_quote_and_demolition_receive_configured_resource() {

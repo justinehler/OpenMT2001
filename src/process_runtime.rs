@@ -167,16 +167,22 @@ impl Network {
 }
 struct Sequence {
     active: u8,
+    #[cfg(test)]
     second: u8,
+    #[cfg(test)]
     bypass: u8,
+    #[cfg(test)]
     bypass_tail: u8,
 }
 impl Sequence {
     fn constructor4b1790() -> Self {
         Self {
             active: 0,
+            #[cfg(test)]
             second: 0,
+            #[cfg(test)]
             bypass: 1,
+            #[cfg(test)]
             bypass_tail: 0,
         }
     }
