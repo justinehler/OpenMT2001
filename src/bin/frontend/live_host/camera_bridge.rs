@@ -277,7 +277,7 @@ pub enum Operation {
     /// Caller establishes Frame's lifecycle separately; no implicit clock sync.
     Install {
         property: Option<Arc<PropertySource>>,
-        capture: Capture,
+        capture: Box<Capture>,
         admission: Admission,
     },
     Apply {
@@ -506,7 +506,7 @@ struct SessionResponse {
 }
 #[derive(Debug)]
 enum Reply {
-    Complete(Result<Ack, RequestError>),
+    Complete(Box<Result<Ack, RequestError>>),
     Session(SessionRequest),
 }
 
@@ -857,7 +857,7 @@ impl Worker {
                     if let Some(error) = callback_failure {
                         return Err(error);
                     }
-                    let ack=match result {
+                    let ack=match *result {
                         Err(RequestError::Retired) if !self.retired()=>
                             return Err("Camera completion claimed retirement without explicit generation retirement".into()),
                         result=>result?,
@@ -1094,13 +1094,13 @@ impl Inbox {
         request
             .reply
             .stall_send(
-                Reply::Complete(result.map_err(|error| {
+                Reply::Complete(Box::new(result.map_err(|error| {
                     if refused {
                         RequestError::Rejected(error)
                     } else {
                         service_error.unwrap_or_else(|| error.into())
                     }
-                })),
+                }))),
                 openmt2001::stall_site!("channel send"),
             )
             .map_err(|_| "Camera worker dropped direct reply receiver")?;

@@ -104,6 +104,7 @@ pub(crate) struct ParticipantLeft {
     held: bool,
 }
 impl ParticipantLeft {
+    #[cfg(test)]
     pub(crate) fn sample(&mut self, event: &WindowEvent) -> bool {
         match event {
             WindowEvent::MouseInput {

@@ -38,7 +38,6 @@ impl EndRequests {
                 | FreshRequest::WatchOperations(_)
                 | FreshRequest::WatchResidentReport(_)
                 | FreshRequest::WatchAuctionMap(_)
-                | FreshRequest::Run(_)
                 | FreshRequest::ToggleSpeed
                 | FreshRequest::StepSpeed { .. }
                 | FreshRequest::ComparisonMode(_)
@@ -51,6 +50,8 @@ impl EndRequests {
                 | FreshRequest::WatchStrategic(_)
                 | FreshRequest::WatchPlanning(_)
                 | FreshRequest::ClearBuildPreview => {}
+                #[cfg(test)]
+                FreshRequest::Run(_) => {}
                 _ => self.retired.push(request),
             }
             None

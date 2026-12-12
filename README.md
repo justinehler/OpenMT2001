@@ -10,6 +10,15 @@
 
 OpenMT2001 reads your copy as data. It never runs the original program, never changes your original files, and never sends your game anywhere. It is free, its own code is under the MIT licence, and it contains none of the original game's code, text, art, sound or video; setup reads those from your own copy. The project is not affiliated with the game's rights holders.
 
+## Highlights (`v0.1.0`)
+
+- **Widescreen & HiDPI presentation:** True Hor+ widescreen 3D (`frame_layout = widescreen`, default in the `Enhanced` preset) with a centred whole-pixel 4:3 UI canvas, crisp Retina/HiDPI scaling and cursor scaling, MSAA, anisotropic filtering, MMPX 2x UI filtering, and `Alt+Enter`/`F11` fullscreen toggle.
+- **In-game Engine Settings (`F10`) & live HUD (`F3`):** Tabbed **Display**, **Controls & Sim**, and **Audio** overlay accessible anywhere in menus or live play, with live Audio Mixer + global quick-mute (`F8`/`Alt+Shift+M`), Camera Feel & Edge Scroll, FPS Cap, and an `F3` live FPS/frame-time HUD.
+- **Quick-Save & rolling autosave:** Instant `F5` Quick-Save and `F9` Quick-Load alongside a 5-slot rolling autosave ring.
+- **Opt-in modern ergonomics:** Opt-in `8x`/`16x` Turbo Speed (`Shift+4`) and Modern Camera controls (`Alt+M` for WASD pan, middle-drag orbit, wheel zoom, and edge scrolling), plus `Alt+F5`/`F12` PNG screenshots with an on-screen HUD toast.
+- **Custom maps & local modding:** Drop custom Skirmish `.lua` maps into `<user_data>/maps/` and player-local HD PNG texture overrides into `<user_data>/texture-overrides/`; validate maps and benchmark simulation throughput with `headless`. See [docs/MODDING.md](docs/MODDING.md).
+- **LAN/Direct-IP multiplayer & dedicated server:** Experimental TCP multiplayer with LAN discovery, mid-game reconnect, read-only spectators, salted server passwords, and automatic host migration ([docs/MULTIPLAYER.md](docs/MULTIPLAYER.md)), plus an always-on Dedicated Headless Server with interactive admin console and Docker/systemd kit ([docs/DEDICATED-SERVER.md](docs/DEDICATED-SERVER.md)).
+
 ---
 
 # Get it
@@ -54,7 +63,7 @@ The first time you start OpenMT2001, a setup window opens.
 3. **Patch (optional).** You can give setup your own patch file to bring a 1.0 copy up to 1.2, 1.3 or 1.4; choose **Skip patch** if you do not have one.
 4. Setup copies what it needs and shows a summary with the version it will use. Then start the game.
 
-Setup never changes your original files. An installed game folder is used where it is, so do not move or uninstall it. To pick a different game later, start OpenMT2001 with `--setup` (see [docs/ALPHA.md](docs/ALPHA.md)). For experimental LAN and direct-IP play, see [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md). If something fails, see [docs/ALPHA.md](docs/ALPHA.md) and [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md), which lists the problems we have confirmed and how to get around them.
+Setup never changes your original files. An installed game folder is used where it is, so do not move or uninstall it. To pick a different game later, start OpenMT2001 with `--setup` (see [docs/ALPHA.md](docs/ALPHA.md)). For experimental LAN and direct-IP play, see [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md); for running an always-on headless server, see [docs/DEDICATED-SERVER.md](docs/DEDICATED-SERVER.md); for custom Skirmish maps, local texture overrides and benchmarks, see [docs/MODDING.md](docs/MODDING.md). If something fails, see [docs/ALPHA.md](docs/ALPHA.md) and [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md), which lists the problems we have confirmed and how to get around them.
 
 # Where your saves and logs are
 
@@ -90,7 +99,7 @@ Everything above is for players. The rest of this page is for people who build o
 
 ## Engine preferences
 
-Open Settings from the main menu or Options during play, then press **F10**. Use the arrow keys or click a row. F10 or Esc saves changed preferences; restart the game to apply them. The default preset is **Original**. Window size and windowed/borderless mode are separate from the preset (`--window-size WIDTHxHEIGHT` and `--window-mode windowed|borderless` override them for one run).
+Press **F10** anywhere in menus or during play to open the tabbed **Engine Settings** overlay (**Display**, **Controls & Sim**, and **Audio**). Use the arrow keys or click rows and tabs; **F10** or **Esc** saves changed preferences. Audio mixer/mute, camera feel, FPS cap, FPS HUD, and turbo speed apply immediately, while display/GPU pipeline changes take effect on restart. The default preset is **Original** (`Enhanced` enables true Hor+ `widescreen` 3D, MSAA 4x, anisotropy 16x, sharp-bilinear presentation, and MMPX 2x UI filtering). Window size and windowed/borderless mode are separate from the preset (`--window-size WIDTHxHEIGHT` and `--window-mode windowed|borderless` override them for one run, and `Alt+Enter` or `F11` toggles fullscreen live).
 
 Precedence for a normal launch: **command line, then the engine fields in the per-user `config.json`, then the profile's `engine.ini`, then the Original defaults.** An explicit `--profile-dir`, or all five game-path flags (`--assets`, `--scene-root`, `--executable`, `--intro-map`, `--language`), isolates a run from the per-user `config.json`: only that profile's `engine.ini` applies. A bad or unreadable `config.json` produces a warning on stderr and falls back to `engine.ini` or the defaults. See [docs/ALPHA.md](docs/ALPHA.md) for the data locations and command-line options.
 

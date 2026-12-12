@@ -109,7 +109,7 @@ mod auction_camera_tests {
         worker
             .request(camera_bridge::Operation::Install {
                 property: None,
-                capture,
+                capture: Box::new(capture),
                 admission: camera_bridge::Admission::default(),
             })
             .unwrap();

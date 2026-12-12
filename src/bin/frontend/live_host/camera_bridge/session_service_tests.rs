@@ -39,7 +39,7 @@ fn installed() -> (Worker, Inbox) {
     worker
         .request(Operation::Install {
             property: None,
-            capture: Capture::from_records([[0; 196]; 2]),
+            capture: Box::new(Capture::from_records([[0; 196]; 2])),
             admission: Admission::default(),
         })
         .unwrap();
@@ -267,13 +267,13 @@ fn stale_or_cross_operation_service_rejected_before_callback_and_latched() {
             assert!(response.recv_timeout(WAIT).unwrap().result.is_err());
             request
                 .reply
-                .send(Reply::Complete(Ok(Ack {
+                .send(Reply::Complete(Box::new(Ok(Ack {
                     generation: request.generation,
                     sequence: request.sequence,
                     boundary: Boundary::CentralTail,
                     subcalls: 0,
                     observation: observation(),
-                })))
+                }))))
                 .unwrap();
         });
         let error = worker
@@ -312,13 +312,13 @@ fn duplicate_subcall_never_reenters_or_replays_host_effect() {
         }
         request
             .reply
-            .send(Reply::Complete(Ok(Ack {
+            .send(Reply::Complete(Box::new(Ok(Ack {
                 generation: request.generation,
                 sequence: request.sequence,
                 boundary: Boundary::CentralTail,
                 subcalls: 1,
                 observation: observation(),
-            })))
+            }))))
             .unwrap();
     });
     let mut committed = 0;
@@ -341,13 +341,13 @@ fn no_callback_can_be_delivered_after_operation_ack() {
         let request = inbox.receiver.recv_timeout(WAIT).unwrap();
         request
             .reply
-            .send(Reply::Complete(Ok(Ack {
+            .send(Reply::Complete(Box::new(Ok(Ack {
                 generation: request.generation,
                 sequence: request.sequence,
                 boundary: Boundary::CentralTail,
                 subcalls: 0,
                 observation: observation(),
-            })))
+            }))))
             .unwrap();
         returned.recv_timeout(WAIT).unwrap(); //Actual request return, no timing assumption.
         let (reply, _response) = mpsc::channel();
@@ -447,7 +447,7 @@ fn retired_generation_rejects_already_queued_callback_with_typed_retirement() {
         );
         request
             .reply
-            .send(Reply::Complete(Err(RequestError::Retired)))
+            .send(Reply::Complete(Box::new(Err(RequestError::Retired))))
             .unwrap();
     });
     assert_eq!(

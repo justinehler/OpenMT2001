@@ -226,7 +226,7 @@ pub(crate) fn drive<T: Send + 'static>(
 fn install(w: &mut bridge::Worker, c: Capture, source: std::sync::Arc<bridge::PropertySource>) {
     w.request(Operation::Install {
         property: Some(source),
-        capture: c,
+        capture: Box::new(c),
         admission: Admission::default(),
     })
     .unwrap();
@@ -359,7 +359,7 @@ fn explicit_into_owner_cancels_without_rewriting_pair_or_dirty_byte() {
     assert_eq!(owner.kind_dirty(), 0x91);
     assert_eq!(
         worker.request(Operation::Install {
-            capture: before,
+            capture: Box::new(before),
             property: None,
             admission: Admission::default()
         }),
@@ -374,7 +374,7 @@ fn dropping_endpoint_without_into_owner_is_still_a_failure() {
     drop(endpoint);
     assert!(matches!(
         worker.request(Operation::Install {
-            capture: capture(),
+            capture: Box::new(capture()),
             property: None,
             admission: Admission::default()
         }),
@@ -424,7 +424,7 @@ fn preflight_rejection_precedes_restore_and_leaves_queued_save_and_input_untouch
         |w, c, source| {
             w.request(Operation::Install {
                 property: Some(source),
-                capture: c,
+                capture: Box::new(c),
                 admission: Admission::default(),
             })
             .is_err()
@@ -652,7 +652,7 @@ fn raw_capture_is_exact_and_does_not_run_central_or_publish_pending_save() {
         |worker, initial, property| {
             worker
                 .request(Operation::Install {
-                    capture: initial,
+                    capture: Box::new(initial),
                     admission: Admission::default(),
                     property: Some(property),
                 })

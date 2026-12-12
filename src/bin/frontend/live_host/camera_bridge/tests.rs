@@ -25,7 +25,7 @@ fn install() -> Operation {
     records[0][..4].copy_from_slice(&u32::MAX.to_le_bytes());
     Operation::Install {
         property: None,
-        capture: Capture::from_records(records),
+        capture: Box::new(Capture::from_records(records)),
         admission: Admission::default(),
     }
 }
@@ -49,7 +49,7 @@ fn inject(
     (
         inbox.try_service(apply),
         match response.recv().unwrap() {
-            Reply::Complete(result) => result.map_err(|error| error.to_string()),
+            Reply::Complete(result) => (*result).map_err(|error| error.to_string()),
             Reply::Session(_) => panic!("unexpected callback in camera-only fixture"),
         },
     )
@@ -255,7 +255,10 @@ fn forged_ack_identity_or_boundary_is_rejected() {
                 2 => ack.boundary = Boundary::CurrentPose,
                 _ => ack.subcalls += 1,
             }
-            request.reply.send(Reply::Complete(Ok(ack))).unwrap();
+            request
+                .reply
+                .send(Reply::Complete(Box::new(Ok(ack))))
+                .unwrap();
         });
         assert!(
             worker
@@ -576,13 +579,13 @@ fn forged_ack_remains_failure_when_explicit_retirement_races_receipt() {
             .unwrap();
         request
             .reply
-            .send(Reply::Complete(Ok(Ack {
+            .send(Reply::Complete(Box::new(Ok(Ack {
                 generation: 999,
                 sequence: request.sequence,
                 boundary: Boundary::Install,
                 observation: observation(Boundary::Install, 0),
                 subcalls: 0,
-            })))
+            }))))
             .unwrap();
         inbox.retire();
     });

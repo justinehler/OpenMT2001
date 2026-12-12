@@ -338,7 +338,7 @@ impl Endpoint {
                                 .world_reset_post_camera4b9eb1()
                                 .map_err(|e| e.to_string())?;
                         }
-                        owner.restore(capture);
+                        owner.restore(*capture);
                     }
                     Operation::Admission(value) => {
                         context.admission(&value)?;

@@ -39,10 +39,6 @@ mod interim_load_mode;
 pub(crate) mod menu_preferences;
 #[path = "intro/opening.rs"]
 mod opening;
-/// Keys that skip the opening; the frontend also honours them while the intro is still loading.
-pub(crate) fn is_opening_skip_key(key: winit::keyboard::NamedKey) -> bool {
-    opening::skip_key(key)
-}
 #[path = "intro/options_ack.rs"]
 mod options_ack;
 #[path = "intro/pause_keys.rs"]
@@ -187,7 +183,9 @@ pub struct Paths {
 pub struct Assets {
     board_name: crate::board_selection::Name,
     //Process lifetime: moved into Intro, retained across city retirement.
+    #[allow(dead_code)] // Retained for process lifetime and inspected by construction tests.
     pub(crate) primary_products: camera_live::main_construction::CompletedMainLayout,
+    #[allow(dead_code)] // Retained for process lifetime and inspected by construction tests.
     pub(crate) ui_images: camera_live::process_images::Images,
     pub(crate) ui_text: camera_live::ui_text_resources::UiTextResources,
     pub(crate) process_runtime: crate::live_host::process_runtime::Handle,
@@ -237,12 +235,14 @@ impl Assets {
     pub(crate) fn record_decoder_issue(&self, reason: &str) {
         openmt2001::media_decoder::record_unavailable(&self.inputs.capabilities, reason);
     }
+    #[cfg(test)]
     pub fn load(paths: Paths) -> Result<Self, String> {
         Self::load_with_source_options(paths, "")
     }
     pub fn load_with_source_options(paths: Paths, source_options: &str) -> Result<Self, String> {
         Self::load_primary_path(paths, source_options)
     }
+    #[cfg(test)]
     pub(crate) fn reordered_main(
         &self,
     ) -> Result<&camera_live::main_construction::CompletedMainLayout, String> {
@@ -786,6 +786,7 @@ fn saved_camera_tick(
 
 /// Mode 12's 50 Hz callback: emit the current keyboard pose, then apply the
 /// right-button mouse delta. The horizontal orbit appears on the next tick.
+#[cfg(test)]
 fn mode12_input_tick(
     controls: &mut openmt2001::camera::BlockCamera,
     saved_camera: bool,
@@ -1377,8 +1378,6 @@ struct DispatchProbe {
     pause: [u8; 9],
     tasks: Vec<openmt2001::timers::Task>,
     frequency: (f32, Option<usize>, Option<usize>),
-    frame: openmt2001::timers::Frame,
-    epoch: Instant,
 }
 enum FreshRequest {
     TutorialLink,
@@ -1411,7 +1410,7 @@ enum FreshRequest {
         target: crate::save_menu::Target,
         camera: CameraSample,
         // Event-thread by-value cut; Some is supplied only by the live owner.
-        capture: Option<openmt2001::camera::bank::Capture>,
+        capture: Option<Box<openmt2001::camera::bank::Capture>>,
         game_mode: u32,
         interface_mode: u32,
         reply: mpsc::Sender<Result<PathBuf, String>>,
@@ -1507,6 +1506,7 @@ enum FreshRequest {
     WatchAuctionMap(
         std::sync::Weak<std::sync::Mutex<openmt2001::auction_panel::map_hover::Activity>>,
     ),
+    #[cfg(test)]
     Run(bool),
     Focus(focus::Event),
     Options {
@@ -2172,9 +2172,6 @@ impl Intro {
     pub(crate) fn focus_pending(&self) -> bool {
         self.focus.sent() != self.focus.completed()
     }
-    pub fn ui_effects_level(&self) -> u8 {
-        self.audio_levels.effects
-    }
 
     fn settings_snapshot(&self) -> crate::profile_settings::Snapshot {
         crate::profile_settings::Snapshot {
@@ -2339,7 +2336,7 @@ impl Intro {
         }
         Ok(())
     }
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn new(
         presenter: &Presenter,
         assets: Assets,
@@ -2923,21 +2920,6 @@ impl Intro {
     }
     pub fn inspecting(&self) -> bool {
         self.inspection.is_some()
-    }
-    /// App feeds every event before logical/menu/Inspection routing. Keep this
-    /// process input across city exit, true Load and presentation refresh.
-    pub fn camera_physical_event(&mut self, event: &winit::event::WindowEvent) {
-        use winit::event::{ElementState, WindowEvent};
-        match event {
-            WindowEvent::KeyboardInput { event, .. } => self
-                .camera_physical
-                .key(event.physical_key, event.state == ElementState::Pressed),
-            WindowEvent::MouseInput { button, state, .. } => self
-                .camera_physical
-                .button(*button, *state == ElementState::Pressed),
-            WindowEvent::Focused(false) => self.camera_physical.unfocus(),
-            _ => (),
-        }
     }
     pub(crate) fn set_modern_camera(&mut self, enabled: bool) {
         self.camera_physical.set_modern_camera(enabled);
