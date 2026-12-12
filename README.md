@@ -54,7 +54,7 @@ The first time you start OpenMT2001, a setup window opens.
 3. **Patch (optional).** You can give setup your own patch file to bring a 1.0 copy up to 1.2, 1.3 or 1.4; choose **Skip patch** if you do not have one.
 4. Setup copies what it needs and shows a summary with the version it will use. Then start the game.
 
-Setup never changes your original files. An installed game folder is used where it is, so do not move or uninstall it. To pick a different game later, start OpenMT2001 with `--setup` (see [docs/ALPHA.md](docs/ALPHA.md)). If something fails, see [docs/ALPHA.md](docs/ALPHA.md) and [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md), which lists the problems we have confirmed and how to get around them.
+Setup never changes your original files. An installed game folder is used where it is, so do not move or uninstall it. To pick a different game later, start OpenMT2001 with `--setup` (see [docs/ALPHA.md](docs/ALPHA.md)). For experimental LAN and direct-IP play, see [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md). If something fails, see [docs/ALPHA.md](docs/ALPHA.md) and [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md), which lists the problems we have confirmed and how to get around them.
 
 # Where your saves and logs are
 
@@ -135,10 +135,10 @@ files. The selected layout is applied when starting a new game; loading a save
 restores its materialized city without applying the layout again. Existing
 standard-layout saves remain supported. New selected-layout saves require a
 build with this feature; see [compatibility notes](COMPATIBILITY.md).
-In a connected game, a joining player without the host's map downloads it at
-start, and one with a different copy is asked before it is replaced. The
-downloaded map is written to both `scripts/MAPS/multiplayer/` and
-`scripts/MAPS/` of that player's own scripts folder.
+In a connected game, supplied game directories are treated as read-only, so
+players need a matching local copy of the selected map; see
+[docs/MULTIPLAYER.md](docs/MULTIPLAYER.md) for hosting, joining, host migration
+and current limits.
 
 ## Local texture upscaling
 
@@ -182,17 +182,19 @@ install the native development dependencies:
 sudo apt-get install build-essential pkg-config libasound2-dev libxkbcommon-dev
 ```
 
-The core and Lua tests need no original game files:
+The core and Lua tests need no original game files or native window/audio stack:
 
 ```sh
-cargo test --locked --lib
-cargo test --locked --features lua4 --lib
+cargo test --locked -p openmt2001 --lib
+cargo test --locked -p openmt2001 --features lua4 --lib
 ```
 
 Original-input comparisons and GPU checks are explicitly ignored by default.
 A passing synthetic test suite does not establish complete game fidelity.
 Native builds need graphics, audio and window-system support. The core library
-keeps simulation and asset decoding independent of the native host.
+keeps simulation and asset decoding independent of the native host. See
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md) for the rendering/pacing architecture
+and opt-in frame-timing counters (`OPENMT2001_PROFILE_PACE=1`).
 
 
 ## Maintainer model
