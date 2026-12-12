@@ -629,6 +629,7 @@ impl Surface {
             vertices: &self.vertices,
             specular: None,
             diffuse_alpha: Some(&self.alpha),
+            light_keys: None,
             mode: SurfaceMode::Overlay,
             width: self.width,
             height: self.height,

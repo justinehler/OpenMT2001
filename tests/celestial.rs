@@ -51,6 +51,7 @@ fn celestial_quads_blend_without_depth_test_or_writes() {
         vertices,
         specular: None,
         diffuse_alpha: None,
+        light_keys: None,
         mode,
         width: 1,
         height: 1,

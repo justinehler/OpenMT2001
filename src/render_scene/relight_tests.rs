@@ -505,3 +505,793 @@ fn daylight_split_reports_recoloured_draws_apart_and_leaves_their_geometry_alone
     }
     assert!(recoloured_at_least_once);
 }
+
+#[test]
+fn light_key_table_matches_relight_city_bit_for_bit_across_all_span_kinds() {
+    let mut rng = Rng(31415);
+    let (mut ref_draws, mut test_spans) = spans(&mut rng, 8);
+    // Add scaled runtime building spans and an extended-range static detail span.
+    for (scale, normal) in [
+        ([1., 1., 1.], [0., 1., 0.]),
+        ([0.5, 0.5, 0.5], [0., 1., 0.]),
+        ([0.25, 0.75, 0.5], [0.6, 0.8, 0.]),
+    ] {
+        let draw_index = ref_draws.len();
+        ref_draws.push(draw(12, SurfaceMode::StaticOpaque));
+        test_spans.push(CityLightingSpan {
+            key: (0, 0),
+            draw: draw_index,
+            start: 0,
+            inputs: CityLightingInputs::Normals(vec![normal; 12]),
+            runtime: Some((
+                draw_index,
+                BuildingPose {
+                    translation: [10., 0., 20.],
+                    scale,
+                },
+            )),
+        });
+    }
+    // Static detail with scaled matrix reaching out-of-palette indices (-635..=635,
+    // including -128).
+    {
+        let draw_index = ref_draws.len();
+        ref_draws.push(draw(6, SurfaceMode::StaticLit));
+        test_spans.push(CityLightingSpan {
+            key: (0, 0),
+            draw: draw_index,
+            start: 0,
+            inputs: CityLightingInputs::ModelNormals {
+                normals: vec![
+                    [0., 1., 0.],
+                    [0., -1., 0.],
+                    [1., 0., 0.],
+                    [-1., 0., 0.],
+                    [0., 0., 1.],
+                    [0., 0., -1.],
+                ],
+                matrix: [[2., 0., 0.], [0., 3., 0.], [0., 0., 2.], [5., 6., 7.]],
+                view_specular: false,
+            },
+            runtime: None,
+        });
+    }
+
+    let mut table_draws = ref_draws.clone();
+    let mut table = LightKeyTable::new();
+    validate_lighting_spans(&table_draws, &test_spans).unwrap();
+    table.ensure_synced(&mut table_draws, &test_spans).unwrap();
+    let total_lit: usize = test_spans
+        .iter()
+        .map(|s| match &s.inputs {
+            CityLightingInputs::Normals(n)
+            | CityLightingInputs::OrientedNormals { normals: n, .. }
+            | CityLightingInputs::ModelNormals { normals: n, .. } => n.len(),
+            CityLightingInputs::Constant { .. } => 0,
+        })
+        .sum();
+    let unique_keys = table.entries.len() - 1;
+    assert!(
+        unique_keys > 0 && unique_keys < total_lit,
+        "expected deduplication: {unique_keys} keys for {total_lit} lit vertices"
+    );
+
+    // Day, dusk, night palettes + camera eye moves.
+    type Step = (u32, u32, f32, [f32; 3], [f32; 3]);
+    let steps: [Step; 4] = [
+        (
+            0xfff8f0e0,
+            0xff506070,
+            1.25,
+            [0.3, 0.85, -0.43],
+            [100., 80., 100.],
+        ),
+        (
+            0xffd87840,
+            0xff302848,
+            1.1,
+            [-0.85, 0.25, 0.46],
+            [-200., 50., 120.],
+        ),
+        (
+            0xff203058,
+            0xff101828,
+            1.0,
+            [0.2, -0.7, 0.68],
+            [40., 300., -90.],
+        ),
+        (
+            0xff203058,
+            0xff101828,
+            1.0,
+            [0.2, -0.7, 0.68],
+            [40., 300., -90.],
+        ), // repeat
+    ];
+    for (step, &(diffuse, ambient, scale, raw_sun, eye)) in steps.iter().enumerate() {
+        let len =
+            (raw_sun[0] * raw_sun[0] + raw_sun[1] * raw_sun[1] + raw_sun[2] * raw_sun[2]).sqrt();
+        let sun = raw_sun.map(|v| v / len);
+        let colours = crate::lighting::Palette::new(diffuse, ambient, diffuse, 0, scale);
+        reference_relight_city(&mut ref_draws, &test_spans, &colours, sun, eye).unwrap();
+        let moved = table.evaluate(&colours, sun, eye).unwrap();
+        if step == 3 {
+            assert!(
+                !moved,
+                "identical daylight + eye must report unchanged table"
+            );
+        } else {
+            assert!(moved, "step {step} should update table");
+        }
+        for span in &test_spans {
+            let ref_draw = &ref_draws[span.draw];
+            let tbl_draw = &table_draws[span.draw];
+            match &span.inputs {
+                CityLightingInputs::Constant { count, .. } => {
+                    if let Some(keys) = &tbl_draw.light_keys {
+                        for offset in 0..*count {
+                            assert_eq!(
+                                keys[span.start + offset],
+                                0,
+                                "constant span must keep light_key 0"
+                            );
+                        }
+                    }
+                }
+                CityLightingInputs::Normals(n)
+                | CityLightingInputs::OrientedNormals { normals: n, .. }
+                | CityLightingInputs::ModelNormals { normals: n, .. } => {
+                    let keys = tbl_draw.light_keys.as_ref().expect("lit draw has keys");
+                    for offset in 0..n.len() {
+                        let i = span.start + offset;
+                        let key = keys[i] as usize;
+                        assert_ne!(key, 0, "lit vertex must have nonzero light key");
+                        let [d, s] = table.entries[key];
+                        assert_eq!(
+                            d.map(f32::to_bits),
+                            [
+                                ref_draw.vertices[i][3],
+                                ref_draw.vertices[i][4],
+                                ref_draw.vertices[i][5]
+                            ]
+                            .map(f32::to_bits),
+                            "step {step} draw {} vertex {i} diffuse bits",
+                            span.draw
+                        );
+                        assert_eq!(
+                            s.map(f32::to_bits),
+                            ref_draw.specular.as_ref().unwrap()[i].map(f32::to_bits),
+                            "step {step} draw {} vertex {i} specular bits",
+                            span.draw
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // View-specular camera-only update matches reference_relight_city bit-for-bit.
+    let (_, diffuse, ambient, scale, raw_sun): (u32, u32, u32, f32, [f32; 3]) =
+        (0, 0xfff8f0e0, 0xff506070, 1.25, [0.3, 0.85, -0.43]);
+    let len = (raw_sun[0] * raw_sun[0] + raw_sun[1] * raw_sun[1] + raw_sun[2] * raw_sun[2]).sqrt();
+    let sun = raw_sun.map(|v| v / len);
+    let colours = crate::lighting::Palette::new(diffuse, ambient, diffuse, 0, scale);
+    let eye_a = [100., 80., 100.];
+    let eye_b = [-350., 120., -220.];
+    table.evaluate(&colours, sun, eye_a).unwrap();
+    reference_relight_city(&mut ref_draws, &test_spans, &colours, sun, eye_b).unwrap();
+    table.evaluate_view_specular(&colours, sun, eye_b).unwrap();
+    for span in &test_spans {
+        let CityLightingInputs::ModelNormals {
+            normals,
+            view_specular: true,
+            ..
+        } = &span.inputs
+        else {
+            continue;
+        };
+        let keys = table_draws[span.draw].light_keys.as_ref().unwrap();
+        for offset in 0..normals.len() {
+            let i = span.start + offset;
+            let [d, s] = table.entries[keys[i] as usize];
+            assert_eq!(
+                d.map(f32::to_bits),
+                [
+                    ref_draws[span.draw].vertices[i][3],
+                    ref_draws[span.draw].vertices[i][4],
+                    ref_draws[span.draw].vertices[i][5]
+                ]
+                .map(f32::to_bits),
+            );
+            assert_eq!(
+                s.map(f32::to_bits),
+                ref_draws[span.draw].specular.as_ref().unwrap()[i].map(f32::to_bits),
+            );
+        }
+    }
+
+    // Atomic error handling: a failed evaluation leaves table entries and
+    // generation untouched.
+    let gen_before = table.generation;
+    let entries_before: Vec<_> = table.entries.iter().map(entry_bits).collect();
+    assert!(table.evaluate(&colours, [f32::NAN, 1., 0.], eye_b).is_err());
+    assert_eq!(table.generation, gen_before);
+    assert_eq!(
+        table.entries.iter().map(entry_bits).collect::<Vec<_>>(),
+        entries_before
+    );
+}
+
+#[test]
+fn advance_daylight_table_skips_vertex_writes_and_survives_pose_scale_patches() {
+    let camera = crate::flyby::CameraSample {
+        eye: [100., 50., 100.],
+        target: [0., 0., 0.],
+        up: [0., 1., 0.],
+        vertical_fov: 53.,
+    };
+    let mut scene = super::draw_distance_tests::scene();
+    // Draw 0: static building (unpatched); Draw 1: runtime-patched building.
+    for _ in 0..2 {
+        let mut d = OwnedDraw::texture_page(SurfaceMode::StaticOpaque, 1, 1, Arc::from([200; 4]));
+        d.vertices = vec![
+            [0., 0., 0., 0.1, 0.2, 0.3, 0., 0.],
+            [1., 0., 0., 0.1, 0.2, 0.3, 1., 0.],
+            [0., 1., 0., 0.1, 0.2, 0.3, 0., 1.],
+        ];
+        d.specular = Some(vec![[0.; 3]; 3]);
+        scene.draws.push(d);
+    }
+    let normals_a = vec![[0., 1., 0.], [1., 0., 0.], [0., 0., -1.]];
+    let normals_b = vec![[0., 1., 0.], [0.6, 0.8, 0.], [0., 0., 1.]];
+    let init_pose = BuildingPose {
+        translation: [10., 0., 20.],
+        scale: [1., 1., 1.],
+    };
+    scene.animation.as_mut().unwrap().lighting = vec![
+        CityLightingSpan {
+            key: (0, 0),
+            draw: 0,
+            start: 0,
+            inputs: CityLightingInputs::Normals(normals_a.clone()),
+            runtime: None,
+        },
+        CityLightingSpan {
+            key: (0, 0),
+            draw: 1,
+            start: 0,
+            inputs: CityLightingInputs::Normals(normals_b.clone()),
+            runtime: Some((0, init_pose)),
+        },
+    ];
+    scene.runtime_patches = Some(RuntimePatches {
+        spans: vec![RuntimeSpan {
+            slot: 0,
+            key: (0, 0),
+            draw: 1,
+            start: 0,
+            positions: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            normals: normals_b.clone(),
+        }],
+        sunlight: [0., 1., 0.],
+        palette: None,
+    });
+
+    let mut reference = scene.clone();
+    let initial_cpu_vertices = scene.draws[0].vertices.clone();
+
+    // Advance via table path: draw 0 CPU vertex colours are NOT rewritten,
+    // while `scene.light_table()[key]` equals `reference.draws` bit-for-bit.
+    let changes = scene.advance_daylight_table(12, 100, camera).unwrap();
+    assert!(changes.light_table_changed);
+    assert_eq!(
+        scene.draws[0].vertices, initial_cpu_vertices,
+        "advance_daylight_table must not rewrite static draw vertex colours"
+    );
+    reference.advance_daylight(12, 100, camera).unwrap();
+    let check_matches = |scene: &Scene, reference: &Scene, label: &str| {
+        let table = scene.light_table();
+        for draw_index in 0..2 {
+            let keys = scene.draws[draw_index].light_keys.as_ref().unwrap();
+            for i in 0..3 {
+                let [d, s] = table[keys[i] as usize];
+                assert_eq!(
+                    d.map(f32::to_bits),
+                    [
+                        reference.draws[draw_index].vertices[i][3],
+                        reference.draws[draw_index].vertices[i][4],
+                        reference.draws[draw_index].vertices[i][5],
+                    ]
+                    .map(f32::to_bits),
+                    "{label} draw {draw_index} vertex {i} diffuse"
+                );
+                assert_eq!(
+                    s.map(f32::to_bits),
+                    reference.draws[draw_index].specular.as_ref().unwrap()[i].map(f32::to_bits),
+                    "{label} draw {draw_index} vertex {i} specular"
+                );
+            }
+        }
+    };
+    check_matches(&scene, &reference, "day 12:100");
+
+    // Patch runtime building slot 0 scale from 1.0 -> 0.5: unpatched draw 0
+    // keeps its exact keys, patched draw 1 gets new keys, and the table matches
+    // reference both immediately and after the next daylight tick.
+    let draw0_keys_before = scene.draws[0].light_keys.clone();
+    let mut before_rec = vec![[0u8; 0x394]; 1];
+    before_rec[0][0x14..0x18].copy_from_slice(&3u32.to_le_bytes());
+    for axis in 0..3 {
+        before_rec[0][0x58 + axis * 4..0x5c + axis * 4]
+            .copy_from_slice(&init_pose.translation[axis].to_le_bytes());
+        before_rec[0][0x70 + axis * 4..0x74 + axis * 4].copy_from_slice(&1.0f32.to_le_bytes());
+    }
+    let mut after_rec = before_rec.clone();
+    for axis in 0..3 {
+        after_rec[0][0x70 + axis * 4..0x74 + axis * 4].copy_from_slice(&0.5f32.to_le_bytes());
+    }
+    let gen_before = scene.light_table_generation();
+    let patched = scene
+        .patch_runtime_poses(&before_rec, &after_rec)
+        .unwrap()
+        .unwrap();
+    assert_eq!(patched, vec![1]);
+    assert_eq!(scene.draws[0].light_keys, draw0_keys_before);
+    assert!(scene.light_table_generation() > gen_before);
+    reference
+        .patch_runtime_poses(&before_rec, &after_rec)
+        .unwrap()
+        .unwrap();
+    check_matches(&scene, &reference, "after scale 0.5 patch");
+
+    // Subsequent daylight tick updates both unpatched and patched keys.
+    scene.advance_daylight_table(19, 250, camera).unwrap();
+    reference.advance_daylight(19, 250, camera).unwrap();
+    check_matches(&scene, &reference, "dusk 19:250 after patch");
+}
+
+#[test]
+#[ignore = "timing probe: run with --release --features capture --lib light_key_table_timing_probe -- --ignored --nocapture"]
+fn light_key_table_timing_probe() {
+    // Synthetic developed-city scale: ~300,000 lit vertices across 3,400 draws
+    // collapsing to ~13k unique light keys.
+    let mut rng = Rng(2010);
+    let unique_plain: Vec<[f32; 3]> = (0..7_633).map(|_| rng.normal()).collect();
+    let unique_oriented: Vec<[f32; 3]> = (0..2_036).map(|_| rng.normal()).collect();
+    let unique_spec: Vec<[f32; 3]> = (0..1_186).map(|_| rng.normal()).collect();
+
+    let mut draws = Vec::with_capacity(3_400);
+    let mut spans = Vec::with_capacity(6_300);
+    for draw_index in 0..3_400 {
+        let count = 88; // 3400 * 88 = 299,200 lit vertices
+        draws.push(draw(count, SurfaceMode::StaticOpaque));
+        if draw_index < 2_900 {
+            let normals = (0..count)
+                .map(|j| unique_plain[(draw_index * 17 + j) % unique_plain.len()])
+                .collect();
+            spans.push(CityLightingSpan {
+                key: (0, 0),
+                draw: draw_index,
+                start: 0,
+                inputs: CityLightingInputs::Normals(normals),
+                runtime: None,
+            });
+        } else if draw_index < 3_330 {
+            let yaw = ((draw_index - 2_900) % 16) as f32 * 22.5;
+            let normals = (0..count)
+                .map(|j| unique_oriented[(draw_index * 13 + j) % unique_oriented.len()])
+                .collect();
+            spans.push(CityLightingSpan {
+                key: (0, 0),
+                draw: draw_index,
+                start: 0,
+                inputs: CityLightingInputs::OrientedNormals {
+                    normals,
+                    pose: crate::street_furniture::Pose {
+                        position: [0.; 3],
+                        yaw,
+                    },
+                },
+                runtime: None,
+            });
+        } else {
+            let normals = (0..count)
+                .map(|j| unique_spec[(draw_index * 7 + j) % unique_spec.len()])
+                .collect();
+            spans.push(CityLightingSpan {
+                key: (0, 0),
+                draw: draw_index,
+                start: 0,
+                inputs: CityLightingInputs::ModelNormals {
+                    normals,
+                    matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [10., 0., 10.]],
+                    view_specular: true,
+                },
+                runtime: None,
+            });
+        }
+    }
+    let total_vertices: usize = draws.iter().map(|d| d.vertices.len()).sum();
+    let mut table_draws = draws.clone();
+    let mut table = LightKeyTable::new();
+    validate_lighting_spans(&table_draws, &spans).unwrap();
+    table.ensure_synced(&mut table_draws, &spans).unwrap();
+
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    if cfg!(windows) {
+        descriptor.backends = wgpu::Backends::DX12;
+    }
+    let renderer = pollster::block_on(crate::render::Renderer::new(descriptor)).unwrap();
+    let identity = [
+        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+    ];
+    let mut stream_prepared = renderer
+        .prepare(
+            &draws.iter().map(OwnedDraw::borrowed).collect::<Vec<_>>(),
+            identity,
+            None,
+        )
+        .unwrap();
+    let mut table_prepared = renderer
+        .prepare(
+            &table_draws
+                .iter()
+                .map(OwnedDraw::borrowed)
+                .collect::<Vec<_>>(),
+            identity,
+            None,
+        )
+        .unwrap();
+
+    let ticks = 30u32;
+    let mut cpu_stream = std::time::Duration::ZERO;
+    let mut upload_stream = std::time::Duration::ZERO;
+    let mut bytes_stream = 0usize;
+    let mut cpu_table = std::time::Duration::ZERO;
+    let mut upload_table = std::time::Duration::ZERO;
+    let mut bytes_table = 0usize;
+
+    for step in 0..ticks {
+        let colours = crate::lighting::Palette::new(
+            0x808080 + step * 0x020202,
+            0x202020 + step * 0x010101,
+            0x808080,
+            0,
+            1.1,
+        );
+        let raw_sun = [0.2 + step as f32 * 0.02, 0.85, -0.4];
+        let len =
+            (raw_sun[0] * raw_sun[0] + raw_sun[1] * raw_sun[1] + raw_sun[2] * raw_sun[2]).sqrt();
+        let sun = raw_sun.map(|v| v / len);
+        let eye = [100., 80., 100.];
+
+        let t = std::time::Instant::now();
+        let changed = relight_city(&mut draws, &spans, &colours, sun, eye).unwrap();
+        cpu_stream += t.elapsed();
+        let t = std::time::Instant::now();
+        let updates: Vec<_> = changed
+            .iter()
+            .map(|&i| {
+                bytes_stream += draws[i].vertices.len() * 24;
+                (i, draws[i].borrowed())
+            })
+            .collect();
+        renderer
+            .update_colours_batch(&mut stream_prepared, &updates)
+            .unwrap();
+        upload_stream += t.elapsed();
+
+        let t = std::time::Instant::now();
+        table.evaluate(&colours, sun, eye).unwrap();
+        cpu_table += t.elapsed();
+        let t = std::time::Instant::now();
+        if renderer
+            .sync_light_table(&mut table_prepared, &table.entries, table.generation)
+            .unwrap()
+        {
+            bytes_table += table.entries.len() * 24;
+        }
+        upload_table += t.elapsed();
+    }
+    eprintln!(
+        "developed-scale synthetic city: {} draws, {} lit vertices -> {} unique light keys ({:.1}x fewer)",
+        draws.len(),
+        total_vertices,
+        table.entries.len() - 1,
+        total_vertices as f64 / (table.entries.len() - 1) as f64
+    );
+    eprintln!(
+        "colour stream per tick: cpu {:?}, gpu upload {:?}, total {:?}, avg {:.1} KB/tick",
+        cpu_stream / ticks,
+        upload_stream / ticks,
+        (cpu_stream + upload_stream) / ticks,
+        (bytes_stream as f64 / ticks as f64) / 1024.0
+    );
+    eprintln!(
+        "light-key table per tick: cpu {:?}, gpu upload {:?}, total {:?}, avg {:.1} KB/tick",
+        cpu_table / ticks,
+        upload_table / ticks,
+        (cpu_table + upload_table) / ticks,
+        (bytes_table as f64 / ticks as f64) / 1024.0
+    );
+}
+
+#[test]
+#[ignore = "requires original city assets and GPU adapter"]
+fn original_city_light_key_table_matches_colour_stream_bit_for_bit() {
+    let read = |key| std::fs::read(crate::fixtures::path(key)).unwrap();
+    let executable = read("OPENMT2001_EXE");
+    let directory = read("OPENMT2001_ARCHIVE_DIR");
+    let archive = read("OPENMT2001_ARCHIVE_BIN");
+    let build = read("OPENMT2001_BUILD_FILE");
+    let suncols = read("OPENMT2001_SUNCOLS");
+    let save = read("OPENMT2001_SAVE_ONE");
+    let camera = crate::flyby::CameraSample {
+        eye: [600., 400., 600.],
+        target: [0., 0., 0.],
+        up: [0., 1., 0.],
+        vertical_fov: 45.,
+    };
+    let mut table_scene = assemble(Request {
+        build_file: &build,
+        source: Source::Save(&save),
+        original: Some(OriginalAssets {
+            executable: &executable,
+            directory: &directory,
+            archive: &archive,
+        }),
+        suncols: Some(&suncols),
+        phase: Some(12),
+        camera: Some(camera),
+        width: 256,
+        height: 192,
+        animated: true,
+    })
+    .unwrap();
+    let mut stream_scene = table_scene.clone();
+    fn without_keys(d: &OwnedDraw) -> crate::render::TexturedDraw<'_> {
+        crate::render::TexturedDraw {
+            light_keys: None,
+            ..d.borrowed()
+        }
+    }
+    let lit_vertices: usize = table_scene
+        .animation
+        .as_ref()
+        .unwrap()
+        .lighting
+        .iter()
+        .map(|s| match &s.inputs {
+            CityLightingInputs::Normals(n)
+            | CityLightingInputs::OrientedNormals { normals: n, .. }
+            | CityLightingInputs::ModelNormals { normals: n, .. } => n.len(),
+            CityLightingInputs::Constant { .. } => 0,
+        })
+        .sum();
+    let key_count = table_scene.light_key_count();
+    eprintln!(
+        "original save city: {} draws, {} lit vertices -> {} unique light keys ({:.1}x reduction, {:.1} KB table)",
+        table_scene.draws.len(),
+        lit_vertices,
+        key_count,
+        lit_vertices as f64 / key_count as f64,
+        (table_scene.light_table().len() * 24) as f64 / 1024.0
+    );
+    assert!(key_count > 0 && key_count * 10 < lit_vertices);
+
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    if cfg!(windows) {
+        descriptor.backends = wgpu::Backends::DX12;
+    }
+    let renderer = pollster::block_on(crate::render::Renderer::new(descriptor)).unwrap();
+    let mut stream_prepared = renderer
+        .prepare(
+            &stream_scene
+                .draws
+                .iter()
+                .map(without_keys)
+                .collect::<Vec<_>>(),
+            stream_scene.camera,
+            stream_scene.fog,
+        )
+        .unwrap();
+    let mut table_prepared = renderer
+        .prepare(
+            &table_scene
+                .draws
+                .iter()
+                .map(OwnedDraw::borrowed)
+                .collect::<Vec<_>>(),
+            table_scene.camera,
+            table_scene.fog,
+        )
+        .unwrap();
+    renderer
+        .sync_light_table(
+            &mut table_prepared,
+            table_scene.light_table(),
+            table_scene.light_table_generation(),
+        )
+        .unwrap();
+
+    let render_rgba = |prepared: &crate::render::PreparedScene, scene: &Scene| -> Vec<u8> {
+        let size = wgpu::Extent3d {
+            width: 256,
+            height: 192,
+            depth_or_array_layers: 1,
+        };
+        let make = |format, usage| {
+            renderer.device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let color = make(
+            crate::render::COLOR_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let depth = make(
+            crate::render::DEPTH_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let empty = renderer.prepare(&[], scene.camera, scene.fog).unwrap();
+        renderer.draw_city_with_pavement_labels(
+            &color.create_view(&Default::default()),
+            &depth.create_view(&Default::default()),
+            prepared,
+            &empty,
+            None,
+            &scene.city_light_passes(),
+        );
+        let row = 256 * 4;
+        let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(row * 192),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = renderer.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &color,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(192),
+                },
+            },
+            size,
+        );
+        renderer.queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
+        renderer
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        rx.recv().unwrap().unwrap();
+        buffer.slice(..).get_mapped_range().unwrap().to_vec()
+    };
+
+    for (label, hour, counter) in [("day", 12, 197), ("dusk", 19, 310), ("night", 23, 450)] {
+        // Reference: colour-stream path (`advance_daylight_split` + `update_colours_batch`).
+        let split = stream_scene
+            .advance_daylight_split(hour, counter, camera)
+            .unwrap();
+        let colour_updates: Vec<_> = split
+            .colours
+            .iter()
+            .map(|&i| (i, without_keys(&stream_scene.draws[i])))
+            .collect();
+        renderer
+            .update_colours_batch(&mut stream_prepared, &colour_updates)
+            .unwrap();
+        for &i in &split.geometry {
+            renderer
+                .update_dynamic_vertices(
+                    &mut stream_prepared,
+                    i,
+                    &without_keys(&stream_scene.draws[i]),
+                )
+                .unwrap();
+        }
+        let cameras: Vec<_> = stream_scene
+            .draws
+            .iter()
+            .map(|d| d.view_projection.unwrap_or(stream_scene.camera))
+            .collect();
+        renderer
+            .update_cameras(&stream_prepared, &cameras, stream_scene.fog)
+            .unwrap();
+
+        // Target: light-key table path (`advance_daylight_table` + `sync_light_table`).
+        let tbl = table_scene
+            .advance_daylight_table(hour, counter, camera)
+            .unwrap();
+        renderer
+            .sync_light_table(
+                &mut table_prepared,
+                table_scene.light_table(),
+                table_scene.light_table_generation(),
+            )
+            .unwrap();
+        for &i in &tbl.geometry {
+            renderer
+                .update_dynamic_vertices(&mut table_prepared, i, &table_scene.draws[i].borrowed())
+                .unwrap();
+        }
+        let cameras: Vec<_> = table_scene
+            .draws
+            .iter()
+            .map(|d| d.view_projection.unwrap_or(table_scene.camera))
+            .collect();
+        renderer
+            .update_cameras(&table_prepared, &cameras, table_scene.fog)
+            .unwrap();
+
+        // CPU bit-identity check on every lit vertex.
+        let entries = table_scene.light_table();
+        for span in &table_scene.animation.as_ref().unwrap().lighting {
+            let count = match &span.inputs {
+                CityLightingInputs::Normals(n)
+                | CityLightingInputs::OrientedNormals { normals: n, .. }
+                | CityLightingInputs::ModelNormals { normals: n, .. } => n.len(),
+                CityLightingInputs::Constant { .. } => continue,
+            };
+            let keys = table_scene.draws[span.draw].light_keys.as_ref().unwrap();
+            let ref_draw = &stream_scene.draws[span.draw];
+            for offset in 0..count {
+                let i = span.start + offset;
+                let [d, s] = entries[keys[i] as usize];
+                assert_eq!(
+                    d.map(f32::to_bits),
+                    [
+                        ref_draw.vertices[i][3],
+                        ref_draw.vertices[i][4],
+                        ref_draw.vertices[i][5]
+                    ]
+                    .map(f32::to_bits),
+                    "{label} draw {} vertex {i} diffuse",
+                    span.draw
+                );
+                assert_eq!(
+                    s.map(f32::to_bits),
+                    ref_draw.specular.as_ref().unwrap()[i].map(f32::to_bits),
+                    "{label} draw {} vertex {i} specular",
+                    span.draw
+                );
+            }
+        }
+
+        // GPU pixel bit-identity check.
+        let expected = render_rgba(&stream_prepared, &stream_scene);
+        let actual = render_rgba(&table_prepared, &table_scene);
+        let differing = actual
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(expected.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        eprintln!(
+            "{label} ({hour}:{counter}): {differing} differing pixels out of {}",
+            256 * 192
+        );
+        assert_eq!(differing, 0, "{label} GPU frame differed");
+        assert_eq!(actual, expected, "{label} GPU RGBA bytes");
+    }
+}
