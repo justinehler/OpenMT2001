@@ -238,15 +238,26 @@ impl RenderSettings {
             };
         }
         match key {
-            "window_size" => {
-                self.window_size = storage::parse_window_size(value)?;
-                return Ok(());
-            }
-            "window_mode" => {
-                self.window_mode = WindowMode::parse(value)
-                    .ok_or_else(|| format!("invalid window_mode={value:?}"))?;
-                return Ok(());
-            }
+            "window_size" => match storage::parse_window_size(value) {
+                Ok(size) => {
+                    self.window_size = size;
+                    return Ok(());
+                }
+                Err(error) => {
+                    self.window_size = original.window_size;
+                    return Err(error);
+                }
+            },
+            "window_mode" => match WindowMode::parse(value) {
+                Some(mode) => {
+                    self.window_mode = mode;
+                    return Ok(());
+                }
+                None => {
+                    self.window_mode = original.window_mode;
+                    return Err(format!("invalid window_mode={value:?}"));
+                }
+            },
             "frame_layout" => assign!(frame_layout, FrameLayout::parse(value)),
             "render_scale" => assign!(
                 render_scale,
@@ -888,6 +899,9 @@ mod tests {
             ("draw_distance_scale", "2.1"),
             ("texture_overrides", "yes"),
             ("fog", "yes"),
+            ("window_size", "0x720"),
+            ("window_size", "not-a-size"),
+            ("window_mode", "exclusive"),
         ] {
             let mut warnings = Vec::new();
             let settings = RenderSettings::parse_with_warning(
@@ -976,5 +990,26 @@ mod tests {
         cli.apply_cli(None, &["render_scale=fixed".into()]);
         assert_eq!(cli.render_scale, RenderScale::Fixed);
         assert_eq!(RenderSettings::original().to_ini(), "");
+    }
+    #[test]
+    fn window_settings_round_trip_and_invalid_overrides_fall_back_to_original_defaults() {
+        for text in [
+            "window_size = 1280x720\n",
+            "window_mode = borderless\n",
+            "preset = enhanced\nwindow_size = 1920x1080\nwindow_mode = borderless\n",
+        ] {
+            let parsed = RenderSettings::parse(text);
+            assert_eq!(RenderSettings::parse(&parsed.to_ini()), parsed, "{text}");
+        }
+        let mut warnings = Vec::new();
+        let settings = RenderSettings::parse_with_warning(
+            "preset=enhanced\nwindow_size=1280x720\nwindow_mode=borderless\nwindow_size=0x720\nwindow_mode=exclusive\n",
+            |warning| warnings.push(warning),
+        );
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(settings.preset, Preset::Enhanced);
+        assert_eq!(settings.msaa, 4);
+        assert_eq!(settings.window_size, None);
+        assert_eq!(settings.window_mode, WindowMode::Windowed);
     }
 }

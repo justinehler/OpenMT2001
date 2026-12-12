@@ -1,7 +1,8 @@
 use crate::chat_panel::{InspectionKey, inspection_key_route};
 use crate::present::Presenter;
 use openmt_frontend::window_placement::{
-    DEFAULT_WINDOW, WantedSize, fit_window, shrunk_to_monitor,
+    DEFAULT_WINDOW, WantedSize, WindowedBounds, capture_windowed_bounds, fit_window,
+    shrunk_to_monitor,
 };
 use openmt2001::content_path::ContentPath as _;
 use openmt2001::stall::SenderExt;
@@ -17,7 +18,7 @@ use std::{
 use winit::{
     application::ApplicationHandler,
     event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{Key, ModifiersState, NamedKey},
     window::{Window, WindowId},
 };
@@ -30,6 +31,8 @@ mod boot_input;
 mod ffmpeg_decode_tests;
 #[path = "app/physical_input.rs"]
 pub(crate) mod physical_input;
+#[path = "app/window_ux.rs"]
+mod window_ux;
 
 fn menu_light_click(
     audio: &crate::audio_bus::focus::SharedAudio,
@@ -344,6 +347,8 @@ struct App {
     /// Initial physical window size (`--window-size`); `None` keeps the
     /// 960x720 logical default.
     window_size: Option<(u32, u32)>,
+    saved_windowed: Option<WindowedBounds>,
+    scale_factor: f64,
     launched: Instant,
     frame_profile: Option<FrameProfile>,
     next_redraw: Instant,
@@ -425,6 +430,7 @@ impl App {
         match self.audio_bus.mixer() {
             Some(mixer) => {
                 let sink = rodio::Sink::connect_new(mixer);
+                sink.set_volume(window_ux::movie_audio_volume(self.window_focus));
                 sink.append(rodio::buffer::SamplesBuffer::new(
                     2,
                     44100,
@@ -437,6 +443,42 @@ impl App {
                 eprintln!("Audio device unavailable; playing movie silently");
             }
         }
+    }
+    fn sync_movie_audio_focus(&self) {
+        if let Some(sink) = &self.movie_sink {
+            sink.set_volume(window_ux::movie_audio_volume(self.window_focus));
+        }
+    }
+    fn wanted_window_size(&self) -> WantedSize {
+        match self.window_size {
+            Some((width, height)) => WantedSize::Physical(width, height),
+            None => DEFAULT_WINDOW,
+        }
+    }
+    fn toggle_fullscreen(&mut self) {
+        let Some(presenter) = &self.presenter else {
+            return;
+        };
+        let window = &presenter.window;
+        if window.fullscreen().is_some() {
+            let saved = self.saved_windowed.take();
+            window.set_fullscreen(None);
+            // macOS animates out of its fullscreen Space and restores the
+            // prior frame itself; Linux and Windows restore explicitly.
+            #[cfg(not(target_os = "macos"))]
+            openmt_frontend::window_placement::restore_window(
+                window,
+                saved,
+                self.wanted_window_size(),
+            );
+            #[cfg(target_os = "macos")]
+            let _ = saved;
+        } else {
+            self.saved_windowed = capture_windowed_bounds(window);
+            window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+        }
+        self.next_redraw = Instant::now();
+        window.request_redraw();
     }
     fn play_menu_light_click(&mut self) {
         if let Some(process) = &self.process_frontend
@@ -651,10 +693,7 @@ impl ApplicationHandler for App {
                 WindowAttributesExtX11::with_name(attributes, "openmt2001", "openmt2001");
             WindowAttributesExtWayland::with_name(attributes, "openmt2001", "openmt2001")
         };
-        let wanted = match self.window_size {
-            Some((width, height)) => WantedSize::Physical(width, height),
-            None => DEFAULT_WINDOW,
-        };
+        let wanted = self.wanted_window_size();
         let borderless =
             self.render_settings.window_mode == crate::render_settings::WindowMode::Borderless;
         // Where the system names the usable area (Windows) the window is made
@@ -698,6 +737,8 @@ impl ApplicationHandler for App {
         match result {
             Ok(p) => {
                 self.window_focus = Some(p.window.has_focus());
+                self.scale_factor =
+                    window_ux::valid_scale_factor(p.window.scale_factor()).unwrap_or(1.0);
                 self.presenter = Some(p);
                 self.since = Instant::now();
                 self.launched = self.since;
@@ -837,20 +878,36 @@ impl App {
                 _ => {}
             }
         }
-        // Process focus is observed even during loading and before every
-        // inspection/modal early return. Sending never waits for worker effects.
-        if let WindowEvent::Focused(focused) = &event {
-            self.window_focus = Some(*focused);
-            if let Some(intro) = &mut self.intro {
-                if let Err(error) = intro.window_focus(*focused) {
+        // Process focus and modifier state are observed even during loading and
+        // before every inspection/modal early return. Sending never waits for
+        // worker effects.
+        match &event {
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::Focused(focused) => {
+                self.window_focus = Some(*focused);
+                if !*focused {
+                    self.modifiers = ModifiersState::empty();
+                }
+                self.sync_movie_audio_focus();
+                if let Some(intro) = &mut self.intro
+                    && let Err(error) = intro.window_focus(*focused)
+                {
                     self.failure = Some(physical_input::fatal(error));
                     event_loop.exit();
                     return;
                 }
             }
+            WindowEvent::Occluded(false) => {
+                self.next_redraw = Instant::now();
+            }
+            _ => {}
         }
         if matches!(&event, WindowEvent::RedrawRequested) {
             self.next_redraw = Instant::now() + FRAME_INTERVAL;
+        }
+        if window_ux::is_fullscreen_toggle(&event, self.modifiers) {
+            self.toggle_fullscreen();
+            return;
         }
         let participant_down = if let Some(sample) =
             crate::intro::process_frontend::PhysicalSample::from_event(&event)
@@ -980,7 +1037,6 @@ impl App {
                     menu.cancel_input();
                 }
             }
-            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
                 if let Key::Named(key) = event.logical_key {
                     self.held_skip.key(key, false);
@@ -1087,6 +1143,32 @@ impl App {
                     p.resize(size.width, size.height);
                     if let Some(intro) = &mut self.intro {
                         intro.resize(p, [size.width, size.height]);
+                    }
+                    if size.width > 0 && size.height > 0 {
+                        self.next_redraw = Instant::now();
+                        p.window.request_redraw();
+                    }
+                }
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(new_scale) = window_ux::valid_scale_factor(scale_factor) {
+                    let old_scale = self.scale_factor;
+                    self.scale_factor = new_scale;
+                    if let Some(p) = &mut self.presenter {
+                        let pointer = window_ux::rescale_cursor_pointer(
+                            p.cursor_pointer.get(),
+                            old_scale,
+                            new_scale,
+                        );
+                        p.cursor_pointer.set(pointer);
+                        self.cursor_mode = None;
+                        let size = p.window.inner_size();
+                        p.resize(size.width, size.height);
+                        if let Some(intro) = &mut self.intro {
+                            intro.resize(p, [size.width, size.height]);
+                        }
+                        self.next_redraw = Instant::now();
+                        p.window.request_redraw();
                     }
                 }
             }
@@ -1390,25 +1472,21 @@ impl App {
             // Drawing also polls the lobby, network launch and city loading, so
             // a hidden window must keep requesting frames.
         }
-        if self.intro.is_some() {
-            // Fifo surface acquisition supplies display pacing. A second
-            // fixed 60Hz wait can miss refresh intervals on other monitors.
-            if let Some(p) = &self.presenter {
-                p.window.request_redraw();
-            }
-            event_loop.set_control_flow(ControlFlow::Poll);
-            return;
+        let presenter_idle = self.presenter.as_ref().is_some_and(Presenter::idle);
+        let pacing = window_ux::frame_pacing(
+            self.intro.is_some(),
+            presenter_idle,
+            now,
+            self.next_redraw,
+            FRAME_INTERVAL,
+        );
+        self.next_redraw = pacing.next_redraw;
+        if pacing.request_redraw
+            && let Some(p) = &self.presenter
+        {
+            p.window.request_redraw();
         }
-        if now >= self.next_redraw {
-            if let Some(p) = &self.presenter {
-                p.window.request_redraw();
-            }
-            event_loop.set_control_flow(ControlFlow::WaitUntil(now + FRAME_INTERVAL));
-        } else {
-            // Input events wake WaitUntil. They must not postpone the existing
-            // frame deadline or request an unbounded stream of extra frames.
-            event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_redraw));
-        }
+        event_loop.set_control_flow(pacing.control_flow);
     }
 }
 pub(crate) enum CommandLine {
@@ -1441,7 +1519,7 @@ pub(crate) struct Options {
     multiplayer_launch: crate::multiplayer_launch::Options,
 }
 
-pub(crate) const HELP: &str = "OpenMT2001 native frontend milestone\n--version, -V (print engine version and build commit, then exit)\n--install-desktop-entry / --uninstall-desktop-entry (Linux: add/remove the applications menu entry)\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect|integer; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--seed <u32|0xhex> (repeatable offline fresh starts; network hosts choose their shared seed)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode)\nSettings/Options: F10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter or a click skip to the menu while the intro loads and during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310; a host behind a home router must forward this port to its computer)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock.";
+pub(crate) const HELP: &str = "OpenMT2001 native frontend milestone\n--version, -V (print engine version and build commit, then exit)\n--install-desktop-entry / --uninstall-desktop-entry (Linux: add/remove the applications menu entry)\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect|integer; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--seed <u32|0xhex> (repeatable offline fresh starts; network hosts choose their shared seed)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode; Alt+Enter or F11 toggles borderless fullscreen)\nSettings/Options: F10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter or a click skip to the menu while the intro loads and during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310; a host behind a home router must forward this port to its computer)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock.";
 
 /// Parse without opening logs, game files, setup dialogs or an event loop.
 pub(crate) fn parse_args(args: impl Iterator<Item = String>) -> Result<CommandLine, Error> {
@@ -1795,6 +1873,8 @@ pub fn run(
         physical_input_diagnostics: Default::default(),
         exit_after,
         window_size,
+        saved_windowed: None,
+        scale_factor: 1.0,
         launched: now,
         next_redraw: now,
         desktop_keys: Default::default(),
@@ -2227,6 +2307,7 @@ mod argument_tests {
     fn help_and_errors_keep_their_parser_behavior() {
         assert!(matches!(parse(&["--help"]), Ok(CommandLine::Help)));
         assert!(HELP.contains("--version, -V"));
+        assert!(HELP.contains("Alt+Enter or F11"));
         // A host behind a home router has to be told to forward its port.
         assert!(HELP.contains("behind a home router must forward this port"));
         assert!(
