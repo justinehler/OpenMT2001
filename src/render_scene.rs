@@ -13,13 +13,19 @@ use crate::{
     water::multitexture::{self, Pass, Phases, Route, RouteFacts},
 };
 use glam::{Mat4, Vec3};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 /// 004c0200 loads this ground mesh; 004b8d20 swaps its pages by era.
 const ROADS_MESH: &str = "gamedata2/roads/roads.tm";
 
 mod park_railings;
+mod static_cache;
 mod station_details;
+
+pub use static_cache::{StaticAssemblyCache, StaticAssemblyStats};
 
 /// Original zero-rotation auxiliary pose used by initialized buildings.
 /// 4f24d0 negates the matrix's local-Z row before submitting vertices.
@@ -390,7 +396,7 @@ pub fn assemble_with_style(
     request: Request<'_>,
     style: Option<&crate::board_style::Style>,
 ) -> Result<Scene, String> {
-    assemble_with_style_internal(request, style, None)
+    assemble_with_style_internal(request, style, None, None)
 }
 
 /// Same scene, but every PE image the assembler opens reuses the caller's
@@ -404,7 +410,19 @@ pub fn assemble_with_style_data(
     style: Option<&crate::board_style::Style>,
     game_data: Option<&crate::game_data::GameDataStore>,
 ) -> Result<Scene, String> {
-    assemble_with_style_internal(request, style, game_data)
+    assemble_with_style_internal(request, style, game_data, None)
+}
+
+/// Same scene as `assemble_with_style_data`, reusing static invariant assembly
+/// caches (setup/board, `FontPanels` celestial atlas, sky/star tables, static
+/// halo assets, and scenery meshes) across city rebuilds.
+pub fn assemble_with_static_cache(
+    request: Request<'_>,
+    style: Option<&crate::board_style::Style>,
+    game_data: Option<&crate::game_data::GameDataStore>,
+    cache: Option<&mut StaticAssemblyCache>,
+) -> Result<Scene, String> {
+    assemble_with_style_internal(request, style, game_data, cache)
 }
 
 fn open_image<'a>(
@@ -422,13 +440,108 @@ pub fn assemble_with_style_cached(
     style: Option<&crate::board_style::Style>,
 ) -> Result<Scene, String> {
     // #712: archived materials need no loose-file conversion cache.
-    assemble_with_style_internal(request, style, None)
+    assemble_with_style_internal(request, style, None, None)
+}
+
+enum TextureFamily<'a> {
+    Borrowed(TextureSet<'a>),
+    Cached(Arc<[static_cache::CachedTextureRecord]>),
+    CachedSingle(Option<static_cache::CachedSceneryTexture>),
+}
+
+enum TexPixels<'a> {
+    Borrowed(&'a [u8]),
+    Owned(Arc<[u8]>),
+}
+
+impl<'a> TexPixels<'a> {
+    fn into_arc(self, own_image: &mut impl FnMut(&[u8]) -> Arc<[u8]>) -> Arc<[u8]> {
+        match self {
+            Self::Borrowed(bytes) => own_image(bytes),
+            Self::Owned(arc) => arc,
+        }
+    }
+}
+
+struct TextureInfo<'a> {
+    width: u32,
+    height: u32,
+    header_flags: u32,
+    dedicated_mipmaps: bool,
+    pixels: TexPixels<'a>,
+}
+
+impl<'a> TextureFamily<'a> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Borrowed(set) => set.textures.len(),
+            Self::Cached(records) => records.len(),
+            Self::CachedSingle(record) => usize::from(record.is_some()),
+        }
+    }
+
+    fn get(&self, index: usize) -> Option<TextureInfo<'a>> {
+        match self {
+            Self::Borrowed(set) => set.textures.get(index).map(|t| TextureInfo {
+                width: t.width,
+                height: t.height,
+                header_flags: t.header[0],
+                dedicated_mipmaps: dedicated_scenery_mipmaps(t),
+                pixels: TexPixels::Borrowed(t.texels),
+            }),
+            Self::Cached(records) => records.get(index).map(|t| TextureInfo {
+                width: t.width,
+                height: t.height,
+                header_flags: t.header[0],
+                dedicated_mipmaps: t.header[0] & 2 != 0
+                    && t.width == t.height
+                    && t.width.is_power_of_two(),
+                pixels: TexPixels::Owned(Arc::clone(&t.rgba)),
+            }),
+            Self::CachedSingle(record) => (index == 0)
+                .then(|| {
+                    record.as_ref().map(|t| TextureInfo {
+                        width: t.width,
+                        height: t.height,
+                        header_flags: t.header_flags,
+                        dedicated_mipmaps: t.dedicated_mipmaps,
+                        pixels: TexPixels::Owned(Arc::clone(&t.rgba)),
+                    })
+                })
+                .flatten(),
+        }
+    }
+}
+
+enum SceneryPages {
+    Owned(Vec<crate::scene_assets::SceneryPage>),
+    Cached(Arc<static_cache::CachedScenery>),
+}
+
+impl SceneryPages {
+    fn get(&self, index: usize) -> (u32, u32, TexPixels<'_>) {
+        match self {
+            Self::Owned(pages) => {
+                let page = &pages[index];
+                (page.side, page.flags, TexPixels::Borrowed(&page.rgba))
+            }
+            Self::Cached(scenery) => {
+                let page = &scenery.scenery_pages[index];
+                (
+                    page.side,
+                    page.flags,
+                    TexPixels::Owned(Arc::clone(&page.rgba)),
+                )
+            }
+        }
+    }
 }
 
 fn assemble_with_style_internal(
     request: Request<'_>,
     style: Option<&crate::board_style::Style>,
     game_data: Option<&crate::game_data::GameDataStore>,
+    mut static_cache: Option<&mut StaticAssemblyCache>,
 ) -> Result<Scene, String> {
     if request.width == 0
         || request.height == 0
@@ -453,11 +566,42 @@ fn assemble_with_style_internal(
     if (scene_mode || preview_mode) && request.original.is_none() {
         return Err("city and building preview require original assets".into());
     }
-    let materials = executable
-        .map(|bytes| BuildingMaterials::from_image(&open_image(bytes, game_data)?))
-        .transpose()?;
-    let mut sets = Vec::new();
-    let mut scenery_pages = Vec::new();
+    let cached_context = if scene_mode {
+        if let (Some(cache), Some(orig)) = (static_cache.as_deref_mut(), request.original) {
+            let digests = static_cache::AssemblyDigests::compute(
+                orig.executable,
+                orig.directory,
+                request.build_file,
+            );
+            let setup = cache.setup_board(
+                &digests,
+                orig.executable,
+                orig.directory,
+                orig.archive,
+                &file,
+                style,
+                game_data,
+            )?;
+            Some((digests, setup))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let materials_owned = if cached_context.is_some() {
+        None
+    } else {
+        executable
+            .map(|bytes| BuildingMaterials::from_image(&open_image(bytes, game_data)?))
+            .transpose()?
+    };
+    let materials: Option<&BuildingMaterials> = cached_context
+        .as_ref()
+        .map(|(_, setup)| setup.materials.as_ref())
+        .or(materials_owned.as_ref());
+    let mut sets: Vec<TextureFamily<'_>> = Vec::new();
+    let mut scenery_pages = SceneryPages::Owned(Vec::new());
     let mut scenery_families = BTreeMap::new();
     let mut water_families = Vec::new();
     let mut water_meshes = Vec::new();
@@ -474,7 +618,11 @@ fn assemble_with_style_internal(
     let mut saved_business_catalog = None;
     let mut saved_commodity_rows = None;
     let mut saved_players = Vec::new();
-    if let (Some(archive), Some(directory)) = (&archive, &directory) {
+    if let Some((_, setup)) = &cached_context {
+        for base in &setup.base_textures {
+            sets.push(TextureFamily::Cached(Arc::clone(base)));
+        }
+    } else if let (Some(archive), Some(directory)) = (&archive, &directory) {
         let index =
             ArchiveIndex::parse(directory, archive.len() as u64).map_err(|e| e.to_string())?;
         for path in [
@@ -485,12 +633,12 @@ fn assemble_with_style_internal(
             let entry = index
                 .find(path)
                 .ok_or("missing original texture collection")?;
-            sets.push(
+            sets.push(TextureFamily::Borrowed(
                 TextureSet::parse(
                     &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
                 )
                 .map_err(|e| e.to_string())?,
-            );
+            ));
         }
     }
     let mut inputs = Vec::new();
@@ -502,17 +650,27 @@ fn assemble_with_style_internal(
     let mut saved_businesses = Vec::new();
     let mut saved_owner_characters = Vec::new();
     if scene_mode {
-        let mut board = Board::from_v14(&open_image(executable.unwrap(), game_data)?)?;
-        if let Some(style) = style {
-            style.apply_board(&mut board)?;
-        }
+        let uncached_board = if cached_context.is_some() {
+            None
+        } else {
+            let mut board = Board::from_v14(&open_image(executable.unwrap(), game_data)?)?;
+            if let Some(style) = style {
+                style.apply_board(&mut board)?;
+            }
+            Some(board)
+        };
+        let board: &Board = cached_context
+            .as_ref()
+            .map(|(_, setup)| setup.styled_board.as_ref())
+            .or(uncached_board.as_ref())
+            .unwrap();
         let buildings = match request.source {
             Source::Save(data) => {
                 let save = crate::save::SaveFile::parse(data)?;
                 let clock = save.clock()?;
                 saved_phase = Some(request.phase.unwrap_or(clock.calendar[0]));
                 street_furniture_era = clock.calendar[2];
-                save.validate_compatibility(&PeImage::parse(executable.unwrap())?)?;
+                save.validate_compatibility(&open_image(executable.unwrap(), game_data)?)?;
                 let players = save.players()?;
                 let player_count = players.len();
                 saved_players = players.iter().map(|p| *p.bytes).collect();
@@ -630,7 +788,7 @@ fn assemble_with_style_internal(
                             })
                         };
                         saved_businesses.push(business);
-                        SceneBuilding::from_saved(saved, &board, &file)
+                        SceneBuilding::from_saved(saved, board, &file)
                     })
                     .collect::<Result<Vec<_>, _>>()?
             }
@@ -683,7 +841,7 @@ fn assemble_with_style_internal(
                                 category,
                                 bytes: record[..0x40].try_into().unwrap(),
                             },
-                            &board,
+                            board,
                             &file,
                         )
                     })
@@ -693,7 +851,7 @@ fn assemble_with_style_internal(
                 saved_phase = request.phase;
                 scene::parse_static_map(text)?
                     .into_iter()
-                    .map(|spec| SceneBuilding::resolve(spec, &board, &file))
+                    .map(|spec| SceneBuilding::resolve(spec, board, &file))
                     .collect::<Result<Vec<_>, _>>()?
             }
             Source::Model { .. } | Source::Preview(_) => unreachable!(),
@@ -761,7 +919,9 @@ fn assemble_with_style_internal(
         .and_then(|l| FacadeMaterial::select(l.diffuse, true, true));
     let mut facade_inputs = BTreeMap::<(usize, usize), Vec<([f32; 3], [f32; 2])>>::new();
     let building_count = inputs.len();
-    let city_structures = if scene_mode {
+    let city_structures = if let Some((_, setup)) = &cached_context {
+        (*setup.city_structures).clone()
+    } else if scene_mode {
         let board = Board::from_v14(&open_image(executable.unwrap(), game_data)?)?;
         crate::city_structures::buildings(&board, &file)?
     } else {
@@ -791,21 +951,32 @@ fn assemble_with_style_internal(
         let layers = geometry::prepare_building(&profile, kind);
         if landscape && materials.is_some() && landscape_family.is_none() {
             let archive = archive.unwrap();
-            let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
+            if let (Some((digests, setup)), Some(cache)) =
+                (&cached_context, static_cache.as_deref_mut())
+            {
+                let textures =
+                    cache.landscape_textures(digests.directory, &setup.index, archive)?;
+                landscape_family = Some(sets.len() + 1);
+                sets.push(TextureFamily::Cached(Arc::clone(&textures)));
+                landscape_roof_family = Some(sets.len() + 1);
+                sets.push(TextureFamily::Cached(textures));
+            } else {
+                let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
+                    .map_err(|error| error.to_string())?;
+                let entry = index
+                    .find("gamedata2/landscapetextures/textures.gtd")
+                    .ok_or("missing landscape texture collection")?;
+                let textures = TextureSet::parse(
+                    &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
+                )
                 .map_err(|error| error.to_string())?;
-            let entry = index
-                .find("gamedata2/landscapetextures/textures.gtd")
-                .ok_or("missing landscape texture collection")?;
-            let textures = TextureSet::parse(
-                &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
-            )
-            .map_err(|error| error.to_string())?;
-            // Separate facade and roof batches even when they share an image:
-            // only the facade carries secondary UVs and its environment state.
-            landscape_family = Some(sets.len() + 1);
-            sets.push(textures.clone());
-            landscape_roof_family = Some(sets.len() + 1);
-            sets.push(textures);
+                // Separate facade and roof batches even when they share an image:
+                // only the facade carries secondary UVs and its environment state.
+                landscape_family = Some(sets.len() + 1);
+                sets.push(TextureFamily::Borrowed(textures.clone()));
+                landscape_roof_family = Some(sets.len() + 1);
+                sets.push(TextureFamily::Borrowed(textures));
+            }
         }
         if materials.is_some()
             && railing_family.is_none()
@@ -816,20 +987,28 @@ fn assemble_with_style_internal(
             })
         {
             let archive = archive.unwrap();
-            let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
-                .map_err(|error| error.to_string())?;
-            let entry = index
-                .find("gamedata2/railingtextures/textures.gtd")
-                .ok_or("missing lower-wall texture collection")?;
-            railing_family = Some(sets.len() + 1);
-            sets.push(
-                TextureSet::parse(
-                    &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
-                )
-                .map_err(|error| error.to_string())?,
-            );
+            if let (Some((digests, setup)), Some(cache)) =
+                (&cached_context, static_cache.as_deref_mut())
+            {
+                let textures = cache.railing_textures(digests.directory, &setup.index, archive)?;
+                railing_family = Some(sets.len() + 1);
+                sets.push(TextureFamily::Cached(textures));
+            } else {
+                let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
+                    .map_err(|error| error.to_string())?;
+                let entry = index
+                    .find("gamedata2/railingtextures/textures.gtd")
+                    .ok_or("missing lower-wall texture collection")?;
+                railing_family = Some(sets.len() + 1);
+                sets.push(TextureFamily::Borrowed(
+                    TextureSet::parse(
+                        &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
+                    )
+                    .map_err(|error| error.to_string())?,
+                ));
+            }
         }
-        let selection = materials.as_ref().map(|m| {
+        let selection = materials.map(|m| {
             if landscape {
                 crate::material::MaterialSelection::landscape(variation)
             } else {
@@ -838,13 +1017,26 @@ fn assemble_with_style_internal(
         });
         let base = selection.as_ref().and_then(|s| s.facade_base);
         if selection.is_some() && base.is_none() && fallback_texture.is_none() {
-            let image = PeImage::parse(executable.unwrap())?;
-            let bytes = archive.unwrap();
-            let index = ArchiveIndex::parse(directory.unwrap(), bytes.len() as u64)
-                .map_err(|e| e.to_string())?;
-            fallback_texture = Some(crate::scene_assets::initial_facade_fallback(
-                &image, &index, bytes, 1280,
-            )?);
+            if let (Some((digests, setup)), Some(cache)) =
+                (&cached_context, static_cache.as_deref_mut())
+            {
+                fallback_texture = Some(cache.fallback_texture(
+                    digests,
+                    executable.unwrap(),
+                    &setup.index,
+                    archive.unwrap(),
+                    1280,
+                    game_data,
+                )?);
+            } else {
+                let image = open_image(executable.unwrap(), game_data)?;
+                let bytes = archive.unwrap();
+                let index = ArchiveIndex::parse(directory.unwrap(), bytes.len() as u64)
+                    .map_err(|e| e.to_string())?;
+                fallback_texture = Some(crate::scene_assets::initial_facade_fallback(
+                    &image, &index, bytes, 1280,
+                )?);
+            }
         }
         let place = |position| -> Result<[f32; 3], String> {
             if let Some(building) = &building {
@@ -946,7 +1138,7 @@ fn assemble_with_style_internal(
                     key,
                     draw: usize::MAX,
                     start,
-                    inputs: CityLightingInputs::Normals(source_normals.clone()),
+                    inputs: CityLightingInputs::Normals(Arc::from(source_normals.as_slice())),
                     runtime: runtime_slot.map(|slot| (slot, runtime_poses[ordinal])),
                 });
             }
@@ -1044,7 +1236,7 @@ fn assemble_with_style_internal(
         }
         let lower = geometry::lower_wall_mesh(
             &layers,
-            railing_family.map_or(usize::MAX, |family| sets[family - 1].textures.len()),
+            railing_family.map_or(usize::MAX, |family| sets[family - 1].len()),
         );
         for (&material, triangles) in &lower.parts {
             emit(
@@ -1114,458 +1306,675 @@ fn assemble_with_style_internal(
     }
 
     if scene_mode {
-        let image = open_image(executable.unwrap(), game_data)?;
-        let mut board = Board::from_v14(&image)?;
-        if let Some(style) = style {
-            style.apply_board(&mut board)?;
-        }
-        halo_instances = crate::light_halos::lamps(&board.blocks);
-        // Fresh crossings start with mask 5 (0x44ab20); live sessions
-        // replace it every road tick through `Scene::set_signal_lanes`.
-        signal_posts = (
-            crate::traffic_lights::posts(&board)?,
-            board.fresh_crossing_lanes(),
-        );
-        // 0044a0a0 creates this quad; 0044faf0 places the owning scene
-        // object at the block center. 004b8760/004b8870 exclude flag 1
-        // objects and flag 2 ground. 00689624 is BuildingTextures index 1.
-        // The strategic map shares the quad; without it the ground is omitted.
-        if let Ok(quad) = image
-            .game_data()?
-            .get(crate::game_data::presentation::STRATEGIC_GEOMETRY)
+        if let (Some((digests, setup)), Some(cache)) =
+            (&cached_context, static_cache.as_deref_mut())
         {
-            for block in board.blocks.iter().filter(|b| b.flags & 3 == 0) {
-                // Hardware path 004b8760 copies the pavement object's color.
-                let rgb =
-                    [16, 8, 0].map(|shift| ((block.pavement_color >> shift) & 255) as f32 / 255.);
-                let start = batches.get(&(3, 1)).map_or(0, Vec::len);
-                descriptor_spans.push((
-                    (3, 1),
-                    DescriptorSpan {
-                        descriptor: DescriptorId {
-                            kind: 4,
-                            id: block.id,
-                        },
-                        draw: usize::MAX,
-                        vertices: start..start + 6,
-                        base_colour: block.pavement_color,
-                    },
-                ));
-                for index in [0usize, 1, 2, 0, 2, 3] {
-                    let [x, y, z] = quad.positions[index];
-                    let [u, v] = quad.uvs[index];
-                    batches.entry((3, 1)).or_default().push([
-                        block.center[0] + x,
-                        y,
-                        block.center[1] - z,
-                        rgb[0],
-                        rgb[1],
-                        rgb[2],
-                        u,
-                        v,
-                    ]);
-                    if light.is_some() {
-                        specular_batches.entry((3, 1)).or_default().push([0.; 3]);
-                    }
-                }
-            }
-        }
-        let archive = archive.unwrap();
-        let directory = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
-            .map_err(|e| e.to_string())?;
-        // Station factories reuse industrial textures first registered in
-        // group 11, before the City Surround group (4c0240) is loaded.
-        let scenery_records =
-            crate::scene_assets::static_detail_textures(&image, &directory, archive, 1280)?;
-        // #712: 0x4ffb42/0x4ff8a7 archive hits retain texels and alpha flags.
-        let (pages, scenery_regions) = crate::scene_assets::cached_scenery_pages(&scenery_records)?;
-        scenery_pages = pages;
-        let registered = |name: &str| {
-            let key = name.rsplit('\\').next().unwrap();
-            scenery_records.iter().position(|record| {
-                record.name.as_ref().is_some_and(|seen| {
-                    seen.as_bytes()
-                        .get(..key.len())
-                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(key.as_bytes()))
-                })
-            })
-        };
-        // 004c0200 loads these ground meshes into 00685b08. 0044fe60
-        // wraps them with zero translation/rotation and unit scale, and
-        // both normal city render paths draw the resulting 0068ade8 list.
-        for mesh_path in [
-            ROADS_MESH,
-            // 004bdc10 loads 00688b48; 0044faf0 instances it in 00688740.
-            "gamedata2/NEW_building stuff/pavement.tm",
-            "gamedata2/New_building stuff/airport_ground.tm",
-            "gamedata2/New_building stuff/train_stations/pensyl_base.tm",
-            "gamedata2/New_building stuff/train_stations/shortline_ground.tm",
-            "gamedata2/New_building stuff/train_stations/bandO_ground.tm",
-            // 004c0240 loads 0068a988; 0044ff2b..0044ff81 wraps it in
-            // 00687748, drawn alongside 0068ade8 by normal 004b3870.
-            "gamedata2/New_building stuff/townhall_hospital/split_park_ground.tm",
-            // 004c0375..004c046d load the surrounding land and river banks
-            // into 006871d0. 0044ff83 wraps them in 006885c0; both normal
-            // rendering paths draw that list with the same default transform.
-            "gamedata2/New_building stuff/surrounds/land&sea/left_land_beach.tm",
-            "gamedata2/New_building stuff/surrounds/land&sea/left_land_hills.tm",
-            "gamedata2/New_building stuff/surrounds/land&sea/left_land_mount.tm",
-            "gamedata2/New_building stuff/surrounds/land&sea/right_land_hill.tm",
-            "gamedata2/New_building stuff/surrounds/land&sea/right_land_beach.tm",
-            "gamedata2/New_building stuff/surrounds/river_bank/left_bank.tm",
-            "gamedata2/New_building stuff/surrounds/river_bank/right_bank1.tm",
-            "gamedata2/New_building stuff/surrounds/river_bank/right_bank2.tm",
-            // Further members of the same 006871d0 -> 006885c0 list,
-            // loaded at 004c0490..004c0617.
-            "gamedata2/New_building stuff/townhall_hospital/split_park_walls.tm",
-            "gamedata2/New_building stuff/townhall_hospital/split_towhall_part1.tm",
-            "gamedata2/New_building stuff/townhall_hospital/split_towhall_part2.tm",
-            "gamedata2/New_building stuff/townhall_hospital/split_towhall_part3.tm",
-            "gamedata2/New_building stuff/surrounds/land&sea/eastern_road1.tm",
-            "gamedata2/New_building stuff/surrounds/land&sea/eastern_road2.tm",
-            "gamedata2/New_building stuff/surrounds/land&sea/eastern_bridge.tm",
-            "gamedata2/New_building stuff/surrounds/river_bank/car_bridge.tm",
-            "gamedata2/New_building stuff/surrounds/river_bank/foot_bridge.tm",
-            "gamedata2/New_building stuff/surrounds/river_bank/suspension_bridge.tm",
-            "gamedata2/New_building stuff/surrounds/river_bank/museum.tm",
-            "gamedata2/New_building stuff/surrounds/river_bank/marina.tm",
-            // Remaining 006885c0 scenery, loaded at 004c063a..004c09f7.
-            "gamedata2/New_building stuff/airport_t1.tm",
-            "gamedata2/New_building stuff/airport_t2.tm",
-            "gamedata2/New_building stuff/airport_t3.tm",
-            "gamedata2/New_building stuff/police.tm",
-            "gamedata2/New_building stuff/school.tm",
-            "gamedata2/New_building stuff/zoo.tm",
-            "gamedata2/New_building stuff/university.tm",
-            "gamedata2/New_building stuff/townhall_hospital/hospital.tm",
-            "gamedata2/New_building stuff/train_stations/reading_rail.tm",
-            "gamedata2/New_building stuff/train_stations/spilt_shortline_ground.tm",
-            "gamedata2/New_building stuff/train_stations/spilt_shortline_rail.tm",
-            "gamedata2/New_building stuff/train_stations/split_band0_rail.tm",
-            "gamedata2/New_building stuff/train_stations/split_band0_platform.tm",
-            "gamedata2/New_building stuff/train_stations/split_pensyl_rail.tm",
-            "gamedata2/New_building stuff/train_stations/split_pensyl_platform.tm",
-            "gamedata2/New_building stuff/stadium/stadium.tm",
-            "gamedata2/New_building stuff/surrounds/river_bank/museum_bank1.tm",
-            "gamedata2/New_building stuff/surrounds/river_bank/museum_bank2.tm",
-            "gamedata2/New_building stuff/surrounds/river_bank/pensyl_bank.tm",
-            "gamedata2/New_building stuff/surrounds/river_bank/elec_bank.tm",
-            "gamedata2/New_building stuff/train_stations/reading_tracks.tm",
-            "gamedata2/New_building stuff/train_stations/pensyl_tracks.tm",
-            "gamedata2/New_building stuff/train_stations/pensyl_tunnel.tm",
-            "gamedata2/New_building stuff/train_stations/shortline_tracks.tm",
-            "gamedata2/New_building stuff/train_stations/bando_tracks.tm",
-            "gamedata2/New_building stuff/train_stations/bando_pillars.tm",
-            "gamedata2/New_building stuff/train_stations/bando_tunnel.tm",
-            "gamedata2/New_building stuff/bus_station.tm",
-            // 004c5510 submits this first river/sea pair before the
-            // animated water pass. It uses the recovered base-water blend.
-            "gamedata2/New_building stuff/surrounds/land&sea/river.tm",
-            "gamedata2/New_building stuff/surrounds/land&sea/sea.tm",
-            crate::street_furniture::EARLY_LAMP,
-            crate::street_furniture::LATE_LAMP,
-            crate::street_furniture::BENCH,
-            crate::street_furniture::SUBWAY,
-            crate::street_furniture::PARKING,
-            crate::traffic_lights::EARLY_POST,
-            crate::traffic_lights::LATE_POST,
-            // The park fences and Reading bridge girders (00686198).
-            park_railings::PATH,
-        ]
-        .into_iter()
-        .chain(station_details::paths())
-        {
-            let entry = directory
-                .find(mesh_path)
-                .ok_or_else(|| format!("missing original city mesh {mesh_path}"))?;
-            let mesh = crate::mesh::CachedMesh::parse(
-                &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
+            static_cache::emit_cached_pavement_quads(
+                &setup.block_pavement_quads,
+                light.is_some(),
+                &mut batches,
+                &mut specular_batches,
+                &mut descriptor_spans,
+            );
+            let archive = archive.unwrap();
+            let cached = cache.scenery(
+                digests,
+                executable.unwrap(),
+                &setup.index,
+                archive,
+                &setup.styled_board,
+                style,
+                1280,
+                game_data,
             )?;
-            let positions = mesh.positions(0)?;
-            // Original004ea510 transforms every indexed UV without clamping.
-            // Small excursions sample the registered border; coordinates beyond
-            // a page edge use state1's whole-page wrapping (not source wrapping).
-            let registrations: Vec<_> = mesh
-                .texture_names
-                .iter()
-                .map(|name| registered(name))
-                .collect();
-            let rectangles: Vec<_> = registrations
-                .iter()
-                .map(|entry| entry.map_or([1., 1., 0., 0.], |i| scenery_regions[i].uv))
-                .collect();
-            let uvs = crate::scene_assets::scenery_mesh_uvs(&mesh, &rectangles)?;
-            let first_family = sets.len() + 1;
-            if mesh_path.ends_with("/river.tm") || mesh_path.ends_with("/sea.tm") {
-                water_families.extend(first_family..first_family + mesh.texture_names.len());
-                if request.suncols.is_some() {
-                    if mesh.parts.len() != 1 {
-                        return Err("unsupported multi-part water mesh".into());
+            let scenery_family_base = sets.len() + 1;
+            for texture in &cached.textures {
+                sets.push(TextureFamily::CachedSingle(texture.as_ref().map(|t| {
+                    static_cache::CachedSceneryTexture {
+                        width: t.width,
+                        height: t.height,
+                        header_flags: t.header_flags,
+                        dedicated_mipmaps: t.dedicated_mipmaps,
+                        rgba: Arc::clone(&t.rgba),
                     }
-                    let indices: Vec<_> =
-                        mesh.parts[0].vertex_indices().map(|i| i as u16).collect();
-                    water_meshes.push((positions.clone(), indices));
+                })));
+            }
+            scenery_pages = SceneryPages::Cached(Arc::clone(&cached));
+            for &(rel_family, page) in &cached.scenery_families {
+                scenery_families.insert(scenery_family_base + rel_family, page);
+            }
+            for &rel_family in &cached.water_families {
+                water_families.push(scenery_family_base + rel_family);
+            }
+            if request.suncols.is_some() {
+                let meshes = cached.water_meshes.as_ref().map_err(Clone::clone)?;
+                water_meshes.extend(meshes.iter().cloned());
+            }
+            for &rel_family in &cached.road_families {
+                road_families.push(scenery_family_base + rel_family);
+            }
+            for &((rel_family, sub_key), kind) in &cached.furniture_families {
+                furniture_families.insert((scenery_family_base + rel_family, sub_key), kind);
+            }
+            for ((rel_family, sub_key), entry) in &cached.furniture_batches {
+                furniture_batches
+                    .insert((scenery_family_base + *rel_family, *sub_key), entry.clone());
+            }
+            for ((rel_family, sub_key), entry) in &cached.signal_batches {
+                signal_batches.insert((scenery_family_base + *rel_family, *sub_key), entry.clone());
+            }
+            for &(rel_family, sub_key) in &cached.station_detail_families {
+                station_detail_families.insert((scenery_family_base + rel_family, sub_key));
+            }
+            for &((rel_family, sub_key), count, has_spec) in &cached.batch_vertex_counts {
+                let key = (scenery_family_base + rel_family, sub_key);
+                batches.entry(key).or_default().reserve(count);
+                if has_spec && light.is_some() {
+                    specular_batches.entry(key).or_default().reserve(count);
                 }
             }
-            let folder = mesh_path.rsplit_once('/').unwrap().0;
-            for (material, name) in mesh.texture_names.iter().enumerate() {
-                let path = format!("{folder}/{name}");
-                let entry = directory
-                    .find(&path)
-                    .or_else(|| directory.find(name))
-                    .ok_or_else(|| format!("missing city texture {path}"))?;
-                sets.push(
-                    TextureSet::parse(
-                        &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
-                    )
-                    .map_err(|e| e.to_string())?,
-                );
-                if let Some(i) = registrations[material] {
-                    scenery_families.insert(sets.len(), scenery_regions[i].page);
+            let unpack =
+                |color: u32| [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
+            let mut unpacked_colors = Vec::new();
+            for entry in &cached.entries {
+                match entry {
+                    static_cache::CachedSceneryEntry::UnlitPart {
+                        relative_family,
+                        sub_key,
+                        positions_uvs,
+                        kind,
+                    } => {
+                        let family = scenery_family_base + *relative_family;
+                        let key = (family, *sub_key);
+                        let batch = batches.entry(key).or_default();
+                        let start = batch.len();
+                        match *kind {
+                            static_cache::CachedUnlitKind::Water => {
+                                for p in positions_uvs {
+                                    batch.push([p[0], p[1], p[2], 1., 1., 1., p[3], p[4]]);
+                                }
+                            }
+                            static_cache::CachedUnlitKind::Tinted { tint, descriptor } => {
+                                let rgb = unpack(tint);
+                                for p in positions_uvs {
+                                    batch.push([
+                                        p[0], p[1], p[2], rgb[0], rgb[1], rgb[2], p[3], p[4],
+                                    ]);
+                                }
+                                if light.is_some() {
+                                    let specular = specular_batches.entry(key).or_default();
+                                    specular.resize(specular.len() + positions_uvs.len(), [0.; 3]);
+                                }
+                                if let Some(descriptor) = descriptor {
+                                    let end = batch.len();
+                                    descriptor_spans.push((
+                                        (family, 0),
+                                        DescriptorSpan {
+                                            descriptor,
+                                            draw: usize::MAX,
+                                            vertices: start..end,
+                                            base_colour: tint,
+                                        },
+                                    ));
+                                }
+                                if request.animated && light.is_some() && !positions_uvs.is_empty()
+                                {
+                                    lighting_spans.push(CityLightingSpan {
+                                        key,
+                                        draw: usize::MAX,
+                                        start,
+                                        runtime: None,
+                                        inputs: CityLightingInputs::Constant {
+                                            color: tint,
+                                            count: positions_uvs.len(),
+                                        },
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    static_cache::CachedSceneryEntry::LitInstance {
+                        pose,
+                        normals,
+                        parts,
+                    } => {
+                        let lit = if let (Some(light), Some(palette)) = (&light, &palette) {
+                            let sun = pose.sunlight(light.direction);
+                            unpacked_colors.clear();
+                            unpacked_colors.reserve(normals.len());
+                            for &normal in normals.iter() {
+                                let shaded = palette.shade_static(normal, sun)?;
+                                unpacked_colors.push((unpack(shaded[0]), unpack(shaded[1])));
+                            }
+                            true
+                        } else {
+                            false
+                        };
+                        for part in parts {
+                            let family = scenery_family_base + part.relative_family;
+                            let key = (family, part.sub_key);
+                            let batch = batches.entry(key).or_default();
+                            let start = batch.len();
+                            if lit {
+                                let specular = specular_batches.entry(key).or_default();
+                                for (p, &idx) in part.positions_uvs.iter().zip(&part.normal_indices)
+                                {
+                                    let (rgb, spec) = unpacked_colors[idx as usize];
+                                    batch.push([
+                                        p[0], p[1], p[2], rgb[0], rgb[1], rgb[2], p[3], p[4],
+                                    ]);
+                                    specular.push(spec);
+                                }
+                                if let Some((descriptor, tint)) = part.descriptor {
+                                    let end = batch.len();
+                                    descriptor_spans.push((
+                                        (family, 0),
+                                        DescriptorSpan {
+                                            descriptor,
+                                            draw: usize::MAX,
+                                            vertices: start..end,
+                                            base_colour: tint,
+                                        },
+                                    ));
+                                }
+                                if request.animated && !part.positions_uvs.is_empty() {
+                                    lighting_spans.push(CityLightingSpan {
+                                        key,
+                                        draw: usize::MAX,
+                                        start,
+                                        runtime: None,
+                                        inputs: if pose.yaw == 0. {
+                                            CityLightingInputs::Normals(Arc::clone(
+                                                &part.expanded_normals,
+                                            ))
+                                        } else {
+                                            CityLightingInputs::OrientedNormals {
+                                                normals: Arc::clone(&part.expanded_normals),
+                                                pose: *pose,
+                                            }
+                                        },
+                                    });
+                                }
+                            } else {
+                                for p in &part.positions_uvs {
+                                    batch.push([p[0], p[1], p[2], 1., 1., 1., p[3], p[4]]);
+                                }
+                                if let Some((descriptor, tint)) = part.descriptor {
+                                    let end = batch.len();
+                                    descriptor_spans.push((
+                                        (family, 0),
+                                        DescriptorSpan {
+                                            descriptor,
+                                            draw: usize::MAX,
+                                            vertices: start..end,
+                                            base_colour: tint,
+                                        },
+                                    ));
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            if mesh_path == ROADS_MESH {
-                // Each road texture owns a whole page, which 004b8d20 rewrites.
-                road_families = mesh
-                    .parts
-                    .iter()
-                    .filter(|part| {
-                        registrations
-                            .get(usize::from(part.texture))
-                            .copied()
-                            .flatten()
-                            .is_none_or(|i| scenery_regions[i].uv == [1., 1., 0., 0.])
+        } else {
+            let image = open_image(executable.unwrap(), game_data)?;
+            let mut board = Board::from_v14(&image)?;
+            if let Some(style) = style {
+                style.apply_board(&mut board)?;
+            }
+            halo_instances = crate::light_halos::lamps(&board.blocks);
+            // Fresh crossings start with mask 5 (0x44ab20); live sessions
+            // replace it every road tick through `Scene::set_signal_lanes`.
+            signal_posts = (
+                crate::traffic_lights::posts(&board)?,
+                board.fresh_crossing_lanes(),
+            );
+            // 0044a0a0 creates this quad; 0044faf0 places the owning scene
+            // object at the block center. 004b8760/004b8870 exclude flag 1
+            // objects and flag 2 ground. 00689624 is BuildingTextures index 1.
+            // The strategic map shares the quad; without it the ground is omitted.
+            if let Ok(quad) = image
+                .game_data()?
+                .get(crate::game_data::presentation::STRATEGIC_GEOMETRY)
+            {
+                for block in board.blocks.iter().filter(|b| b.flags & 3 == 0) {
+                    // Hardware path 004b8760 copies the pavement object's color.
+                    let rgb = [16, 8, 0]
+                        .map(|shift| ((block.pavement_color >> shift) & 255) as f32 / 255.);
+                    let start = batches.get(&(3, 1)).map_or(0, Vec::len);
+                    descriptor_spans.push((
+                        (3, 1),
+                        DescriptorSpan {
+                            descriptor: DescriptorId {
+                                kind: 4,
+                                id: block.id,
+                            },
+                            draw: usize::MAX,
+                            vertices: start..start + 6,
+                            base_colour: block.pavement_color,
+                        },
+                    ));
+                    for index in [0usize, 1, 2, 0, 2, 3] {
+                        let [x, y, z] = quad.positions[index];
+                        let [u, v] = quad.uvs[index];
+                        batches.entry((3, 1)).or_default().push([
+                            block.center[0] + x,
+                            y,
+                            block.center[1] - z,
+                            rgb[0],
+                            rgb[1],
+                            rgb[2],
+                            u,
+                            v,
+                        ]);
+                        if light.is_some() {
+                            specular_batches.entry((3, 1)).or_default().push([0.; 3]);
+                        }
+                    }
+                }
+            }
+            let archive = archive.unwrap();
+            let directory = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
+                .map_err(|e| e.to_string())?;
+            // Station factories reuse industrial textures first registered in
+            // group 11, before the City Surround group (4c0240) is loaded.
+            let scenery_records =
+                crate::scene_assets::static_detail_textures(&image, &directory, archive, 1280)?;
+            // #712: 0x4ffb42/0x4ff8a7 archive hits retain texels and alpha flags.
+            let (pages, scenery_regions) =
+                crate::scene_assets::cached_scenery_pages(&scenery_records)?;
+            scenery_pages = SceneryPages::Owned(pages);
+            let registered = |name: &str| {
+                let key = name.rsplit('\\').next().unwrap();
+                scenery_records.iter().position(|record| {
+                    record.name.as_ref().is_some_and(|seen| {
+                        seen.as_bytes()
+                            .get(..key.len())
+                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(key.as_bytes()))
                     })
-                    .map(|part| first_family + usize::from(part.texture))
+                })
+            };
+            // 004c0200 loads these ground meshes into 00685b08. 0044fe60
+            // wraps them with zero translation/rotation and unit scale, and
+            // both normal city render paths draw the resulting 0068ade8 list.
+            for mesh_path in [
+                ROADS_MESH,
+                // 004bdc10 loads 00688b48; 0044faf0 instances it in 00688740.
+                "gamedata2/NEW_building stuff/pavement.tm",
+                "gamedata2/New_building stuff/airport_ground.tm",
+                "gamedata2/New_building stuff/train_stations/pensyl_base.tm",
+                "gamedata2/New_building stuff/train_stations/shortline_ground.tm",
+                "gamedata2/New_building stuff/train_stations/bandO_ground.tm",
+                // 004c0240 loads 0068a988; 0044ff2b..0044ff81 wraps it in
+                // 00687748, drawn alongside 0068ade8 by normal 004b3870.
+                "gamedata2/New_building stuff/townhall_hospital/split_park_ground.tm",
+                // 004c0375..004c046d load the surrounding land and river banks
+                // into 006871d0. 0044ff83 wraps them in 006885c0; both normal
+                // rendering paths draw that list with the same default transform.
+                "gamedata2/New_building stuff/surrounds/land&sea/left_land_beach.tm",
+                "gamedata2/New_building stuff/surrounds/land&sea/left_land_hills.tm",
+                "gamedata2/New_building stuff/surrounds/land&sea/left_land_mount.tm",
+                "gamedata2/New_building stuff/surrounds/land&sea/right_land_hill.tm",
+                "gamedata2/New_building stuff/surrounds/land&sea/right_land_beach.tm",
+                "gamedata2/New_building stuff/surrounds/river_bank/left_bank.tm",
+                "gamedata2/New_building stuff/surrounds/river_bank/right_bank1.tm",
+                "gamedata2/New_building stuff/surrounds/river_bank/right_bank2.tm",
+                // Further members of the same 006871d0 -> 006885c0 list,
+                // loaded at 004c0490..004c0617.
+                "gamedata2/New_building stuff/townhall_hospital/split_park_walls.tm",
+                "gamedata2/New_building stuff/townhall_hospital/split_towhall_part1.tm",
+                "gamedata2/New_building stuff/townhall_hospital/split_towhall_part2.tm",
+                "gamedata2/New_building stuff/townhall_hospital/split_towhall_part3.tm",
+                "gamedata2/New_building stuff/surrounds/land&sea/eastern_road1.tm",
+                "gamedata2/New_building stuff/surrounds/land&sea/eastern_road2.tm",
+                "gamedata2/New_building stuff/surrounds/land&sea/eastern_bridge.tm",
+                "gamedata2/New_building stuff/surrounds/river_bank/car_bridge.tm",
+                "gamedata2/New_building stuff/surrounds/river_bank/foot_bridge.tm",
+                "gamedata2/New_building stuff/surrounds/river_bank/suspension_bridge.tm",
+                "gamedata2/New_building stuff/surrounds/river_bank/museum.tm",
+                "gamedata2/New_building stuff/surrounds/river_bank/marina.tm",
+                // Remaining 006885c0 scenery, loaded at 004c063a..004c09f7.
+                "gamedata2/New_building stuff/airport_t1.tm",
+                "gamedata2/New_building stuff/airport_t2.tm",
+                "gamedata2/New_building stuff/airport_t3.tm",
+                "gamedata2/New_building stuff/police.tm",
+                "gamedata2/New_building stuff/school.tm",
+                "gamedata2/New_building stuff/zoo.tm",
+                "gamedata2/New_building stuff/university.tm",
+                "gamedata2/New_building stuff/townhall_hospital/hospital.tm",
+                "gamedata2/New_building stuff/train_stations/reading_rail.tm",
+                "gamedata2/New_building stuff/train_stations/spilt_shortline_ground.tm",
+                "gamedata2/New_building stuff/train_stations/spilt_shortline_rail.tm",
+                "gamedata2/New_building stuff/train_stations/split_band0_rail.tm",
+                "gamedata2/New_building stuff/train_stations/split_band0_platform.tm",
+                "gamedata2/New_building stuff/train_stations/split_pensyl_rail.tm",
+                "gamedata2/New_building stuff/train_stations/split_pensyl_platform.tm",
+                "gamedata2/New_building stuff/stadium/stadium.tm",
+                "gamedata2/New_building stuff/surrounds/river_bank/museum_bank1.tm",
+                "gamedata2/New_building stuff/surrounds/river_bank/museum_bank2.tm",
+                "gamedata2/New_building stuff/surrounds/river_bank/pensyl_bank.tm",
+                "gamedata2/New_building stuff/surrounds/river_bank/elec_bank.tm",
+                "gamedata2/New_building stuff/train_stations/reading_tracks.tm",
+                "gamedata2/New_building stuff/train_stations/pensyl_tracks.tm",
+                "gamedata2/New_building stuff/train_stations/pensyl_tunnel.tm",
+                "gamedata2/New_building stuff/train_stations/shortline_tracks.tm",
+                "gamedata2/New_building stuff/train_stations/bando_tracks.tm",
+                "gamedata2/New_building stuff/train_stations/bando_pillars.tm",
+                "gamedata2/New_building stuff/train_stations/bando_tunnel.tm",
+                "gamedata2/New_building stuff/bus_station.tm",
+                // 004c5510 submits this first river/sea pair before the
+                // animated water pass. It uses the recovered base-water blend.
+                "gamedata2/New_building stuff/surrounds/land&sea/river.tm",
+                "gamedata2/New_building stuff/surrounds/land&sea/sea.tm",
+                crate::street_furniture::EARLY_LAMP,
+                crate::street_furniture::LATE_LAMP,
+                crate::street_furniture::BENCH,
+                crate::street_furniture::SUBWAY,
+                crate::street_furniture::PARKING,
+                crate::traffic_lights::EARLY_POST,
+                crate::traffic_lights::LATE_POST,
+                // The park fences and Reading bridge girders (00686198).
+                park_railings::PATH,
+            ]
+            .into_iter()
+            .chain(station_details::paths())
+            {
+                let entry = directory
+                    .find(mesh_path)
+                    .ok_or_else(|| format!("missing original city mesh {mesh_path}"))?;
+                let mesh = crate::mesh::CachedMesh::parse(
+                    &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
+                )?;
+                let positions = mesh.positions(0)?;
+                // Original004ea510 transforms every indexed UV without clamping.
+                // Small excursions sample the registered border; coordinates beyond
+                // a page edge use state1's whole-page wrapping (not source wrapping).
+                let registrations: Vec<_> = mesh
+                    .texture_names
+                    .iter()
+                    .map(|name| registered(name))
                     .collect();
-            }
-            use crate::street_furniture::{self, Kind, Pose};
-            let detail_pose = station_details::pose(mesh_path);
-            let kind = match mesh_path {
-                street_furniture::EARLY_LAMP => Some(Kind::EarlyLamp),
-                street_furniture::LATE_LAMP => Some(Kind::LateLamp),
-                street_furniture::BENCH => Some(Kind::Bench),
-                street_furniture::SUBWAY | street_furniture::PARKING => Some(Kind::Entrance),
-                crate::traffic_lights::EARLY_POST => Some(Kind::EarlySignal),
-                crate::traffic_lights::LATE_POST => Some(Kind::LateSignal),
-                _ => None,
-            };
-            let signal = matches!(kind, Some(Kind::EarlySignal | Kind::LateSignal));
-            let distance_culled = kind.is_some_and(Kind::distance_culled);
-            if let Some(kind) = kind.filter(|_| !signal && !distance_culled) {
-                for family in first_family..first_family + mesh.texture_names.len() {
-                    furniture_families.insert((family, 0), kind);
-                }
-            }
-            let instances = if matches!(kind, Some(Kind::EarlyLamp | Kind::LateLamp)) {
-                street_furniture::lamps(&board.blocks)
-                    .into_iter()
-                    .map(|pose| (pose, 0xffffffff))
-                    .collect::<Vec<_>>()
-            } else if mesh_path == street_furniture::SUBWAY {
-                street_furniture::subways(&board.blocks)
-                    .into_iter()
-                    .map(|pose| (pose, 0xffffffff))
-                    .collect()
-            } else if matches!(kind, Some(Kind::EarlySignal | Kind::LateSignal)) {
-                crate::traffic_lights::posts(&board)?
-                    .into_iter()
-                    .map(|post| (post.mesh_pose(), 0xffffffff))
-                    .collect()
-            } else if mesh_path == street_furniture::PARKING {
-                street_furniture::parking(&board)?
-                    .into_iter()
-                    .map(|pose| (pose, 0xffffffff))
-                    .collect()
-            } else if kind == Some(Kind::Bench) {
-                let entry = directory
-                    .find(street_furniture::BENCH_LOCATORS)
-                    .ok_or("missing original bench locators")?;
-                let bytes = archive
-                    .get(entry.offset as usize..(entry.offset + entry.length) as usize)
-                    .ok_or("bench locators outside archive")?;
-                street_furniture::benches(&crate::mesh::CachedMesh::parse(bytes)?)?
-                    .into_iter()
-                    .map(|pose| (pose, 0xffffffff))
-                    .collect()
-            } else if mesh_path.ends_with("/pavement.tm") {
-                board
-                    .blocks
+                let rectangles: Vec<_> = registrations
                     .iter()
-                    .filter(|b| b.flags & 1 == 0)
-                    .map(|b| {
-                        (
-                            Pose::identity([b.center[0], 0., b.center[1]]),
-                            b.pavement_color,
+                    .map(|entry| entry.map_or([1., 1., 0., 0.], |i| scenery_regions[i].uv))
+                    .collect();
+                let uvs = crate::scene_assets::scenery_mesh_uvs(&mesh, &rectangles)?;
+                let first_family = sets.len() + 1;
+                if mesh_path.ends_with("/river.tm") || mesh_path.ends_with("/sea.tm") {
+                    water_families.extend(first_family..first_family + mesh.texture_names.len());
+                    if request.suncols.is_some() {
+                        if mesh.parts.len() != 1 {
+                            return Err("unsupported multi-part water mesh".into());
+                        }
+                        let indices: Vec<_> =
+                            mesh.parts[0].vertex_indices().map(|i| i as u16).collect();
+                        water_meshes.push((positions.clone(), indices));
+                    }
+                }
+                let folder = mesh_path.rsplit_once('/').unwrap().0;
+                for (material, name) in mesh.texture_names.iter().enumerate() {
+                    let path = format!("{folder}/{name}");
+                    let entry = directory
+                        .find(&path)
+                        .or_else(|| directory.find(name))
+                        .ok_or_else(|| format!("missing city texture {path}"))?;
+                    sets.push(TextureFamily::Borrowed(
+                        TextureSet::parse(
+                            &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
                         )
-                    })
-                    .collect()
-            } else if let Some(pose) = detail_pose {
-                vec![(pose, 0xffffffff)]
-            } else {
-                vec![(Pose::identity([0.; 3]), 0xffffffff)]
-            };
-            let furniture_definition = (signal || distance_culled)
-                .then(|| mesh.model_definition())
-                .transpose()?;
-            for (instance, (pose, tint)) in instances.into_iter().enumerate() {
-                let descriptor = if mesh_path.ends_with("/pavement.tm") {
+                        .map_err(|e| e.to_string())?,
+                    ));
+                    if let Some(i) = registrations[material] {
+                        scenery_families.insert(sets.len(), scenery_regions[i].page);
+                    }
+                }
+                if mesh_path == ROADS_MESH {
+                    // Each road texture owns a whole page, which 004b8d20 rewrites.
+                    road_families = mesh
+                        .parts
+                        .iter()
+                        .filter(|part| {
+                            registrations
+                                .get(usize::from(part.texture))
+                                .copied()
+                                .flatten()
+                                .is_none_or(|i| scenery_regions[i].uv == [1., 1., 0., 0.])
+                        })
+                        .map(|part| first_family + usize::from(part.texture))
+                        .collect();
+                }
+                use crate::street_furniture::{self, Kind, Pose};
+                let detail_pose = station_details::pose(mesh_path);
+                let kind = match mesh_path {
+                    street_furniture::EARLY_LAMP => Some(Kind::EarlyLamp),
+                    street_furniture::LATE_LAMP => Some(Kind::LateLamp),
+                    street_furniture::BENCH => Some(Kind::Bench),
+                    street_furniture::SUBWAY | street_furniture::PARKING => Some(Kind::Entrance),
+                    crate::traffic_lights::EARLY_POST => Some(Kind::EarlySignal),
+                    crate::traffic_lights::LATE_POST => Some(Kind::LateSignal),
+                    _ => None,
+                };
+                let signal = matches!(kind, Some(Kind::EarlySignal | Kind::LateSignal));
+                let distance_culled = kind.is_some_and(Kind::distance_culled);
+                if let Some(kind) = kind.filter(|_| !signal && !distance_culled) {
+                    for family in first_family..first_family + mesh.texture_names.len() {
+                        furniture_families.insert((family, 0), kind);
+                    }
+                }
+                let instances = if matches!(kind, Some(Kind::EarlyLamp | Kind::LateLamp)) {
+                    street_furniture::lamps(&board.blocks)
+                        .into_iter()
+                        .map(|pose| (pose, 0xffffffff))
+                        .collect::<Vec<_>>()
+                } else if mesh_path == street_furniture::SUBWAY {
+                    street_furniture::subways(&board.blocks)
+                        .into_iter()
+                        .map(|pose| (pose, 0xffffffff))
+                        .collect()
+                } else if matches!(kind, Some(Kind::EarlySignal | Kind::LateSignal)) {
+                    crate::traffic_lights::posts(&board)?
+                        .into_iter()
+                        .map(|post| (post.mesh_pose(), 0xffffffff))
+                        .collect()
+                } else if mesh_path == street_furniture::PARKING {
+                    street_furniture::parking(&board)?
+                        .into_iter()
+                        .map(|pose| (pose, 0xffffffff))
+                        .collect()
+                } else if kind == Some(Kind::Bench) {
+                    let entry = directory
+                        .find(street_furniture::BENCH_LOCATORS)
+                        .ok_or("missing original bench locators")?;
+                    let bytes = archive
+                        .get(entry.offset as usize..(entry.offset + entry.length) as usize)
+                        .ok_or("bench locators outside archive")?;
+                    street_furniture::benches(&crate::mesh::CachedMesh::parse(bytes)?)?
+                        .into_iter()
+                        .map(|pose| (pose, 0xffffffff))
+                        .collect()
+                } else if mesh_path.ends_with("/pavement.tm") {
                     board
                         .blocks
                         .iter()
-                        .find(|b| pose.position == [b.center[0], 0., b.center[1]])
-                        .map(|b| DescriptorId { kind: 4, id: b.id })
+                        .filter(|b| b.flags & 1 == 0)
+                        .map(|b| {
+                            (
+                                Pose::identity([b.center[0], 0., b.center[1]]),
+                                b.pavement_color,
+                            )
+                        })
+                        .collect()
+                } else if let Some(pose) = detail_pose {
+                    vec![(pose, 0xffffffff)]
                 } else {
-                    None
+                    vec![(Pose::identity([0.; 3]), 0xffffffff)]
                 };
-                let transform = pose.transform();
-                let colors = if !water_families.contains(&first_family) {
-                    if let (Some(light), Some(palette)) = (&light, &palette) {
-                        Some(
-                            mesh.normal_bytes
-                                .chunks_exact(12)
-                                .map(|b| {
-                                    let normal = std::array::from_fn(|i| {
-                                        f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap())
-                                    });
-                                    palette.shade_static(normal, pose.sunlight(light.direction))
-                                })
-                                .collect::<Result<Vec<_>, _>>()?,
-                        )
+                let furniture_definition = (signal || distance_culled)
+                    .then(|| mesh.model_definition())
+                    .transpose()?;
+                for (instance, (pose, tint)) in instances.into_iter().enumerate() {
+                    let descriptor = if mesh_path.ends_with("/pavement.tm") {
+                        board
+                            .blocks
+                            .iter()
+                            .find(|b| pose.position == [b.center[0], 0., b.center[1]])
+                            .map(|b| DescriptorId { kind: 4, id: b.id })
                     } else {
                         None
-                    }
-                } else {
-                    None
-                };
-                for part in &mesh.parts {
-                    if usize::from(part.texture) >= mesh.texture_names.len() {
-                        return Err("city mesh texture index out of bounds".into());
-                    }
-                    let family = first_family + usize::from(part.texture);
-                    // Retain each distance-gated object's materials separately
-                    // so its origin gate does not hide neighboring instances.
-                    let key = (
-                        family,
-                        if signal || distance_culled {
-                            instance + 1
+                    };
+                    let transform = pose.transform();
+                    let colors = if !water_families.contains(&first_family) {
+                        if let (Some(light), Some(palette)) = (&light, &palette) {
+                            Some(
+                                mesh.normal_bytes
+                                    .chunks_exact(12)
+                                    .map(|b| {
+                                        let normal = std::array::from_fn(|i| {
+                                            f32::from_le_bytes(
+                                                b[i * 4..i * 4 + 4].try_into().unwrap(),
+                                            )
+                                        });
+                                        palette.shade_static(normal, pose.sunlight(light.direction))
+                                    })
+                                    .collect::<Result<Vec<_>, _>>()?,
+                            )
                         } else {
-                            0
-                        },
-                    );
-                    if distance_culled {
-                        let definition = furniture_definition
-                            .as_ref()
-                            .ok_or("furniture model bounds missing")?;
-                        let kind = kind.ok_or("furniture kind missing")?;
-                        furniture_families.insert(key, kind);
-                        furniture_batches.insert(
-                            key,
-                            (
-                                kind,
-                                pose.position,
-                                InspectionObject::from_definition(0, definition, pose),
-                            ),
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    for part in &mesh.parts {
+                        if usize::from(part.texture) >= mesh.texture_names.len() {
+                            return Err("city mesh texture index out of bounds".into());
+                        }
+                        let family = first_family + usize::from(part.texture);
+                        // Retain each distance-gated object's materials separately
+                        // so its origin gate does not hide neighboring instances.
+                        let key = (
+                            family,
+                            if signal || distance_culled {
+                                instance + 1
+                            } else {
+                                0
+                            },
                         );
-                    }
-                    if signal {
-                        let definition = furniture_definition
-                            .as_ref()
-                            .ok_or("signal model bounds missing")?;
-                        let signal_kind = kind.ok_or("signal era missing")?;
-                        furniture_families.insert(key, signal_kind);
-                        signal_batches.insert(
-                            key,
-                            (
-                                instance,
-                                signal_kind == Kind::LateSignal,
-                                InspectionObject::from_definition(0, definition, pose),
-                            ),
-                        );
-                    }
-                    if detail_pose.is_some() {
-                        station_detail_families.insert((family, 0));
-                    }
-                    let start = batches.get(&key).map_or(0, Vec::len);
-                    let mut source_normals = Vec::new();
-                    for index in part.vertex_indices() {
-                        let position = transform.position(positions[index]);
-                        let [u, v] = uvs[index];
-                        let unpack = |color: u32| {
-                            [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.)
-                        };
-                        let rgb = if tint != 0xffffffff {
-                            // 004f2580's constant-object-color branch bypasses normals.
-                            if light.is_some() {
-                                specular_batches.entry(key).or_default().push([0.; 3]);
-                            }
-                            unpack(tint)
-                        } else if let Some(colors) = &colors {
-                            if request.animated {
-                                let at = index * 12;
-                                let bytes = mesh
-                                    .normal_bytes
-                                    .get(at..at + 12)
-                                    .ok_or("retained scenery normal missing")?;
-                                source_normals.push(std::array::from_fn(|i| {
-                                    f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
-                                }));
-                            }
-                            specular_batches
+                        if distance_culled {
+                            let definition = furniture_definition
+                                .as_ref()
+                                .ok_or("furniture model bounds missing")?;
+                            let kind = kind.ok_or("furniture kind missing")?;
+                            furniture_families.insert(key, kind);
+                            furniture_batches.insert(
+                                key,
+                                (
+                                    kind,
+                                    pose.position,
+                                    InspectionObject::from_definition(0, definition, pose),
+                                ),
+                            );
+                        }
+                        if signal {
+                            let definition = furniture_definition
+                                .as_ref()
+                                .ok_or("signal model bounds missing")?;
+                            let signal_kind = kind.ok_or("signal era missing")?;
+                            furniture_families.insert(key, signal_kind);
+                            signal_batches.insert(
+                                key,
+                                (
+                                    instance,
+                                    signal_kind == Kind::LateSignal,
+                                    InspectionObject::from_definition(0, definition, pose),
+                                ),
+                            );
+                        }
+                        if detail_pose.is_some() {
+                            station_detail_families.insert((family, 0));
+                        }
+                        let start = batches.get(&key).map_or(0, Vec::len);
+                        let mut source_normals = Vec::new();
+                        for index in part.vertex_indices() {
+                            let position = transform.position(positions[index]);
+                            let [u, v] = uvs[index];
+                            let unpack = |color: u32| {
+                                [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.)
+                            };
+                            let rgb = if tint != 0xffffffff {
+                                // 004f2580's constant-object-color branch bypasses normals.
+                                if light.is_some() {
+                                    specular_batches.entry(key).or_default().push([0.; 3]);
+                                }
+                                unpack(tint)
+                            } else if let Some(colors) = &colors {
+                                if request.animated {
+                                    let at = index * 12;
+                                    let bytes = mesh
+                                        .normal_bytes
+                                        .get(at..at + 12)
+                                        .ok_or("retained scenery normal missing")?;
+                                    source_normals.push(std::array::from_fn(|i| {
+                                        f32::from_le_bytes(
+                                            bytes[i * 4..i * 4 + 4].try_into().unwrap(),
+                                        )
+                                    }));
+                                }
+                                specular_batches
+                                    .entry(key)
+                                    .or_default()
+                                    .push(unpack(colors[index][1]));
+                                unpack(colors[index][0])
+                            } else {
+                                [1.; 3]
+                            };
+                            batches
                                 .entry(key)
                                 .or_default()
-                                .push(unpack(colors[index][1]));
-                            unpack(colors[index][0])
-                        } else {
-                            [1.; 3]
-                        };
-                        batches
-                            .entry(key)
-                            .or_default()
-                            // Shared native object transform: static scenery
-                            // uses identity, pavements use block centers, and
-                            // furniture also retains its original yaw.
-                            .push([
-                                position[0],
-                                position[1],
-                                position[2],
-                                rgb[0],
-                                rgb[1],
-                                rgb[2],
-                                u,
-                                v,
-                            ]);
-                    }
-                    if let Some(descriptor) = descriptor {
-                        descriptor_spans.push((
-                            (family, 0),
-                            DescriptorSpan {
-                                descriptor,
-                                draw: usize::MAX,
-                                vertices: start..batches.get(&(family, 0)).map_or(0, Vec::len),
-                                base_colour: tint,
-                            },
-                        ));
-                    }
-                    if request.animated && colors.is_some() {
-                        let count = batches.get(&key).map_or(0, Vec::len) - start;
-                        if count != 0 {
-                            lighting_spans.push(CityLightingSpan {
-                                key,
-                                draw: usize::MAX,
-                                start,
-                                runtime: None,
-                                inputs: if tint != 0xffffffff {
-                                    CityLightingInputs::Constant { color: tint, count }
-                                } else if pose.yaw == 0. {
-                                    CityLightingInputs::Normals(source_normals)
-                                } else {
-                                    CityLightingInputs::OrientedNormals {
-                                        normals: source_normals,
-                                        pose,
-                                    }
+                                // Shared native object transform: static scenery
+                                // uses identity, pavements use block centers, and
+                                // furniture also retains its original yaw.
+                                .push([
+                                    position[0],
+                                    position[1],
+                                    position[2],
+                                    rgb[0],
+                                    rgb[1],
+                                    rgb[2],
+                                    u,
+                                    v,
+                                ]);
+                        }
+                        if let Some(descriptor) = descriptor {
+                            descriptor_spans.push((
+                                (family, 0),
+                                DescriptorSpan {
+                                    descriptor,
+                                    draw: usize::MAX,
+                                    vertices: start..batches.get(&(family, 0)).map_or(0, Vec::len),
+                                    base_colour: tint,
                                 },
-                            });
+                            ));
+                        }
+                        if request.animated && colors.is_some() {
+                            let count = batches.get(&key).map_or(0, Vec::len) - start;
+                            if count != 0 {
+                                lighting_spans.push(CityLightingSpan {
+                                    key,
+                                    draw: usize::MAX,
+                                    start,
+                                    runtime: None,
+                                    inputs: if tint != 0xffffffff {
+                                        CityLightingInputs::Constant { color: tint, count }
+                                    } else if pose.yaw == 0. {
+                                        CityLightingInputs::Normals(Arc::from(source_normals))
+                                    } else {
+                                        CityLightingInputs::OrientedNormals {
+                                            normals: Arc::from(source_normals),
+                                            pose,
+                                        }
+                                    },
+                                });
+                            }
                         }
                     }
                 }
@@ -1637,7 +2046,7 @@ fn assemble_with_style_internal(
         crate::camera::view_with_up(camera_position.to_array(), center.to_array(), camera_up);
     let scene_view =
         crate::camera::scene_view_with_up(camera_position.to_array(), center.to_array(), camera_up);
-    let facade_uvs: BTreeMap<_, Vec<_>> = facade_inputs
+    let mut facade_uvs: BTreeMap<_, Vec<_>> = facade_inputs
         .iter()
         .map(|(&key, inputs)| {
             (
@@ -1656,7 +2065,7 @@ fn assemble_with_style_internal(
     let mut cloud_vertices = Vec::new();
     let mut star_vertices = Vec::new();
     let mut star_alpha = Vec::new();
-    let mut celestial_pages = Vec::new();
+    let mut celestial_pages: Vec<Arc<[u8]>> = Vec::new();
     let mut celestial_batches = Vec::new();
     let mut cloud_secondary_uvs = Vec::new();
     let mut cloud_alpha = Vec::new();
@@ -1684,42 +2093,6 @@ fn assemble_with_style_internal(
             crate::sky::visible_strips(upper)?
         };
         if strips != 0 {
-            let archive = archive.unwrap();
-            let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
-                .map_err(|e| e.to_string())?;
-            let panels = crate::panels::FontPanels::from_v14(
-                &open_image(executable.unwrap(), game_data)?,
-                &index,
-                archive,
-                1280,
-            )?;
-            // Include font, cursor and panel neighbors before page-wide mips.
-            let atlas_inputs: Vec<_> = panels
-                .textures
-                .iter()
-                .map(|image| crate::atlas::Input {
-                    width: image.width,
-                    height: image.height,
-                    group: 0,
-                    padding: 1,
-                })
-                .collect();
-            let mut layout = crate::atlas::Layout::default();
-            let regions = layout.pack(&atlas_inputs)?;
-            celestial_pages.resize_with(layout.page_count(), || vec![0; 256 * 256 * 4]);
-            let mut rectangles = vec![[0.; 4]; regions.len()];
-            for i in crate::atlas::Layout::packing_order(&atlas_inputs) {
-                let region = regions[i];
-                // #712: FontPanels contains archived TT/GTD records.
-                let loaded = &panels.textures[i];
-                rectangles[i] = crate::texture::write_atlas_region(
-                    loaded,
-                    &mut celestial_pages[region.page],
-                    256,
-                    region.origin,
-                    1,
-                )?;
-            }
             let quads = crate::sky::celestial_quads(
                 camera_position.to_array(),
                 scene_view,
@@ -1727,37 +2100,121 @@ fn assemble_with_style_internal(
                 sun,
                 light.as_ref().unwrap().diffuse,
             );
-            for quad in quads {
-                let texture = panels
-                    .billboards
-                    .clone()
-                    .nth(quad.texture)
-                    .ok_or("missing celestial registration")?;
-                let &[su, sv, ou, ov] = rectangles.get(texture).ok_or("missing celestial image")?;
-                let vertices: Vec<_> = [0, 1, 2, 0, 2, 3]
-                    .into_iter()
-                    .map(|i| {
-                        let [x, y, z] = quad.positions[i];
-                        let [u, v] = quad.uv[i];
-                        [
-                            x,
-                            y,
-                            z,
-                            ((quad.color >> 16) & 255) as f32 / 255.,
-                            ((quad.color >> 8) & 255) as f32 / 255.,
-                            (quad.color & 255) as f32 / 255.,
-                            (f64::from(su) * f64::from(u) + f64::from(ou)) as f32,
-                            (f64::from(sv) * f64::from(v) + f64::from(ov)) as f32,
-                        ]
+            if let (Some((digests, setup)), Some(cache)) =
+                (&cached_context, static_cache.as_deref_mut())
+            {
+                let atlas = cache.font_panels_atlas(
+                    digests,
+                    executable.unwrap(),
+                    &setup.index,
+                    archive.unwrap(),
+                    1280,
+                    game_data,
+                )?;
+                celestial_pages = atlas.pages.clone();
+                for quad in quads {
+                    let billboard = atlas
+                        .billboards
+                        .get(quad.texture)
+                        .ok_or("missing celestial registration")?;
+                    let [su, sv, ou, ov] = billboard.uv_rect;
+                    let vertices: Vec<_> = [0, 1, 2, 0, 2, 3]
+                        .into_iter()
+                        .map(|i| {
+                            let [x, y, z] = quad.positions[i];
+                            let [u, v] = quad.uv[i];
+                            [
+                                x,
+                                y,
+                                z,
+                                ((quad.color >> 16) & 255) as f32 / 255.,
+                                ((quad.color >> 8) & 255) as f32 / 255.,
+                                (quad.color & 255) as f32 / 255.,
+                                (f64::from(su) * f64::from(u) + f64::from(ou)) as f32,
+                                (f64::from(sv) * f64::from(v) + f64::from(ov)) as f32,
+                            ]
+                        })
+                        .collect();
+                    celestial_batches.push((vertices, billboard.page));
+                }
+            } else {
+                let archive = archive.unwrap();
+                let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
+                    .map_err(|e| e.to_string())?;
+                let panels = crate::panels::FontPanels::from_v14(
+                    &open_image(executable.unwrap(), game_data)?,
+                    &index,
+                    archive,
+                    1280,
+                )?;
+                // Include font, cursor and panel neighbors before page-wide mips.
+                let atlas_inputs: Vec<_> = panels
+                    .textures
+                    .iter()
+                    .map(|image| crate::atlas::Input {
+                        width: image.width,
+                        height: image.height,
+                        group: 0,
+                        padding: 1,
                     })
                     .collect();
-                celestial_batches.push((vertices, regions[texture].page));
+                let mut layout = crate::atlas::Layout::default();
+                let regions = layout.pack(&atlas_inputs)?;
+                let mut raw_pages = Vec::with_capacity(layout.page_count());
+                raw_pages.resize_with(layout.page_count(), || vec![0; 256 * 256 * 4]);
+                let mut rectangles = vec![[0.; 4]; regions.len()];
+                for i in crate::atlas::Layout::packing_order(&atlas_inputs) {
+                    let region = regions[i];
+                    // #712: FontPanels contains archived TT/GTD records.
+                    let loaded = &panels.textures[i];
+                    rectangles[i] = crate::texture::write_atlas_region(
+                        loaded,
+                        &mut raw_pages[region.page],
+                        256,
+                        region.origin,
+                        1,
+                    )?;
+                }
+                celestial_pages = raw_pages.into_iter().map(Arc::from).collect();
+                for quad in quads {
+                    let texture = panels
+                        .billboards
+                        .clone()
+                        .nth(quad.texture)
+                        .ok_or("missing celestial registration")?;
+                    let &[su, sv, ou, ov] =
+                        rectangles.get(texture).ok_or("missing celestial image")?;
+                    let vertices: Vec<_> = [0, 1, 2, 0, 2, 3]
+                        .into_iter()
+                        .map(|i| {
+                            let [x, y, z] = quad.positions[i];
+                            let [u, v] = quad.uv[i];
+                            [
+                                x,
+                                y,
+                                z,
+                                ((quad.color >> 16) & 255) as f32 / 255.,
+                                ((quad.color >> 8) & 255) as f32 / 255.,
+                                (quad.color & 255) as f32 / 255.,
+                                (f64::from(su) * f64::from(u) + f64::from(ou)) as f32,
+                                (f64::from(sv) * f64::from(v) + f64::from(ov)) as f32,
+                            ]
+                        })
+                        .collect();
+                    celestial_batches.push((vertices, regions[texture].page));
+                }
             }
-            let sky = crate::sky::Sky::original();
+            let tables = static_cache::original_sky_tables();
+            let sky = &tables.sky;
+            let cloud_uvs = &tables.cloud_uvs;
             let colors = sky.colors(sun);
-            let cloud_uvs = sky.cloud_coordinates();
             let cloud_colors = sky.cloud_colors(sun);
-            for &index in &sky.indices[..strips * 384] {
+            let strip_indices = &sky.indices[..strips * 384];
+            sky_vertices.reserve(strip_indices.len());
+            cloud_vertices.reserve(strip_indices.len());
+            cloud_secondary_uvs.reserve(strip_indices.len());
+            cloud_alpha.reserve(strip_indices.len());
+            for &index in strip_indices {
                 let i = usize::from(index);
                 let [x, y, z] = sky.positions[i];
                 let color = colors[i];
@@ -1791,11 +2248,19 @@ fn assemble_with_style_internal(
         if strips != 0
             && (request.animated || light.as_ref().is_some_and(|l| l.diffuse & 255 < 127))
         {
-            let image = open_image(executable.unwrap(), game_data)?;
-            for star in crate::sky::stars(&image)? {
-                let [x, y, z] = star.position;
-                star_vertices.push([x, y, z, 1., 1., 1., 0., 0.]);
-                star_alpha.push((star.color >> 24) as u8);
+            if let (Some((digests, _)), Some(cache)) =
+                (&cached_context, static_cache.as_deref_mut())
+            {
+                let stars = cache.stars(digests, executable.unwrap(), game_data)?;
+                star_vertices = stars.vertices.to_vec();
+                star_alpha = stars.alpha.to_vec();
+            } else {
+                let image = open_image(executable.unwrap(), game_data)?;
+                for star in crate::sky::stars(&image)? {
+                    let [x, y, z] = star.position;
+                    star_vertices.push([x, y, z, 1., 1., 1., 0., 0.]);
+                    star_alpha.push((star.color >> 24) as u8);
+                }
             }
         }
         diagnostics.push(format!(
@@ -1808,17 +2273,24 @@ fn assemble_with_style_internal(
         };
         let family = sets.len() + 1;
         let archive = archive.unwrap();
-        let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
-            .map_err(|e| e.to_string())?;
-        let entry = index
-            .find("gamedata2/WaterTextures/textures.gtd")
-            .ok_or("missing original water textures")?;
-        sets.push(
-            TextureSet::parse(
-                &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
-            )
-            .map_err(|e| e.to_string())?,
-        );
+        if let (Some((digests, setup)), Some(cache)) =
+            (&cached_context, static_cache.as_deref_mut())
+        {
+            let textures = cache.water_textures(digests.directory, &setup.index, archive)?;
+            sets.push(TextureFamily::Cached(textures));
+        } else {
+            let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
+                .map_err(|e| e.to_string())?;
+            let entry = index
+                .find("gamedata2/WaterTextures/textures.gtd")
+                .ok_or("missing original water textures")?;
+            sets.push(TextureFamily::Borrowed(
+                TextureSet::parse(
+                    &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
+                )
+                .map_err(|e| e.to_string())?,
+            ));
+        }
         let batch = batches.entry((family, 0)).or_default();
         for (positions, indices) in &water_meshes {
             let samples = phase.fallback_vertices(positions, camera_position.to_array(), sun, 0);
@@ -1873,177 +2345,232 @@ fn assemble_with_style_internal(
     // #712: every set above is parsed from archive TT/GTD payloads. Native
     // 0x4ffb42/0x4ff8a7 skip conversion and retain the stored flags and texels.
     // Row 0 is the state-7 daylight handle at 00689620 (004b7df8..004b7e21).
-    let cached_daylight_secondary = sets.get(2).and_then(|set| set.textures.first()).cloned();
-    let white = [255u8; 4];
-    let mut draws = Vec::new();
+    let mut images = BTreeMap::<(usize, usize), Arc<[u8]>>::new();
+    let mut own_image = |bytes: &[u8]| {
+        images
+            .entry((bytes.as_ptr() as usize, bytes.len()))
+            .or_insert_with(|| Arc::from(bytes))
+            .clone()
+    };
+    let white: Arc<[u8]> = Arc::from([255u8; 4]);
+    let cached_daylight_secondary = sets.get(2).and_then(|set| set.get(0)).map(|t| FacadeImage {
+        width: t.width,
+        height: t.height,
+        rgba: t.pixels.into_arc(&mut own_image),
+    });
+    let mut keyed_draws: Vec<(Option<(usize, usize)>, OwnedDraw)> =
+        Vec::with_capacity(batches.len() + 8);
     if !sky_vertices.is_empty() {
-        draws.push(TexturedDraw {
-            diffuse_alpha: None,
-            view_projection: Some(sky_camera.to_cols_array()),
-            vertices: &sky_vertices,
-            specular: None,
-            mode: SurfaceMode::Sky,
-            width: 1,
-            height: 1,
-            rgba: &white,
-            mipmaps: false,
-            secondary: None,
-        });
+        keyed_draws.push((
+            None,
+            OwnedDraw {
+                active_vertices: None,
+                diffuse_alpha: None,
+                view_projection: Some(sky_camera.to_cols_array()),
+                vertices: sky_vertices,
+                specular: None,
+                mode: SurfaceMode::Sky,
+                width: 1,
+                height: 1,
+                rgba: Arc::clone(&white),
+                mipmaps: false,
+                secondary: None,
+            },
+        ));
     }
 
-    for (&(family, index), vertices) in &batches {
-        let texture_index = if signal_batches.contains_key(&(family, index))
-            || furniture_batches.contains_key(&(family, index))
-        {
-            0
-        } else {
-            index
-        };
-        let scenery_page = scenery_families.get(&family).map(|&i| &scenery_pages[i]);
-        let (width, height, rgba) = if let Some(page) = scenery_page {
-            (page.side, page.side, page.rgba.as_slice())
-        } else if family == 0 {
-            (1, 1, white.as_slice())
-        } else {
-            let texture = sets[family - 1]
-                .textures
-                .get(texture_index)
-                .ok_or("material exceeds original texture collection")?;
-            (texture.width, texture.height, texture.texels)
-        };
-        let secondary = if family == 1
-            || Some(family) == landscape_family && facade_uvs.contains_key(&(family, index))
-        {
-            facade_material.map(|m| {
-                let texture = if m.texture == 0 && m.camera_coordinates {
-                    cached_daylight_secondary
-                        .as_ref()
-                        .expect("daylight facade requires cached BuildingTextures row 0")
-                } else {
-                    &sets[2].textures[m.texture]
-                };
-                SecondaryTexture {
-                    uv: &facade_uvs[&(family, index)],
-                    diffuse_alpha: m.diffuse_alpha,
-                    width: texture.width,
-                    height: texture.height,
-                    rgba: texture.texels,
-                    mipmaps: true,
-                }
-            })
+    for ((family, index), vertices) in batches {
+        let key = (family, index);
+        let texture_index =
+            if signal_batches.contains_key(&key) || furniture_batches.contains_key(&key) {
+                0
+            } else {
+                index
+            };
+        let scenery_page = scenery_families.get(&family).map(|&i| scenery_pages.get(i));
+        let family_texture = if scenery_page.is_none() && family != 0 {
+            Some(
+                sets[family - 1]
+                    .get(texture_index)
+                    .ok_or("material exceeds original texture collection")?,
+            )
         } else {
             None
         };
-        let facade_blend = secondary.is_some();
-        draws.push(TexturedDraw {
-            diffuse_alpha: None,
-            view_projection: None,
-            secondary,
-            // 004c10f0 registers these square GTD images with dedicated-page flag1.
-            mipmaps: (1..=3).contains(&family)
-                || Some(family) == landscape_family
-                || Some(family) == landscape_roof_family
-                || Some(family) == railing_family
-                || fallback_family == Some(family)
-                || scenery_page.is_some()
-                || (family > 3
-                    && !water_families.contains(&family)
-                    && dedicated_scenery_mipmaps(&sets[family - 1].textures[texture_index])),
-            specular: specular_batches.get(&(family, index)).map(Vec::as_slice),
-            mode: if Some(family) == railing_family {
-                SurfaceMode::StaticCutout
-            } else if fallback_family == Some(family) {
-                SurfaceMode::WaterFallback
-            } else if water_families.contains(&family) {
-                SurfaceMode::WaterBase
-            } else if facade_blend {
-                SurfaceMode::FacadeBlend
-            } else if specular_batches.contains_key(&(family, index)) {
-                // Main facade (building+170) uses state 2 when the original
-                // day/night multitexture materials are unavailable (004b7d90).
-                // State 1 draws opaque pages first with blending disabled
-                // (004f22d0/004f2160); other pages retain its alpha blend.
-                if family == 1
-                    || family == 0
-                    || scenery_page
-                        .map_or(sets[family - 1].textures[texture_index].header[0], |page| {
-                            crate::texture::uploaded_page_flags(page.flags)
-                        })
-                        & 0x8000
-                        != 0
-                {
-                    SurfaceMode::StaticOpaque
-                } else {
-                    SurfaceMode::StaticLit
-                }
+        let (width, height, rgba, page_flags, dedicated_mips, family_header_flags) =
+            if let Some((side, flags, pixels)) = scenery_page {
+                (
+                    side,
+                    side,
+                    pixels.into_arc(&mut own_image),
+                    Some(flags),
+                    false,
+                    0,
+                )
+            } else if family == 0 {
+                (1, 1, Arc::clone(&white), None, false, 0)
             } else {
-                SurfaceMode::Diagnostic
+                let texture = family_texture.unwrap();
+                (
+                    texture.width,
+                    texture.height,
+                    texture.pixels.into_arc(&mut own_image),
+                    None,
+                    texture.dedicated_mipmaps,
+                    texture.header_flags,
+                )
+            };
+        let secondary =
+            if family == 1 || Some(family) == landscape_family && facade_uvs.contains_key(&key) {
+                facade_material.map(|m| {
+                    let uv = facade_uvs.remove(&key).unwrap();
+                    if m.texture == 0 && m.camera_coordinates {
+                        let texture = cached_daylight_secondary
+                            .as_ref()
+                            .expect("daylight facade requires cached BuildingTextures row 0");
+                        OwnedSecondary {
+                            uv,
+                            diffuse_alpha: m.diffuse_alpha,
+                            width: texture.width,
+                            height: texture.height,
+                            rgba: Arc::clone(&texture.rgba),
+                            mipmaps: true,
+                        }
+                    } else {
+                        let texture = sets[2]
+                            .get(m.texture)
+                            .expect("facade secondary texture missing");
+                        OwnedSecondary {
+                            uv,
+                            diffuse_alpha: m.diffuse_alpha,
+                            width: texture.width,
+                            height: texture.height,
+                            rgba: texture.pixels.into_arc(&mut own_image),
+                            mipmaps: true,
+                        }
+                    }
+                })
+            } else {
+                None
+            };
+        let facade_blend = secondary.is_some();
+        let specular = specular_batches.remove(&key);
+        let has_specular = specular.is_some();
+        let mode = if Some(family) == railing_family {
+            SurfaceMode::StaticCutout
+        } else if fallback_family == Some(family) {
+            SurfaceMode::WaterFallback
+        } else if water_families.contains(&family) {
+            SurfaceMode::WaterBase
+        } else if facade_blend {
+            SurfaceMode::FacadeBlend
+        } else if has_specular {
+            // Main facade (building+170) uses state 2 when the original
+            // day/night multitexture materials are unavailable (004b7d90).
+            // State 1 draws opaque pages first with blending disabled
+            // (004f22d0/004f2160); other pages retain its alpha blend.
+            if family == 1
+                || family == 0
+                || page_flags.map_or(family_header_flags, crate::texture::uploaded_page_flags)
+                    & 0x8000
+                    != 0
+            {
+                SurfaceMode::StaticOpaque
+            } else {
+                SurfaceMode::StaticLit
+            }
+        } else {
+            SurfaceMode::Diagnostic
+        };
+        keyed_draws.push((
+            Some(key),
+            OwnedDraw {
+                active_vertices: (mode == SurfaceMode::WaterFallback).then_some(0),
+                diffuse_alpha: None,
+                view_projection: None,
+                secondary,
+                // 004c10f0 registers these square GTD images with dedicated-page flag1.
+                mipmaps: (1..=3).contains(&family)
+                    || Some(family) == landscape_family
+                    || Some(family) == landscape_roof_family
+                    || Some(family) == railing_family
+                    || fallback_family == Some(family)
+                    || page_flags.is_some()
+                    || (family > 3 && !water_families.contains(&family) && dedicated_mips),
+                specular,
+                mode,
+                vertices,
+                width,
+                height,
+                rgba,
             },
-            vertices,
-            width,
-            height,
-            rgba,
-        });
+        ));
     }
     if !cloud_vertices.is_empty() {
         // 004c10f0 registers BuildingTextures in order at689620.
-        let first = sets[2]
-            .textures
-            .get(28)
-            .ok_or("missing primary cloud texture")?;
-        let second = sets[2]
-            .textures
-            .get(27)
-            .ok_or("missing secondary cloud texture")?;
-        draws.push(TexturedDraw {
-            view_projection: Some(sky_camera.to_cols_array()),
-            vertices: &cloud_vertices,
-            specular: None,
-            mode: SurfaceMode::Clouds,
-            diffuse_alpha: Some(&cloud_alpha),
-            width: first.width,
-            height: first.height,
-            rgba: first.texels,
-            mipmaps: true,
-            secondary: Some(SecondaryTexture {
-                uv: &cloud_secondary_uvs,
-                diffuse_alpha: 127,
-                width: second.width,
-                height: second.height,
-                rgba: second.texels,
+        let first = sets[2].get(28).ok_or("missing primary cloud texture")?;
+        let second = sets[2].get(27).ok_or("missing secondary cloud texture")?;
+        keyed_draws.push((
+            None,
+            OwnedDraw {
+                active_vertices: None,
+                view_projection: Some(sky_camera.to_cols_array()),
+                vertices: cloud_vertices,
+                specular: None,
+                mode: SurfaceMode::Clouds,
+                diffuse_alpha: Some(cloud_alpha),
+                width: first.width,
+                height: first.height,
+                rgba: first.pixels.into_arc(&mut own_image),
                 mipmaps: true,
-            }),
-        });
+                secondary: Some(OwnedSecondary {
+                    uv: cloud_secondary_uvs,
+                    diffuse_alpha: 127,
+                    width: second.width,
+                    height: second.height,
+                    rgba: second.pixels.into_arc(&mut own_image),
+                    mipmaps: true,
+                }),
+            },
+        ));
     }
     if !star_vertices.is_empty() {
-        draws.push(TexturedDraw {
-            diffuse_alpha: Some(&star_alpha),
-            view_projection: Some(sky_camera.to_cols_array()),
-            vertices: &star_vertices,
-            specular: None,
-            mode: SurfaceMode::Stars,
-            width: 1,
-            height: 1,
-            rgba: &white,
-            mipmaps: false,
-            secondary: None,
-        });
+        keyed_draws.push((
+            None,
+            OwnedDraw {
+                active_vertices: None,
+                diffuse_alpha: Some(star_alpha),
+                view_projection: Some(sky_camera.to_cols_array()),
+                vertices: star_vertices,
+                specular: None,
+                mode: SurfaceMode::Stars,
+                width: 1,
+                height: 1,
+                rgba: Arc::clone(&white),
+                mipmaps: false,
+                secondary: None,
+            },
+        ));
     }
-    for (vertices, page) in &celestial_batches {
-        draws.push(TexturedDraw {
-            view_projection: Some(projection),
-            vertices,
-            specular: None,
-            diffuse_alpha: None,
-            mode: SurfaceMode::Celestial,
-            width: 256,
-            height: 256,
-            rgba: &celestial_pages[*page],
-            mipmaps: true,
-            secondary: None,
-        });
+    for (vertices, page) in celestial_batches {
+        keyed_draws.push((
+            None,
+            OwnedDraw {
+                active_vertices: None,
+                view_projection: Some(projection),
+                vertices,
+                specular: None,
+                diffuse_alpha: None,
+                mode: SurfaceMode::Celestial,
+                width: 256,
+                height: 256,
+                rgba: Arc::clone(&celestial_pages[page]),
+                mipmaps: true,
+                secondary: None,
+            },
+        ));
     }
-    for (pass, vertices, uv, alpha) in &water_batches {
+    for (pass, vertices, uv, alpha) in water_batches {
         let (first_family, first_index, second_family, second_index, mode) = match pass {
             // Native 00685ba8 is WaterTextures[0]; 00689690/0068968c
             // are BuildingTextures[28]/[27], also used by the cloud material.
@@ -2056,30 +2583,38 @@ fn assemble_with_style_internal(
             ),
             Pass::Quality => (2, 28, 2, 27, SurfaceMode::WaterQuality),
         };
-        let first = &sets[first_family].textures[first_index];
-        let second = &sets[second_family].textures[second_index];
-        draws.push(TexturedDraw {
-            view_projection: None,
-            vertices,
-            specular: None,
-            diffuse_alpha: Some(alpha),
-            mode,
-            width: first.width,
-            height: first.height,
-            rgba: first.texels,
-            mipmaps: true,
-            secondary: Some(SecondaryTexture {
-                uv,
-                diffuse_alpha: 255,
-                width: second.width,
-                height: second.height,
-                rgba: second.texels,
+        let first = sets[first_family]
+            .get(first_index)
+            .ok_or("missing water first texture")?;
+        let second = sets[second_family]
+            .get(second_index)
+            .ok_or("missing water secondary texture")?;
+        keyed_draws.push((
+            None,
+            OwnedDraw {
+                active_vertices: None,
+                view_projection: None,
+                vertices,
+                specular: None,
+                diffuse_alpha: Some(alpha),
+                mode,
+                width: first.width,
+                height: first.height,
+                rgba: first.pixels.into_arc(&mut own_image),
                 mipmaps: true,
-            }),
-        });
+                secondary: Some(OwnedSecondary {
+                    uv,
+                    diffuse_alpha: 255,
+                    width: second.width,
+                    height: second.height,
+                    rgba: second.pixels.into_arc(&mut own_image),
+                    mipmaps: true,
+                }),
+            },
+        ));
     }
     // Normal view004b3870 submits sky, then water, then city scenery.
-    draws.sort_by_key(|draw| match draw.mode {
+    keyed_draws.sort_by_key(|(_, draw)| match draw.mode {
         SurfaceMode::Sky => 0,
         SurfaceMode::Clouds => 1,
         SurfaceMode::Stars => 2,
@@ -2099,6 +2634,11 @@ fn assemble_with_style_internal(
         | SurfaceMode::ChimneySmoke => 10,
         SurfaceMode::Overlay | SurfaceMode::UiDepth => 10,
     });
+    let draw_by_key: HashMap<(usize, usize), usize> = keyed_draws
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (key, _))| key.map(|key| (key, i)))
+        .collect();
     // Reproduce the original FOGTABLE + WFOG device path. Camera pose remains
     // diagnostic; colors/distances come from the original SUNCOLS update.
     let fog = light.as_ref().map(|l| {
@@ -2109,25 +2649,16 @@ fn assemble_with_style_internal(
             end,
         }
     });
-    let mut images = BTreeMap::<(usize, usize), Arc<[u8]>>::new();
-    let mut own_image = |bytes: &[u8]| {
-        images
-            .entry((bytes.as_ptr() as usize, bytes.len()))
-            .or_insert_with(|| Arc::from(bytes))
-            .clone()
-    };
     let animation = if request.animated {
-        let facades: Vec<_> = draws
+        let facades: Vec<_> = keyed_draws
             .iter()
             .enumerate()
-            .filter_map(|(draw_index, draw)| {
+            .filter_map(|(draw_index, (key, draw))| {
                 if draw.mode != SurfaceMode::FacadeBlend {
                     return None;
                 }
-                batches
-                    .iter()
-                    .find(|(_, vertices)| vertices.as_ptr() == draw.vertices.as_ptr())
-                    .and_then(|(key, _)| facade_inputs.remove(key))
+                (*key)
+                    .and_then(|key| facade_inputs.remove(&key))
                     .map(|inputs| (draw_index, inputs))
             })
             .collect();
@@ -2136,26 +2667,21 @@ fn assemble_with_style_internal(
         let facade_images = if facades.is_empty() {
             None
         } else {
-            let day = cached_daylight_secondary
-                .as_ref()
-                .ok_or("retained day facade image missing")?;
+            let day = cached_daylight_secondary.ok_or("retained day facade image missing")?;
             let night = sets
                 .get(2)
-                .and_then(|set| set.textures.get(26))
+                .and_then(|set| set.get(26))
                 .ok_or("retained night facade image missing")?;
-            Some([day, night].map(|image| FacadeImage {
-                width: image.width,
-                height: image.height,
-                rgba: own_image(image.texels),
-            }))
+            let night = FacadeImage {
+                width: night.width,
+                height: night.height,
+                rgba: night.pixels.into_arc(&mut own_image),
+            };
+            Some([day, night])
         };
         for span in &mut lighting_spans {
-            let vertices = batches
+            span.draw = *draw_by_key
                 .get(&span.key)
-                .ok_or("retained lighting batch missing")?;
-            span.draw = draws
-                .iter()
-                .position(|draw| draw.vertices.as_ptr() == vertices.as_ptr())
                 .ok_or("retained lighting draw missing")?;
         }
         let sky = if let Some(bytes) = request.suncols {
@@ -2169,11 +2695,11 @@ fn assemble_with_style_internal(
         } else {
             None
         };
-        let clouds = draws
+        let clouds = keyed_draws
             .iter()
             .enumerate()
-            .find(|(_, draw)| draw.mode == SurfaceMode::Clouds)
-            .map(|(index, draw)| {
+            .find(|(_, (_, draw))| draw.mode == SurfaceMode::Clouds)
+            .map(|(index, (_, draw))| {
                 let secondary = draw.secondary.as_ref().unwrap();
                 let coordinates = draw
                     .vertices
@@ -2219,12 +2745,8 @@ fn assemble_with_style_internal(
         None
     } else {
         for span in &mut runtime_spans {
-            let vertices = batches
+            span.draw = *draw_by_key
                 .get(&span.key)
-                .ok_or("runtime material batch missing")?;
-            span.draw = draws
-                .iter()
-                .position(|draw| draw.vertices.as_ptr() == vertices.as_ptr())
                 .ok_or("runtime material draw missing")?;
         }
         Some(RuntimePatches {
@@ -2236,10 +2758,8 @@ fn assemble_with_style_internal(
     let street_furniture = furniture_families
         .into_iter()
         .map(|(key, kind)| {
-            let vertices = batches.get(&key).ok_or("street furniture batch missing")?;
-            let index = draws
-                .iter()
-                .position(|draw| draw.vertices.as_ptr() == vertices.as_ptr())
+            let index = *draw_by_key
+                .get(&key)
                 .ok_or("street furniture draw missing")?;
             Ok((kind, index))
         })
@@ -2247,10 +2767,8 @@ fn assemble_with_style_internal(
     let signal_meshes = signal_batches
         .into_iter()
         .map(|(key, (post, late, bounds))| {
-            let vertices = batches.get(&key).ok_or("signal material batch missing")?;
-            let draw = draws
-                .iter()
-                .position(|draw| draw.vertices.as_ptr() == vertices.as_ptr())
+            let draw = *draw_by_key
+                .get(&key)
                 .ok_or("signal material draw missing")?;
             Ok(crate::light_halos::SignalMesh {
                 draw,
@@ -2263,12 +2781,8 @@ fn assemble_with_style_internal(
     let furniture_meshes = furniture_batches
         .into_iter()
         .map(|(key, (kind, origin, bounds))| {
-            let vertices = batches
+            let draw = *draw_by_key
                 .get(&key)
-                .ok_or("furniture material batch missing")?;
-            let draw = draws
-                .iter()
-                .position(|draw| draw.vertices.as_ptr() == vertices.as_ptr())
                 .ok_or("furniture material draw missing")?;
             Ok(crate::light_halos::FurnitureMesh {
                 draw,
@@ -2281,10 +2795,9 @@ fn assemble_with_style_internal(
     let station_details = station_detail_families
         .into_iter()
         .map(|key| {
-            let vertices = batches.get(&key).ok_or("station detail batch missing")?;
-            draws
-                .iter()
-                .position(|draw| draw.vertices.as_ptr() == vertices.as_ptr())
+            draw_by_key
+                .get(&key)
+                .copied()
                 .ok_or_else(|| "station detail draw missing".to_owned())
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -2293,53 +2806,21 @@ fn assemble_with_style_internal(
         .map(|families| {
             families
                 .into_iter()
-                .filter_map(|family| batches.get(&(family, 0)))
-                .map(|vertices| {
-                    draws
-                        .iter()
-                        .position(|draw| draw.vertices.as_ptr() == vertices.as_ptr())
-                        .ok_or_else(|| "road draw missing".to_owned())
-                })
-                .collect::<Result<Vec<_>, String>>()
+                .filter_map(|family| draw_by_key.get(&(family, 0)).copied())
+                .collect::<Vec<_>>()
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Vec<_>>();
     road_pages.retain(|draws| !draws.is_empty());
     let descriptor_spans = descriptor_spans
         .into_iter()
         .map(|(key, mut span)| {
-            let vertices = batches
+            span.draw = *draw_by_key
                 .get(&key)
-                .ok_or("descriptor material batch missing")?;
-            span.draw = draws
-                .iter()
-                .position(|draw| draw.vertices.as_ptr() == vertices.as_ptr())
                 .ok_or("descriptor material draw missing")?;
             Ok(span)
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let draws = draws
-        .into_iter()
-        .map(|draw| OwnedDraw {
-            active_vertices: (draw.mode == SurfaceMode::WaterFallback).then_some(0),
-            view_projection: draw.view_projection,
-            vertices: draw.vertices.to_vec(),
-            specular: draw.specular.map(<[_]>::to_vec),
-            diffuse_alpha: draw.diffuse_alpha.map(<[_]>::to_vec),
-            mode: draw.mode,
-            width: draw.width,
-            height: draw.height,
-            rgba: own_image(draw.rgba),
-            mipmaps: draw.mipmaps,
-            secondary: draw.secondary.map(|s| OwnedSecondary {
-                uv: s.uv.to_vec(),
-                diffuse_alpha: s.diffuse_alpha,
-                width: s.width,
-                height: s.height,
-                rgba: own_image(s.rgba),
-                mipmaps: s.mipmaps,
-            }),
-        })
-        .collect();
+    let draws: Vec<OwnedDraw> = keyed_draws.into_iter().map(|(_, draw)| draw).collect();
     let mut scene = Scene {
         draws,
         descriptor_spans,
@@ -2368,21 +2849,42 @@ fn assemble_with_style_internal(
         road_era: None,
     };
     if scene_mode && let Some(original) = request.original {
-        let mut layer = crate::light_halos::Layer::load(
-            original,
-            halo_instances,
-            signal_posts,
-            &mut scene.draws,
-            light.as_ref().map_or(255, |l| l.night_threshold),
-            crate::flyby::CameraSample {
-                eye: camera_position.to_array(),
-                target: center.to_array(),
-                up: camera_up,
-                vertical_fov: fov,
-            },
-            [width, height_pixels],
-            game_data,
-        )?;
+        let camera_sample = crate::flyby::CameraSample {
+            eye: camera_position.to_array(),
+            target: center.to_array(),
+            up: camera_up,
+            vertical_fov: fov,
+        };
+        let night_threshold = light.as_ref().map_or(255, |l| l.night_threshold);
+        let mut layer =
+            if let (Some((digests, setup)), Some(cache)) = (&cached_context, static_cache) {
+                let halo_assets = cache.halos(
+                    digests,
+                    original.executable,
+                    &setup.index,
+                    original.archive,
+                    &setup.styled_board,
+                    game_data,
+                )?;
+                crate::light_halos::Layer::from_cached(
+                    &halo_assets,
+                    &mut scene.draws,
+                    night_threshold,
+                    camera_sample,
+                    [width, height_pixels],
+                )
+            } else {
+                crate::light_halos::Layer::load(
+                    original,
+                    halo_instances,
+                    signal_posts,
+                    &mut scene.draws,
+                    night_threshold,
+                    camera_sample,
+                    [width, height_pixels],
+                    game_data,
+                )?
+            };
         layer.signal_meshes = signal_meshes;
         layer.furniture_meshes = furniture_meshes;
         layer.fill(&mut scene.draws)?;
@@ -2400,9 +2902,9 @@ type FacadeInputs = Vec<([f32; 3], [f32; 2])>;
 // from a draw's mode, which may combine several objects in one material batch.
 #[derive(Clone)]
 enum CityLightingInputs {
-    Normals(Vec<[f32; 3]>),
+    Normals(Arc<[[f32; 3]]>),
     OrientedNormals {
-        normals: Vec<[f32; 3]>,
+        normals: Arc<[[f32; 3]]>,
         pose: crate::street_furniture::Pose,
     },
     Constant {
@@ -2428,7 +2930,7 @@ impl DetailLighting {
             draw: self.draw,
             start: 0,
             inputs: CityLightingInputs::OrientedNormals {
-                normals: self.normals,
+                normals: Arc::from(self.normals),
                 pose: self.pose,
             },
             runtime: None,
@@ -2530,8 +3032,8 @@ fn relight_city<'a>(
         }
         let count = match &span.inputs {
             CityLightingInputs::Normals(normals)
-            | CityLightingInputs::OrientedNormals { normals, .. }
-            | CityLightingInputs::ModelNormals { normals, .. } => normals.len(),
+            | CityLightingInputs::OrientedNormals { normals, .. } => normals.len(),
+            CityLightingInputs::ModelNormals { normals, .. } => normals.len(),
             CityLightingInputs::Constant { color, count } => {
                 // Preserve the source-selected constant branch, including its
                 // sentinel distinction; no normal or material is fabricated.
@@ -2555,15 +3057,15 @@ fn relight_city<'a>(
         specular
             .get(span.start..end)
             .ok_or("retained lighting specular span leaves draw")?;
-        let (normals, direction, static_detail, half) = match &span.inputs {
+        let (normals, direction, static_detail, half): (&[[f32; 3]], _, _, _) = match &span.inputs {
             CityLightingInputs::Normals(normals) => (
-                normals,
+                normals.as_ref(),
                 span.runtime.map_or(sun, |(_, pose)| pose.sunlight(sun)),
                 false,
                 None,
             ),
             CityLightingInputs::OrientedNormals { normals, pose } => {
-                (normals, pose.sunlight(sun), false, None)
+                (normals.as_ref(), pose.sunlight(sun), false, None)
             }
             CityLightingInputs::ModelNormals {
                 normals,
@@ -2580,7 +3082,7 @@ fn relight_city<'a>(
                 } else {
                     None
                 };
-                (normals, direction, true, half)
+                (normals.as_slice(), direction, true, half)
             }
             CityLightingInputs::Constant { .. } => continue,
         };
@@ -3402,7 +3904,7 @@ impl Scene {
             .then_some(state.original_fog)
             .flatten()
             .map(|fog| fog.with_distance_scale(state.draw_distance_scale));
-        let sky = crate::sky::Sky::original();
+        let sky = &static_cache::original_sky_tables().sky;
         let sky_colors = sky.colors(sun);
         let cloud_colors = sky.cloud_colors(sun);
         let view = crate::camera::scene_view_with_up(camera.eye, camera.target, camera.up);
@@ -5736,6 +6238,10 @@ mod effects_tests;
 #[cfg(test)]
 #[path = "render_scene/facade_effects_tests.rs"]
 mod facade_effects_tests;
+
+#[cfg(test)]
+#[path = "render_scene/static_cache_tests.rs"]
+mod static_cache_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 impl Scene {

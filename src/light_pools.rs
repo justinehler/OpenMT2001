@@ -144,6 +144,30 @@ pub(crate) struct Layer {
 }
 
 #[cfg(feature = "graphics")]
+#[derive(Clone)]
+pub(crate) struct StaticPoolTexture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: std::sync::Arc<[u8]>,
+}
+
+#[cfg(feature = "graphics")]
+impl StaticPoolTexture {
+    pub fn parse(payload: &[u8]) -> Result<Self, String> {
+        let textures = crate::texture::TextureSet::parse(payload).map_err(|e| e.to_string())?;
+        let texture = textures
+            .textures
+            .get(2)
+            .ok_or("lamp pool texture missing")?;
+        Ok(Self {
+            width: texture.width,
+            height: texture.height,
+            rgba: std::sync::Arc::from(texture.texels),
+        })
+    }
+}
+
+#[cfg(feature = "graphics")]
 impl Layer {
     pub fn draw_indices(&self) -> [usize; 2] {
         [self.volume, self.glow]
@@ -154,12 +178,16 @@ impl Layer {
         lamps: Vec<Halo>,
         draws: &mut Vec<crate::render_scene::OwnedDraw>,
     ) -> Result<Self, String> {
-        use crate::{render::SurfaceMode, render_scene::OwnedDraw, texture::TextureSet};
-        let textures = TextureSet::parse(payload).map_err(|e| e.to_string())?;
-        let texture = textures
-            .textures
-            .get(2)
-            .ok_or("lamp pool texture missing")?;
+        let texture = StaticPoolTexture::parse(payload)?;
+        Ok(Self::from_cached(&texture, lamps, draws))
+    }
+
+    pub fn from_cached(
+        texture: &StaticPoolTexture,
+        lamps: Vec<Halo>,
+        draws: &mut Vec<crate::render_scene::OwnedDraw>,
+    ) -> Self {
+        use crate::{render::SurfaceMode, render_scene::OwnedDraw};
         let volume = draws.len();
         let mut outer =
             OwnedDraw::texture_page(SurfaceMode::LightPoolVolume, 1, 1, vec![255; 4].into());
@@ -170,15 +198,15 @@ impl Layer {
             SurfaceMode::LightPoolGlow,
             texture.width,
             texture.height,
-            texture.texels.into(),
+            texture.rgba.clone(),
         );
         inner.diffuse_alpha = Some(Vec::new());
         draws.push(inner);
-        Ok(Self {
+        Self {
             volume,
             glow,
             lamps,
-        })
+        }
     }
 
     pub fn fill(

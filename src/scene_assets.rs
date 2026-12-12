@@ -18,20 +18,42 @@ pub fn initial_facade_fallback(
     archive: &[u8],
     display_width: u32,
 ) -> Result<usize, String> {
+    initial_facade_fallback_recording(image, index, archive, display_width, None)
+}
+
+pub(crate) fn initial_facade_fallback_recording(
+    image: &PeImage<'_>,
+    index: &ArchiveIndex,
+    archive: &[u8],
+    display_width: u32,
+    mut ranges: Option<&mut Vec<(usize, usize)>>,
+) -> Result<usize, String> {
     let data = image.game_data()?;
     let (Ok(scene), Ok(fallback)) = (data.get(STARTUP_SCENE), data.get(FACADE_FALLBACK)) else {
         return Ok(0);
     };
-    let panels = FontPanels::from_v14(image, index, archive, display_width)?;
+    let panels = FontPanels::from_v14_recording(
+        image,
+        index,
+        archive,
+        display_width,
+        ranges.as_deref_mut(),
+    )?;
     let mut count = panels.textures.len();
     let mut keys = panels.cache_keys;
-    let payload = |path: &str| -> Result<&[u8], String> {
+    let mut payload = |path: &str| -> Result<&[u8], String> {
         let e = index
             .find(path)
             .ok_or_else(|| format!("missing startup resource {path}"))?;
-        archive
-            .get(e.offset as usize..(e.offset + e.length) as usize)
-            .ok_or_else(|| "startup resource exceeds archive".into())
+        let start = e.offset as usize;
+        let end = (e.offset + e.length) as usize;
+        let slice = archive
+            .get(start..end)
+            .ok_or_else(|| "startup resource exceeds archive".to_string())?;
+        if let Some(ranges) = ranges.as_deref_mut() {
+            ranges.push((start, end));
+        }
+        Ok(slice)
     };
     // Four auction sources at4bce24..4bce63 followed by thirty player models
     // at4bd333..4bd53b.4bcdef loads FontPanels before these calls.
@@ -240,7 +262,7 @@ pub fn scenery_textures<'a>(
     archive: &'a [u8],
     display_width: u32,
 ) -> Result<Vec<SceneryTexture<'a>>, String> {
-    startup_textures(image, index, archive, display_width, &[1, 6, 12])
+    startup_textures(image, index, archive, display_width, &[1, 6, 12], None)
 }
 
 /// Static city details reuse group-11 industrial textures and group-9 world
@@ -252,7 +274,32 @@ pub fn static_detail_textures<'a>(
     archive: &'a [u8],
     display_width: u32,
 ) -> Result<Vec<SceneryTexture<'a>>, String> {
-    startup_textures(image, index, archive, display_width, &[1, 6, 9, 11, 12])
+    startup_textures(
+        image,
+        index,
+        archive,
+        display_width,
+        &[1, 6, 9, 11, 12],
+        None,
+    )
+}
+
+#[cfg(feature = "graphics")]
+pub(crate) fn static_detail_textures_recording<'a>(
+    image: &PeImage<'_>,
+    index: &ArchiveIndex,
+    archive: &'a [u8],
+    display_width: u32,
+    ranges: &mut Vec<(usize, usize)>,
+) -> Result<Vec<SceneryTexture<'a>>, String> {
+    startup_textures(
+        image,
+        index,
+        archive,
+        display_width,
+        &[1, 6, 9, 11, 12],
+        Some(ranges),
+    )
 }
 
 /// Original complete resident texture group3, plus the panel cache prefix.
@@ -262,7 +309,7 @@ pub fn people_textures<'a>(
     archive: &'a [u8],
     display_width: u32,
 ) -> Result<Vec<SceneryTexture<'a>>, String> {
-    startup_textures(image, index, archive, display_width, &[3])
+    startup_textures(image, index, archive, display_width, &[3], None)
 }
 
 /// Original road-model registration uses startup texture group 4.
@@ -272,7 +319,7 @@ pub fn vehicle_textures<'a>(
     archive: &'a [u8],
     display_width: u32,
 ) -> Result<Vec<SceneryTexture<'a>>, String> {
-    startup_textures(image, index, archive, display_width, &[4])
+    startup_textures(image, index, archive, display_width, &[4], None)
 }
 
 /// Transport meshes register in group 10 but reuse earlier cached texture keys
@@ -283,7 +330,7 @@ pub fn transport_textures<'a>(
     archive: &'a [u8],
     display_width: u32,
 ) -> Result<Vec<SceneryTexture<'a>>, String> {
-    startup_textures(image, index, archive, display_width, &[4, 6, 9, 10])
+    startup_textures(image, index, archive, display_width, &[4, 6, 9, 10], None)
 }
 
 /// Original auction room group1 and player-character group2, in startup order.
@@ -293,7 +340,7 @@ pub fn auction_textures<'a>(
     archive: &'a [u8],
     display_width: u32,
 ) -> Result<Vec<SceneryTexture<'a>>, String> {
-    startup_textures(image, index, archive, display_width, &[1, 2])
+    startup_textures(image, index, archive, display_width, &[1, 2], None)
 }
 
 /// Result actors reuse the player group and Mr Monopoly from original group9.
@@ -303,7 +350,7 @@ pub fn result_textures<'a>(
     archive: &'a [u8],
     display_width: u32,
 ) -> Result<Vec<SceneryTexture<'a>>, String> {
-    startup_textures(image, index, archive, display_width, &[1, 2, 9])
+    startup_textures(image, index, archive, display_width, &[1, 2, 9], None)
 }
 
 /// Original tutor meshes are registered in startup group 8 at 4bd04e.
@@ -313,7 +360,7 @@ pub fn tutor_textures<'a>(
     archive: &'a [u8],
     display_width: u32,
 ) -> Result<Vec<SceneryTexture<'a>>, String> {
-    startup_textures(image, index, archive, display_width, &[8])
+    startup_textures(image, index, archive, display_width, &[8], None)
 }
 
 // Original cache hits compare only the query-length ASCII-folded prefix.
@@ -335,8 +382,29 @@ fn startup_textures<'a>(
     archive: &'a [u8],
     display_width: u32,
     groups: &[i32],
+    mut ranges: Option<&mut Vec<(usize, usize)>>,
 ) -> Result<Vec<SceneryTexture<'a>>, String> {
-    let panels = FontPanels::from_v14(image, index, archive, display_width)?;
+    let panels = FontPanels::from_v14_recording(
+        image,
+        index,
+        archive,
+        display_width,
+        ranges.as_deref_mut(),
+    )?;
+    if let Some(ranges) = ranges.as_deref_mut() {
+        for optional in [
+            crate::city_light_locators::PATH,
+            crate::city_light_locators::LANDING_PATH,
+        ] {
+            if let Some(entry) = index.find(optional) {
+                let start = entry.offset as usize;
+                let end = (entry.offset + entry.length) as usize;
+                if end <= archive.len() {
+                    ranges.push((start, end));
+                }
+            }
+        }
+    }
     let keys = panels.cache_keys;
     let mut registered_names: std::collections::BTreeSet<_> =
         keys.iter().map(|key| key.to_ascii_lowercase()).collect();
@@ -379,9 +447,14 @@ fn startup_textures<'a>(
                 );
                 continue;
             };
+            let start = entry.offset as usize;
+            let end = (entry.offset + entry.length) as usize;
             let data = archive
-                .get(entry.offset as usize..(entry.offset + entry.length) as usize)
+                .get(start..end)
                 .ok_or("startup mesh outside archive")?;
+            if let Some(ranges) = ranges.as_deref_mut() {
+                ranges.push((start, end));
+            }
             let mesh = CachedMesh::parse(data)?;
             for name in mesh.texture_names {
                 let key = name.rsplit('\\').next().unwrap();
@@ -400,9 +473,14 @@ fn startup_textures<'a>(
                     }
                     return Err(format!("missing startup texture {key}"));
                 };
+                let start = entry.offset as usize;
+                let end = (entry.offset + entry.length) as usize;
                 let data = archive
-                    .get(entry.offset as usize..(entry.offset + entry.length) as usize)
+                    .get(start..end)
                     .ok_or("startup texture outside archive")?;
+                if let Some(ranges) = ranges.as_deref_mut() {
+                    ranges.push((start, end));
+                }
                 let mut set = TextureSet::parse(data).map_err(|e| e.to_string())?;
                 if set.textures.len() != 1 {
                     return Err("unsupported scenery texture collection".into());

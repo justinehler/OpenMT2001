@@ -27,8 +27,8 @@ fn reference_relight_city<'a>(
         }
         let count = match &span.inputs {
             CityLightingInputs::Normals(normals)
-            | CityLightingInputs::OrientedNormals { normals, .. }
-            | CityLightingInputs::ModelNormals { normals, .. } => normals.len(),
+            | CityLightingInputs::OrientedNormals { normals, .. } => normals.len(),
+            CityLightingInputs::ModelNormals { normals, .. } => normals.len(),
             CityLightingInputs::Constant { color, count } => {
                 // Preserve the source-selected constant branch, including its
                 // sentinel distinction; no normal or material is fabricated.
@@ -52,15 +52,15 @@ fn reference_relight_city<'a>(
         specular
             .get(span.start..end)
             .ok_or("retained lighting specular span leaves draw")?;
-        let (normals, direction, static_detail, half) = match &span.inputs {
+        let (normals, direction, static_detail, half): (&[[f32; 3]], _, _, _) = match &span.inputs {
             CityLightingInputs::Normals(normals) => (
-                normals,
+                normals.as_ref(),
                 span.runtime.map_or(sun, |(_, pose)| pose.sunlight(sun)),
                 false,
                 None,
             ),
             CityLightingInputs::OrientedNormals { normals, pose } => {
-                (normals, pose.sunlight(sun), false, None)
+                (normals.as_ref(), pose.sunlight(sun), false, None)
             }
             CityLightingInputs::ModelNormals {
                 normals,
@@ -77,7 +77,7 @@ fn reference_relight_city<'a>(
                 } else {
                     None
                 };
-                (normals, direction, true, half)
+                (normals.as_slice(), direction, true, half)
             }
             CityLightingInputs::Constant { .. } => continue,
         };
@@ -165,9 +165,9 @@ fn spans(rng: &mut Rng, draws: usize) -> (Vec<OwnedDraw>, Vec<CityLightingSpan>)
             let len = (1 + rng.next() as usize % 40).min(count - start);
             let normals: Vec<_> = (0..len).map(|_| rng.normal()).collect();
             let inputs = match rng.next() % 4 {
-                0 => CityLightingInputs::Normals(normals),
+                0 => CityLightingInputs::Normals(normals.into()),
                 1 => CityLightingInputs::OrientedNormals {
-                    normals,
+                    normals: normals.into(),
                     pose: crate::street_furniture::Pose {
                         position: [1., 0., 2.],
                         yaw: (rng.next() % 360) as f32,
@@ -295,7 +295,7 @@ fn relight_timing_probe() {
                     key: (0, 0),
                     draw: draw_index,
                     start,
-                    inputs: CityLightingInputs::Normals(normals),
+                    inputs: CityLightingInputs::Normals(normals.into()),
                     runtime: None,
                 });
             }
@@ -454,7 +454,9 @@ fn daylight_split_reports_recoloured_draws_apart_and_leaves_their_geometry_alone
             key: (0, 0),
             draw: draw_index,
             start: 0,
-            inputs: CityLightingInputs::Normals((0..24).map(|_| rng.normal()).collect()),
+            inputs: CityLightingInputs::Normals(
+                (0..24).map(|_| rng.normal()).collect::<Vec<_>>().into(),
+            ),
             runtime: None,
         });
     }
