@@ -1495,6 +1495,11 @@ impl<'data> Session<'data> {
             self.allocation_next = self.allocation_next.max(allocations.arena_end);
         }
         self.roster.status.current_player = current;
+        if let Some(process) = &self.hooks.process {
+            process
+                .set_live_player_rng_nodes(self.roster.manager.registered_rng_count())
+                .map_err(|e| e.to_string())?;
+        }
         self.roster.status.ai_count = self
             .roster
             .manager
