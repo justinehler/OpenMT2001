@@ -42,6 +42,25 @@ pub struct View {
     pub host: bool,
     pub address: SocketAddr,
 }
+impl View {
+    pub fn role(&self) -> super::JoinRole {
+        if network::is_spectator_slot(self.local_peer) {
+            super::JoinRole::Spectator
+        } else {
+            super::JoinRole::Player
+        }
+    }
+}
+/// Session-scoped credentials minted by the host when a human player joins the
+/// lobby, enabling mid-game reconnect while their company/seat still exists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReconnectCredentials {
+    pub address: SocketAddr,
+    pub session: [u8; 16],
+    pub slot: u8,
+    pub token: [u8; 16],
+    pub name: Vec<u8>,
+}
 #[derive(Clone, Debug)]
 pub enum Update {
     Prepare(Ticket),
@@ -98,6 +117,16 @@ enum Command {
     Gameplay(network::SessionBinding, Option<Connection>, Box<Message>),
     /// An authority player message for the peer that owns its recipient.
     GameplayPeer(network::SessionBinding, u8, Box<Message>),
+    /// Authority only: send a deterministic world snapshot + chunks on the
+    /// ordered gameplay stream before enabling live turn broadcasts to that peer.
+    Snapshot(
+        network::SessionBinding,
+        Box<(
+            Connection,
+            network::snapshot_transfer::SnapshotHeader,
+            Vec<u8>,
+        )>,
+    ),
     Authority(network::SessionBinding, u8),
     Stage(Box<dyn FnOnce() -> Result<network::Content, String> + Send>),
     Edit(Action),
@@ -120,6 +149,38 @@ pub enum Open {
         /// The original release this player runs.
         release: Release,
     },
+    /// Reconnect a previously admitted human player to an active match.
+    Reconnect(ReconnectCredentials),
+    /// Join an open lobby or in-progress match as a read-only spectator.
+    Spectate {
+        address: SocketAddr,
+        name: Vec<u8>,
+        release: Release,
+    },
+}
+impl Open {
+    /// Construct a join request for either `JoinRole::Player` or `JoinRole::Spectator`.
+    pub fn join_with_role(
+        selection: Selection,
+        name: Vec<u8>,
+        token: i8,
+        release: Release,
+        role: super::JoinRole,
+    ) -> Self {
+        match role {
+            super::JoinRole::Player => Self::Join {
+                selection,
+                name,
+                token,
+                release,
+            },
+            super::JoinRole::Spectator => Self::Spectate {
+                address: selection.address,
+                name,
+                release,
+            },
+        }
+    }
 }
 pub struct Cancellation {
     owner: &'static Owner,
@@ -160,12 +221,16 @@ pub struct Handle {
     chat: std::sync::Arc<std::sync::Mutex<network::chat::Display>>,
     owner: &'static Owner,
     attempt: Attempt,
+    role: super::JoinRole,
     cancel: std::sync::Arc<AtomicBool>,
     commands: SyncSender<Command>,
     gameplay_commands: ingress::Sender<Command>,
     updates: Receiver<Update>,
     gameplay: ingress::Receiver<network::commands::Gameplay>,
     synchronization: ingress::Receiver<network::synchronization::Ingress>,
+    snapshot_rx: Receiver<network::snapshot_transfer::CompletedSnapshot>,
+    reconnect_credentials: std::sync::Arc<std::sync::Mutex<Option<ReconnectCredentials>>>,
+    rejected: std::sync::Arc<std::sync::Mutex<Option<network::snapshot_transfer::RejectReason>>>,
     host_lost: std::sync::Arc<AtomicBool>,
     session_lost: std::sync::Arc<std::sync::Mutex<Option<SessionLost>>>,
     silent: std::sync::Arc<std::sync::Mutex<Option<SilentPeer>>>,
@@ -246,11 +311,19 @@ impl Handle {
         scripts: Option<PathBuf>,
         discovery: Discovery,
     ) -> Result<Self, String> {
+        let role = match &open {
+            Open::Spectate { .. } => super::JoinRole::Spectator,
+            _ => super::JoinRole::Player,
+        };
         let chat = std::sync::Arc::new(std::sync::Mutex::new(network::chat::Display::new()));
         let worker_chat = chat.clone();
         let attempt = owner.begin().map_err(|e| e.to_string())?;
         let cancel = std::sync::Arc::new(AtomicBool::new(false));
         let stopped = cancel.clone();
+        let reconnect_credentials = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let worker_reconnect_credentials = reconnect_credentials.clone();
+        let rejected = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let worker_rejected = rejected.clone();
         let host_lost = std::sync::Arc::new(AtomicBool::new(false));
         let worker_host_lost = host_lost.clone();
         let session_lost = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -263,6 +336,7 @@ impl Handle {
         let worker_failure = failure.clone();
         let (commands, actions) = mpsc::sync_channel(32);
         let (publish, updates) = mpsc::sync_channel(16);
+        let (snapshot_tx, snapshot_rx) = mpsc::sync_channel(1);
         let (gameplay_commands, outgoing) = ingress::channel(GAMEPLAY_CAPACITY);
         let (gameplay_tx, gameplay) = ingress::channel(GAMEPLAY_CAPACITY);
         let (synchronization_tx, synchronization) = ingress::channel(SYNCHRONIZATION_CAPACITY);
@@ -279,6 +353,9 @@ impl Handle {
                         lobby: &publish,
                         gameplay: &gameplay_tx,
                         synchronization: &synchronization_tx,
+                        snapshot_tx: &snapshot_tx,
+                        reconnect_credentials: &worker_reconnect_credentials,
+                        rejected: &worker_rejected,
                         chat: &worker_chat,
                         host_lost: &worker_host_lost,
                         session_lost: &worker_session_lost,
@@ -312,18 +389,90 @@ impl Handle {
             chat,
             owner,
             attempt,
+            role,
             cancel,
             commands,
             gameplay_commands,
             updates,
             gameplay,
             synchronization,
+            snapshot_rx,
+            reconnect_credentials,
+            rejected,
             host_lost,
             session_lost,
             silent,
             waiting,
             failure,
         })
+    }
+    pub fn role(&self) -> super::JoinRole {
+        self.role
+    }
+    /// Session-scoped credentials enabling mid-game reconnect after lobby admission.
+    pub fn reconnect_credentials(&self) -> Option<ReconnectCredentials> {
+        self.reconnect_credentials
+            .lock()
+            .ok()
+            .and_then(|creds| creds.clone())
+    }
+    /// Structured rejection reason when a reconnect or spectator join was refused.
+    pub fn rejected_reason(&self) -> Option<network::snapshot_transfer::RejectReason> {
+        self.rejected.lock().ok().and_then(|reason| *reason)
+    }
+    /// Receive the assembled, SHA-256 verified world snapshot for a reconnecting
+    /// player or spectator.
+    pub fn poll_snapshot(&self) -> Option<network::snapshot_transfer::CompletedSnapshot> {
+        self.snapshot_rx.try_recv().ok()
+    }
+    /// Configure the maximum number of simultaneous read-only spectators (0..=MAX_SPECTATORS).
+    pub fn set_max_spectators(&self, max: usize) -> Result<(), String> {
+        self.owner
+            .set_max_spectators(self.attempt, max)
+            .map_err(|e| e.to_string())
+    }
+    /// Number of currently connected read-only spectators on this host.
+    pub fn spectator_count(&self) -> Result<usize, String> {
+        self.owner
+            .spectator_count(self.attempt)
+            .map_err(|e| e.to_string())
+    }
+    /// Mark a player's seat as eliminated so later reconnect attempts fail closed.
+    pub fn mark_seat_eliminated(
+        &self,
+        binding: network::SessionBinding,
+        slot: u8,
+    ) -> Result<(), String> {
+        self.owner
+            .mark_seat_eliminated(binding, slot)
+            .map_err(|e| e.to_string())
+    }
+    /// Mark the active match as ended so later reconnect/spectate attempts fail closed.
+    pub fn mark_match_ended(&self, binding: network::SessionBinding) -> Result<(), String> {
+        self.owner
+            .mark_match_ended(binding)
+            .map_err(|e| e.to_string())
+    }
+    /// Reject and close one adopted connection on the next pump.
+    pub fn reject_connection(&self, connection: Connection) -> Result<(), String> {
+        self.owner.reject(connection).map_err(|e| e.to_string())
+    }
+    /// Authority only: queue a clean-tick world snapshot + chunks on the ordered
+    /// gameplay stream ahead of subsequent commits and deadlines.
+    pub fn send_snapshot(
+        &self,
+        binding: network::SessionBinding,
+        connection: Connection,
+        header: network::snapshot_transfer::SnapshotHeader,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        self.validate_binding(binding)?;
+        self.gameplay_commands
+            .send(Command::Snapshot(
+                binding,
+                Box::new((connection, header, bytes)),
+            ))
+            .map_err(|_| "Gameplay worker queue is full or closed".into())
     }
     /// The latest peer dropped for silence, if any: the player was not told by
     /// the game itself why they are gone.
@@ -362,6 +511,9 @@ impl Handle {
         recipients: Option<network::chat::Recipients>,
     ) -> Result<bool, String> {
         self.validate()?;
+        if self.role == super::JoinRole::Spectator {
+            return Ok(false);
+        }
         let view = self.chat_view().ok_or("Chat has no admitted lobby")?;
         let local = view
             .snapshot
@@ -519,6 +671,9 @@ impl Handle {
         message: Message,
     ) -> Result<bool, String> {
         self.validate_binding(binding)?;
+        if self.role == super::JoinRole::Spectator {
+            return Err(network::Error::Peer.to_string());
+        }
         if !matches!(
             message,
             Message::CommandRequest(_)
@@ -687,6 +842,9 @@ struct Publications<'a> {
     lobby: &'a SyncSender<Update>,
     gameplay: &'a ingress::Sender<network::commands::Gameplay>,
     synchronization: &'a ingress::Sender<network::synchronization::Ingress>,
+    snapshot_tx: &'a SyncSender<network::snapshot_transfer::CompletedSnapshot>,
+    reconnect_credentials: &'a std::sync::Mutex<Option<ReconnectCredentials>>,
+    rejected: &'a std::sync::Mutex<Option<network::snapshot_transfer::RejectReason>>,
     chat: &'a std::sync::Mutex<network::chat::Display>,
     host_lost: &'a AtomicBool,
     session_lost: &'a std::sync::Mutex<Option<SessionLost>>,
@@ -737,6 +895,9 @@ fn run(
         lobby: publish,
         gameplay,
         synchronization,
+        snapshot_tx,
+        reconnect_credentials,
+        rejected,
         chat,
         host_lost,
         session_lost,
@@ -782,26 +943,55 @@ fn run(
         Open::Host { address, .. } => (true, *address),
         Open::Probe(address) => (false, *address),
         Open::Join { selection, .. } => (false, selection.address),
+        Open::Reconnect(creds) => (false, creds.address),
+        Open::Spectate { address, .. } => (false, *address),
     };
-    let address = if host {
-        let mut id = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos()
-            .to_le_bytes();
-        // Process-local attempt identity also separates rapid rehosting.
-        for (i, b) in attempt.number.to_le_bytes().iter().enumerate() {
-            id[i] ^= b;
+    let address = match &open {
+        Open::Host { address, .. } => {
+            let mut id = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_nanos()
+                .to_le_bytes();
+            // Process-local attempt identity also separates rapid rehosting.
+            for (i, b) in attempt.number.to_le_bytes().iter().enumerate() {
+                id[i] ^= b;
+            }
+            owner
+                .listen(attempt, *address, id)
+                .map_err(|e| e.to_string())?
         }
-        owner
-            .listen(attempt, address, id)
-            .map_err(|e| e.to_string())?
-    } else {
-        // STRUCTURAL GUARANTEE: run is invoked only inside thread::spawn above.
-        owner
-            .connect(attempt, address, network_timeout)
-            .map_err(|e| e.to_string())?;
-        address
+        Open::Reconnect(creds) => {
+            owner
+                .connect_reconnect(
+                    attempt,
+                    creds.address,
+                    creds.session,
+                    creds.slot,
+                    creds.token,
+                    creds.name.clone(),
+                    network_timeout,
+                )
+                .map_err(|e| e.to_string())?;
+            creds.address
+        }
+        Open::Spectate {
+            address,
+            name,
+            release,
+        } => {
+            owner
+                .connect_spectator(attempt, *address, name.clone(), *release, network_timeout)
+                .map_err(|e| e.to_string())?;
+            *address
+        }
+        _ => {
+            // STRUCTURAL GUARANTEE: run is invoked only inside thread::spawn above.
+            owner
+                .connect(attempt, address, network_timeout)
+                .map_err(|e| e.to_string())?;
+            address
+        }
     };
     let mut snapshot = match &open {
         Open::Host { snapshot, .. } => {
@@ -840,6 +1030,15 @@ fn run(
         None
     };
     let mut peers: [Option<Connection>; SLOTS] = [None; SLOTS];
+    let mut spectators: [Option<Connection>; network::MAX_SPECTATORS] =
+        [None; network::MAX_SPECTATORS];
+    let mut spectator_synced = [false; network::MAX_SPECTATORS];
+    let mut spectator_sent_revisions = [None; network::MAX_SPECTATORS];
+    let mut synced_players = [false; SLOTS];
+    let mut reconnect_tokens: [Option<[u8; 16]>; SLOTS] = [None; SLOTS];
+    let mut next_token_nonce = 1u64;
+    let mut snapshot_receiver: Option<network::snapshot_transfer::Receiver> = None;
+    let mut notified_lobby_spectators = false;
     // Admitted peers whose connection ended; sends to them are dropped, as
     // the original ignores a failed directed send.
     let mut departed = [false; SLOTS];
@@ -880,7 +1079,7 @@ fn run(
         if start_deadline.is_some_and(|d| !committed && Instant::now() > d) {
             return Err("Timed out validating connected startup content.".into());
         }
-        if !admitted && Instant::now() > deadline {
+        if !admitted && snapshot_receiver.is_none() && Instant::now() > deadline {
             return Err("Timed out waiting for session information or lobby admission.".into());
         }
         if let Some(discovery) = &discovery {
@@ -901,6 +1100,24 @@ fn run(
         };
         let silence_stall = pulse::silence_threshold(silence_limit);
         let stall_recent = Duration::from_secs(15).min(silence_limit);
+        if host
+            && !notified_lobby_spectators
+            && let Some(binding) = binding
+        {
+            notified_lobby_spectators = true;
+            for (idx, connection) in spectators.iter().enumerate() {
+                if let Some(connection) = *connection
+                    && !spectator_synced[idx]
+                {
+                    gameplay
+                        .send(network::commands::Gameplay::SnapshotNeeded {
+                            binding,
+                            connection,
+                        })
+                        .map_err(|_| "Gameplay ingress queue is closed".to_string())?;
+                }
+            }
+        }
         // Preserve unread TCP ingress while this process constructs its world.
         // No committed gameplay message may be consumed with an absent binding.
         let events = if constructing || promoting {
@@ -916,19 +1133,56 @@ fn run(
                     connection,
                     local_slot,
                 } => {
-                    peers[connection.slot() as usize] = Some(connection);
-                    departed[connection.slot() as usize] = false;
-                    admission_ranks[connection.slot() as usize] = None;
-                    if host {
-                        sent_revisions[connection.slot() as usize] = None;
+                    if host && connection.is_spectator() {
+                        let idx = usize::from(connection.slot()) - SLOTS;
+                        spectators[idx] = Some(connection);
+                        spectator_synced[idx] = false;
+                        spectator_sent_revisions[idx] = None;
+                        if let Some(binding) = binding {
+                            gameplay
+                                .send(network::commands::Gameplay::SnapshotNeeded {
+                                    binding,
+                                    connection,
+                                })
+                                .map_err(|_| "Gameplay ingress queue is closed".to_string())?;
+                        }
+                    } else if host && committed {
+                        // Mid-game reconnecting player: hold live broadcasts until
+                        // its clean-tick-boundary world snapshot is queued.
+                        let slot = usize::from(connection.slot());
+                        peers[slot] = Some(connection);
+                        synced_players[slot] = false;
+                        if let Some(binding) = binding {
+                            gameplay
+                                .send(network::commands::Gameplay::SnapshotNeeded {
+                                    binding,
+                                    connection,
+                                })
+                                .map_err(|_| "Gameplay ingress queue is closed".to_string())?;
+                        }
                     } else {
-                        local_peer = local_slot;
+                        peers[connection.slot() as usize] = Some(connection);
+                        departed[connection.slot() as usize] = false;
+                        admission_ranks[connection.slot() as usize] = None;
+                        if host {
+                            sent_revisions[connection.slot() as usize] = None;
+                        } else {
+                            local_peer = local_slot;
+                            if network::is_spectator_slot(local_slot) {
+                                admitted = true;
+                            }
+                        }
                     }
                 }
                 // A removed peer may still have queued frames or EOF. Neither
                 // can change the replacement computer or a later admission.
                 Event::Message { connection, .. }
-                    if removed || peers[usize::from(connection.slot())] != Some(connection) =>
+                    if removed
+                        || if connection.is_spectator() {
+                            spectators[usize::from(connection.slot()) - SLOTS] != Some(connection)
+                        } else {
+                            peers[usize::from(connection.slot())] != Some(connection)
+                        } =>
                 {
                     continue;
                 }
@@ -989,16 +1243,97 @@ fn run(
                             // the sender, whose own echo is already in its ring.
                             send_chat(owner, &peers, authority, roster, &packet, Some(origin))?;
                         }
-                        let local = roster
-                            .local_row(local_peer)
-                            .ok_or("Chat local row absent")?;
-                        if packet.reaches(local) {
-                            let mut display = chat.lock().map_err(|_| "Chat lock poisoned")?;
-                            display.snapshot = Some(roster.clone());
-                            display.local_peer = local_peer;
-                            display
-                                .append(row, &packet.text)
-                                .map_err(|e| e.to_string())?;
+                        if network::is_spectator_slot(local_peer) {
+                            if packet.recipients == 0 {
+                                let mut display = chat.lock().map_err(|_| "Chat lock poisoned")?;
+                                display.snapshot = Some(roster.clone());
+                                display.local_peer = local_peer;
+                                display
+                                    .append(row, &packet.text)
+                                    .map_err(|e| e.to_string())?;
+                            }
+                        } else {
+                            let local = roster
+                                .local_row(local_peer)
+                                .ok_or("Chat local row absent")?;
+                            if packet.reaches(local) {
+                                let mut display = chat.lock().map_err(|_| "Chat lock poisoned")?;
+                                display.snapshot = Some(roster.clone());
+                                display.local_peer = local_peer;
+                                display
+                                    .append(row, &packet.text)
+                                    .map_err(|e| e.to_string())?;
+                            }
+                        }
+                    }
+                    Message::ReconnectToken { slot, token }
+                        if !host && slot == local_peer && connection.slot() == authority =>
+                    {
+                        let current_name = snapshot
+                            .as_ref()
+                            .and_then(|roster| {
+                                let row = roster.local_row(local_peer)?;
+                                Some(roster.rows[row].player.name.clone())
+                            })
+                            .or_else(|| match &open {
+                                Open::Join { name, .. } => Some(name.clone()),
+                                Open::Reconnect(creds) => Some(creds.name.clone()),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        let sess = session(owner, attempt)?;
+                        if let Ok(mut guard) = reconnect_credentials.lock() {
+                            *guard = Some(ReconnectCredentials {
+                                address,
+                                session: sess,
+                                slot,
+                                token,
+                                name: current_name,
+                            });
+                        }
+                    }
+                    Message::ReconnectSnapshot(header)
+                        if !host
+                            && !committed
+                            && connection.slot() == authority
+                            && header.slot == local_peer =>
+                    {
+                        snapshot_receiver = Some(
+                            network::snapshot_transfer::Receiver::new(*header)
+                                .map_err(|e| e.to_string())?,
+                        );
+                    }
+                    Message::SnapshotChunk(chunk)
+                        if !host
+                            && !committed
+                            && connection.slot() == authority
+                            && snapshot_receiver.is_some() =>
+                    {
+                        let receiver = snapshot_receiver.as_mut().unwrap();
+                        if let Some(completed) = receiver.push(chunk).map_err(|e| e.to_string())? {
+                            snapshot_receiver = None;
+                            snapshot = Some(completed.header.lobby.clone());
+                            admitted = true;
+                            authority = completed.header.authority;
+                            stream.reset(completed.header.next_commit, completed.header.deadline);
+                            if let Open::Reconnect(creds) = &open
+                                && let Ok(mut guard) = reconnect_credentials.lock()
+                            {
+                                *guard = Some(creds.clone());
+                            }
+                            owner.begin_start(attempt).map_err(|e| e.to_string())?;
+                            committed = true;
+                            let mut item = completed;
+                            while !cancel.load(Ordering::Relaxed) {
+                                match snapshot_tx.try_send(item) {
+                                    Ok(()) => break,
+                                    Err(TrySendError::Full(back)) => {
+                                        item = back;
+                                        thread::sleep(Duration::from_millis(5));
+                                    }
+                                    Err(TrySendError::Disconnected(_)) => break,
+                                }
+                            }
                         }
                     }
                     Message::Authority { slot, deadline }
@@ -1085,13 +1420,51 @@ fn run(
                                 )),
                             );
                         } else if starting.is_none()
-                            && roster.request(connection.slot(), request).is_ok()
+                            && roster.request(connection.slot(), request.clone()).is_ok()
                         {
                             let slot = usize::from(connection.slot());
                             if admission_ranks[slot].is_none() {
                                 admission_ranks[slot] = Some(next_rank);
                                 next_rank =
                                     next_rank.checked_add(1).ok_or("Admission rank exhausted")?;
+                            }
+                            if let Some(row_idx) = roster.local_row(connection.slot()) {
+                                let assigned_name = roster.rows[row_idx].player.name.clone();
+                                if let Some(token) = reconnect_tokens[slot] {
+                                    owner
+                                        .register_reconnect_seat(
+                                            attempt,
+                                            connection.slot(),
+                                            assigned_name,
+                                            token,
+                                        )
+                                        .map_err(|e| e.to_string())?;
+                                } else if matches!(request, Request::Join { .. }) {
+                                    let host_session = session(owner, attempt)?;
+                                    let token = mint_reconnect_token(
+                                        host_session,
+                                        connection.slot(),
+                                        next_token_nonce,
+                                    );
+                                    next_token_nonce = next_token_nonce.wrapping_add(1);
+                                    reconnect_tokens[slot] = Some(token);
+                                    owner
+                                        .register_reconnect_seat(
+                                            attempt,
+                                            connection.slot(),
+                                            assigned_name,
+                                            token,
+                                        )
+                                        .map_err(|e| e.to_string())?;
+                                    reply(
+                                        owner,
+                                        connection,
+                                        Message::ReconnectToken {
+                                            slot: connection.slot(),
+                                            token,
+                                        },
+                                    )?;
+                                }
                             }
                             changed = true;
                         } else {
@@ -1162,9 +1535,22 @@ fn run(
                                 return Err("Invalid lobby revision.".into());
                             }
                         }
-                        admitted = next.local_row(local_peer).is_some();
-                        snapshot = Some(next);
-                        changed = admitted;
+                        if network::is_spectator_slot(local_peer) {
+                            admitted = true;
+                            snapshot = Some(next);
+                            changed = true;
+                        } else {
+                            admitted = next.local_row(local_peer).is_some();
+                            if admitted
+                                && let Some(row_idx) = next.local_row(local_peer)
+                                && let Ok(mut guard) = reconnect_credentials.lock()
+                                && let Some(creds) = guard.as_mut()
+                            {
+                                creds.name = next.rows[row_idx].player.name.clone();
+                            }
+                            snapshot = Some(next);
+                            changed = admitted;
+                        }
                     }
                     Message::Start(start) if !host && admitted && starting.is_none() => {
                         let frozen = snapshot.clone().ok_or("Start without lobby")?;
@@ -1341,9 +1727,36 @@ fn run(
                 },
                 Event::Failed { connection, .. }
                     if removed
-                        || connection.is_some_and(|c| peers[usize::from(c.slot())] != Some(c)) =>
+                        || connection.is_some_and(|c| {
+                            if c.is_spectator() {
+                                spectators[usize::from(c.slot()) - SLOTS] != Some(c)
+                            } else {
+                                peers[usize::from(c.slot())] != Some(c)
+                            }
+                        }) =>
                 {
                     continue;
+                }
+                // A spectator disconnecting never disrupts active players, never
+                // enters the disconnect table, and frees its spectator slot.
+                Event::Failed {
+                    connection: Some(connection),
+                    ..
+                } if host && connection.is_spectator() => {
+                    let idx = usize::from(connection.slot()) - SLOTS;
+                    spectators[idx] = None;
+                    spectator_synced[idx] = false;
+                    spectator_sent_revisions[idx] = None;
+                }
+                Event::Failed {
+                    connection: None,
+                    error: network::transport::Error::Rejected(reason),
+                } if !host => {
+                    if let Ok(mut guard) = rejected.lock() {
+                        *guard = Some(reason);
+                    }
+                    deliver(publish, cancel, Update::Refused(reason.to_string()));
+                    return Ok(());
                 }
                 Event::Failed { connection, error } if committed || host && starting.is_some() => {
                     // Migration/removal can recover this loss, but retain the
@@ -1371,6 +1784,11 @@ fn run(
                     // human becomes authority before handling the old host's loss.
                     // Before commit, only the host can enter this loss path.
                     if !host {
+                        // A read-only spectator never runs host migration.
+                        if network::is_spectator_slot(local_peer) {
+                            host_lost.store(true, Ordering::Relaxed);
+                            return Ok(());
+                        }
                         let lost_authority = connection.is_some_and(|c| {
                             c.slot() == authority && peers[usize::from(authority)] == Some(c)
                         });
@@ -1445,6 +1863,9 @@ fn run(
                         }
                         host = true;
                         promoting = true;
+                        for (slot, peer) in peers.iter().enumerate() {
+                            synced_players[slot] = peer.is_some() && !departed[slot];
+                        }
                         gameplay
                             .send(network::commands::Gameplay::Promoted {
                                 binding: world,
@@ -1455,8 +1876,10 @@ fn run(
                     // The authority schedules the departed player's removal
                     // after every frame this connection delivered.
                     if let Some(connection) = connection {
-                        peers[usize::from(connection.slot())] = None;
-                        departed[usize::from(connection.slot())] = true;
+                        let slot = usize::from(connection.slot());
+                        peers[slot] = None;
+                        synced_players[slot] = false;
+                        departed[slot] = true;
                         losses.push(connection);
                     }
                 }
@@ -1472,7 +1895,10 @@ fn run(
                         return Err(format!("Host connection ended: {error}."));
                     }
                     if let Some(connection) = connection {
-                        peers[connection.slot() as usize] = None;
+                        let slot = connection.slot() as usize;
+                        peers[slot] = None;
+                        reconnect_tokens[slot] = None;
+                        let _ = owner.clear_reconnect_seat(attempt, connection.slot());
                         let roster = snapshot.as_mut().unwrap();
                         let revision = roster.revision;
                         roster
@@ -1635,7 +2061,7 @@ fn run(
                         return Err("Gameplay message has wrong local role".into());
                     }
                     let destinations: Vec<_> = if let Some(target) = target {
-                        if departed[target.slot() as usize] {
+                        if target.is_spectator() || departed[target.slot() as usize] {
                             continue;
                         }
                         owner
@@ -1651,10 +2077,17 @@ fn run(
                             .rows
                             .iter()
                             .filter_map(|r| r.peer)
-                            .filter(|&p| p != authority && !departed[p as usize])
+                            .filter(|&p| {
+                                p != authority
+                                    && !departed[p as usize]
+                                    && synced_players[p as usize]
+                            })
                             .map(|p| peers[p as usize].ok_or("Admitted gameplay peer missing"))
                             .collect::<Result<Vec<_>, _>>()?
                     } else {
+                        if network::is_spectator_slot(local_peer) {
+                            return Err("Spectator cannot submit gameplay commands".into());
+                        }
                         vec![peers[usize::from(authority)].ok_or("Authority connection missing")?]
                     };
                     if host && target.is_none() {
@@ -1664,6 +2097,58 @@ fn run(
                         owner
                             .send_reliable(connection, message.clone())
                             .map_err(|e| e.to_string())?;
+                    }
+                    if host
+                        && target.is_none()
+                        && matches!(
+                            message,
+                            Message::CommandCommit(_) | Message::CommandDeadline { .. }
+                        )
+                    {
+                        for (idx, connection) in spectators.iter().enumerate() {
+                            if spectator_synced[idx]
+                                && let Some(connection) = *connection
+                            {
+                                // A lagging or broken spectator must never disrupt players.
+                                let _ = owner.send_reliable(connection, message.clone());
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Command::Snapshot(binding, payload) => {
+                    owner.validate_binding(binding).map_err(|e| e.to_string())?;
+                    if !host {
+                        return Err("Only the authority may send snapshots".into());
+                    }
+                    let (connection, header, bytes) = *payload;
+                    let still_connected = if connection.is_spectator() {
+                        spectators[usize::from(connection.slot()) - SLOTS] == Some(connection)
+                    } else {
+                        peers[usize::from(connection.slot())] == Some(connection)
+                    };
+                    if !still_connected {
+                        continue;
+                    }
+                    let mut source = network::snapshot_transfer::Source::new(bytes)
+                        .map_err(|e| e.to_string())?;
+                    let mut ok = owner
+                        .send_reliable(connection, Message::ReconnectSnapshot(Box::new(header)))
+                        .is_ok();
+                    while ok && let Some(chunk) = source.peek() {
+                        source.advance();
+                        ok = owner
+                            .send_reliable(connection, Message::SnapshotChunk(chunk))
+                            .is_ok();
+                    }
+                    if ok {
+                        if connection.is_spectator() {
+                            spectator_synced[usize::from(connection.slot()) - SLOTS] = true;
+                        } else {
+                            let slot = usize::from(connection.slot());
+                            synced_players[slot] = true;
+                            departed[slot] = false;
+                        }
                     }
                     continue;
                 }
@@ -1765,6 +2250,7 @@ fn run(
                 }
                 Command::Name(name) => {
                     if starting.is_none()
+                        && !network::is_spectator_slot(local_peer)
                         && let Some(roster) = snapshot.as_mut().filter(|_| admitted)
                     {
                         let request = Request::Name { name };
@@ -1801,7 +2287,7 @@ fn run(
                 Command::Edit(action) => action,
                 Command::Stage(_) => unreachable!(),
             };
-            if starting.is_some() {
+            if starting.is_some() || network::is_spectator_slot(local_peer) {
                 continue;
             }
             let Some(roster) = snapshot.as_mut().filter(|_| admitted) else {
@@ -1858,6 +2344,7 @@ fn run(
                                         Err(error) => return Err(error.to_string()),
                                     }
                                 }
+                                depart_reconnect_seat(owner, attempt, peer, &mut reconnect_tokens);
                                 departed[slot] = true;
                                 admission_ranks[slot] = None;
                                 sent_revisions[slot] = None;
@@ -1977,6 +2464,14 @@ fn run(
                     retain_loss(connection, &mut peers, &mut departed, &mut losses);
                 }
             }
+            for peer in starting
+                .iter()
+                .flat_map(|ticket| &ticket.view.snapshot.rows)
+                .filter_map(|r| r.peer)
+                .filter(|&p| p != authority && peers[p as usize].is_some())
+            {
+                synced_players[usize::from(peer)] = true;
+            }
             owner.begin_start(attempt).map_err(|e| e.to_string())?;
             committed = true;
             pending = Some(Update::Validated);
@@ -1997,6 +2492,21 @@ fn run(
                     // a slow receiver cannot retire all the other lobby peers.
                     Err(network::transport::Error::QueueFull) => (),
                     Err(error) => return Err(error.to_string()),
+                }
+            }
+            for (idx, connection) in spectators
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| c.map(|c| (i, c)))
+            {
+                if spectator_sent_revisions[idx] == Some(roster.revision) {
+                    continue;
+                }
+                if owner
+                    .send(connection, Message::Lobby(roster.clone()))
+                    .is_ok()
+                {
+                    spectator_sent_revisions[idx] = Some(roster.revision);
                 }
             }
         }
@@ -2145,7 +2655,9 @@ fn unreachable_reason(error: network::transport::Error) -> engine_wording::Unrea
         Error::Protocol(_) | Error::Handshake | Error::Truncated | Error::Closed => {
             Unreachable::NotThisGame
         }
-        Error::Io(_) | Error::QueueFull | Error::Unavailable => Unreachable::Other,
+        Error::Io(_) | Error::QueueFull | Error::Unavailable | Error::Rejected(_) => {
+            Unreachable::Other
+        }
     }
 }
 
@@ -2161,6 +2673,35 @@ fn deliver(publish: &SyncSender<Update>, cancel: &AtomicBool, update: Update) {
             _ => break,
         }
     }
+}
+
+fn mint_reconnect_token(session: [u8; 16], slot: u8, nonce: u64) -> [u8; 16] {
+    use sha2::{Digest, Sha256};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut hasher = Sha256::new();
+    hasher.update(session);
+    hasher.update([slot]);
+    hasher.update(nonce.to_le_bytes());
+    hasher.update(nanos.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut token = [0u8; 16];
+    token.copy_from_slice(&digest[..16]);
+    if token == [0; 16] {
+        token[0] = 1;
+    }
+    token
+}
+
+fn depart_reconnect_seat(
+    owner: &Owner,
+    attempt: Attempt,
+    peer: u8,
+    reconnect_tokens: &mut [Option<[u8; 16]>; SLOTS],
+) {
+    reconnect_tokens[usize::from(peer)] = None;
+    let _ = owner.clear_reconnect_seat(attempt, peer);
 }
 
 fn reply(owner: &Owner, connection: Connection, message: Message) -> Result<(), String> {

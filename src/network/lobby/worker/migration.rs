@@ -32,6 +32,11 @@ impl Default for History {
     }
 }
 impl History {
+    pub fn reset(&mut self, next: u64, deadline: u32) {
+        self.commits.clear();
+        self.next = next;
+        self.deadline = deadline;
+    }
     pub fn retain(&mut self, message: &Message) -> Result<(), String> {
         match message {
             Message::CommandCommit(commit) => {
