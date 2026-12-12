@@ -87,6 +87,9 @@ fn older_and_unrecognized_metadata_is_advisory_and_changes_notice_identity() {
     paths.validate().unwrap();
     let first = version_notice(&paths).unwrap().unwrap();
     assert!(first.message.contains("Executable version: unrecognized"));
+    // An unrecognised executable keeps the warning in the setup report.
+    assert!(first.warning);
+    assert!(first.content_differences.is_some());
     assert!(
         first
             .message
@@ -236,4 +239,15 @@ fn source_failures_keep_diagnoses_and_explain_detected_version_support() {
         .set_len(64 * 1024 * 1024 + 1)
         .unwrap();
     assert!(digest(&huge).unwrap_err().contains("Re-copy"));
+}
+
+#[test]
+fn only_a_recognised_complete_copy_is_an_ordinary_difference_from_1_4() {
+    use super::is_ordinary_difference;
+    for version in ["1.0", "1.2", "1.3", "1.4"] {
+        assert!(is_ordinary_difference(version, 0), "{version}");
+        // A script that is really missing is a problem for any version.
+        assert!(!is_ordinary_difference(version, 1), "{version}");
+    }
+    assert!(!is_ordinary_difference("unrecognized", 0));
 }

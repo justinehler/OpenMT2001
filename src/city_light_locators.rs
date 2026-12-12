@@ -46,7 +46,7 @@ pub fn landing(index: &ArchiveIndex, archive: &[u8]) -> Option<Vec<[f32; 3]>> {
     let dependency = if value.is_ok() {
         "Landing-light locator art"
     } else {
-        "Landing-light art unavailable; airport lights disabled."
+        crate::content_notice::LANDING_LIGHTS
     };
     Report::current().optional(
         "Landing lights",
@@ -80,7 +80,7 @@ pub fn optional(index: &ArchiveIndex, archive: &[u8]) -> Option<[[f32; 3]; 2]> {
     let dependency = if value.is_ok() {
         "Flashing-light locator art"
     } else {
-        "Flashing-light art unavailable; ambient lights disabled."
+        crate::content_notice::AMBIENT_LIGHTS
     };
     Report::current().optional(
         "Ambient lights",

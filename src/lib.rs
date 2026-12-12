@@ -6,6 +6,7 @@ pub mod auction_spotlights;
 pub mod audio_requests;
 pub mod board;
 pub mod board_style;
+pub mod bridge_cost;
 pub mod build_file;
 pub mod build_panel;
 pub mod building_models;

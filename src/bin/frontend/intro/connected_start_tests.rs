@@ -55,6 +55,7 @@ fn settings() -> Settings {
         difficulty: 1,
         map: b"empty.lua".to_vec(),
         map_checksum: 0,
+        release: openmt2001::executable::release::Release::V1_4,
     }
 }
 fn ticket() -> Ticket {
@@ -763,6 +764,7 @@ fn linked_sessions<'s, const PEERS: usize>(
                     format!("Client {client}").into_bytes()
                 },
                 token: 4 - client as i8,
+                release: openmt2001::executable::release::Release::V1_4,
             },
         )
         .unwrap();

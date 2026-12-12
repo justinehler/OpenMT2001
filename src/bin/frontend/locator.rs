@@ -3863,6 +3863,14 @@ impl Assets {
             || state.saved_panels && inside(p, [5.6, 101.6, 28.8, 124.8])
             || state.body_open() && inside(p, [4.8, 4.8, self.bounds[2], self.bounds[3]])
     }
+    /// The left panel's whole header strip (the title child of 41e1e8),
+    /// including its icon and title text. It gives the control cursor only.
+    pub fn header_strip_at(&self, p: [i32; 2]) -> bool {
+        crate::cursor::control_hover(
+            self.property_title_action_bounds,
+            Some(p.map(|x| x as f32 * 0.5)),
+        )
+    }
     fn hit(&self, state: &Locator, p: [i32; 2]) -> Action {
         let p = p.map(|x| x as f32 * 0.5);
         if let Some(action) = state.side_icon_at(p) {
@@ -4548,6 +4556,10 @@ impl Locator {
             return Some(Action::Toggle);
         }
         None
+    }
+    /// Whether the City View body (and so its header strip) is showing.
+    pub fn header_visible(&self) -> bool {
+        self.body_open()
     }
     pub fn enabled_cursor_hover(&self, assets: &Assets, point: Option<[i32; 2]>) -> bool {
         point.is_some_and(|p| assets.hit(self, p) != Action::None)
@@ -8607,6 +8619,11 @@ impl Assets {
         let list = center(layout.list.bounds);
         let track = center(ui::slider_track(layout.scrollbar, true));
         (assets, state, list, track)
+    }
+    /// Invented header-strip bounds for CPU hover tests.
+    pub fn with_header_strip_test_bounds(mut self, bounds: [f32; 4]) -> Self {
+        self.property_title_action_bounds = bounds;
+        self
     }
     pub fn toolbar_admission_test_fixture() -> Self {
         let mut assets = Self::routing_test_fixture();

@@ -57,6 +57,36 @@ impl Release {
         }
     }
 
+    /// The release as the network wire carries it (one byte).
+    pub fn wire_code(self) -> u8 {
+        match self {
+            Self::V1_0 => 0,
+            Self::V1_2 => 1,
+            Self::V1_3 => 2,
+            Self::V1_4 => 3,
+            Self::Unrecognized => 4,
+        }
+    }
+
+    pub fn from_wire_code(code: u8) -> Option<Self> {
+        Some(match code {
+            0 => Self::V1_0,
+            1 => Self::V1_2,
+            2 => Self::V1_3,
+            3 => Self::V1_4,
+            4 => Self::Unrecognized,
+            _ => return None,
+        })
+    }
+
+    /// Whether two players on these releases may share a network game. Two
+    /// different known releases may not: their rules and data differ. A copy
+    /// that is not recognized cannot be named, so it is not turned away here;
+    /// the connected start still compares the whole game content.
+    pub fn plays_with(self, other: Self) -> bool {
+        self == other || self == Self::Unrecognized || other == Self::Unrecognized
+    }
+
     /// The (major, minor) its welcome caption names. A release that is not
     /// recognized shows 1.4, the version the engine targets.
     pub fn caption_numbers(self) -> [i32; 2] {
@@ -104,6 +134,23 @@ mod tests {
         assert_eq!(Release::identify(&[0u8; 16]), Release::Unrecognized);
         assert_eq!(Release::V1_0.label(), "1.0");
         assert_eq!(Release::V1_4.label(), "1.4");
+    }
+
+    #[test]
+    fn wire_codes_round_trip_and_only_different_known_releases_refuse_each_other() {
+        use Release::*;
+        let all = [V1_0, V1_2, V1_3, V1_4, Unrecognized];
+        for release in all {
+            assert_eq!(Release::from_wire_code(release.wire_code()), Some(release));
+        }
+        assert_eq!(Release::from_wire_code(5), None);
+        for a in all {
+            for b in all {
+                let known = a != Unrecognized && b != Unrecognized;
+                assert_eq!(a.plays_with(b), !known || a == b, "{a:?} {b:?}");
+                assert_eq!(a.plays_with(b), b.plays_with(a));
+            }
+        }
     }
 
     #[test]

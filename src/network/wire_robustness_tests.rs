@@ -32,6 +32,7 @@ fn corpus() -> Vec<Frame> {
             difficulty: content.difficulty,
             map: b"test.lua".to_vec(),
             map_checksum: content.map_checksum,
+            release: crate::executable::release::Release::V1_4,
         },
         b"Host".to_vec(),
         9,
@@ -49,6 +50,7 @@ fn corpus() -> Vec<Frame> {
         Message::LobbyRequest(lobby::Request::Join {
             name: vec![255; 31],
             token: 8,
+            release: crate::executable::release::Release::V1_4,
         }),
         Message::LobbyRequest(lobby::Request::Edit {
             token: 8,

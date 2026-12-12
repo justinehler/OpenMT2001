@@ -29,6 +29,22 @@ impl State {
         self.notice.is_some()
     }
 
+    /// The compact or expanded strip's open/close button (the gavel icon).
+    pub fn over_button(&self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
+        self.notice.is_some() && inside(assets.button_bounds(self.expanded), pointer)
+    }
+    /// Anywhere on the strip: its backing, which owns the pointer so the
+    /// city under it is neither picked nor captioned.
+    pub fn covers(&self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
+        self.notice.is_some()
+            && (inside(assets.bounds(self.expanded), pointer)
+                || inside(assets.button_bounds(self.expanded), pointer))
+    }
+    /// Whether the strip shows its expanded body.
+    pub fn expanded(&self) -> bool {
+        self.expanded
+    }
+
     pub fn click_target(&self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
         self.notice.is_some()
             && pointer.is_some_and(|[x, y]| {
@@ -104,6 +120,10 @@ impl State {
         }
         Ok(())
     }
+}
+fn inside(bounds: [f32; 4], pointer: Option<[f32; 2]>) -> bool {
+    pointer
+        .is_some_and(|[x, y]| x >= bounds[0] && x <= bounds[2] && y >= bounds[1] && y <= bounds[3])
 }
 struct Layout {
     base: Vec<Surface>,
@@ -629,6 +649,26 @@ fn peer_names_all_bytes_lengths_and_format_tokens_stay_literal_in_auction_notice
 // Inert resources for CPU input routing; never rendered or played.
 #[cfg(any(test, feature = "test-support"))]
 impl Assets {
+    /// Invented strip geometry (compact and expanded) for CPU hover tests.
+    pub fn hover_test_fixture() -> Self {
+        let layout = |backing: [f32; 4]| Layout {
+            base: vec![],
+            backing,
+            title: [0.; 4],
+            button: [575., 112., 605., 142.],
+            timer: [565., 145., 615., 170.],
+            portrait: [570., 175., 610., 205.],
+            label: [0.; 4],
+            bid: [0.; 4],
+        };
+        Self {
+            layouts: vec![
+                layout([560., 110., 620., 210.]),
+                layout([440., 110., 620., 210.]),
+            ],
+            ..Self::routing_test_fixture()
+        }
+    }
     pub fn routing_test_fixture() -> Self {
         Self {
             layouts: Default::default(),

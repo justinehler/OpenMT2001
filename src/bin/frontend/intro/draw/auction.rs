@@ -371,15 +371,6 @@ impl Intro {
                 );
             }
 
-            if let Some(status) = &view.live_status {
-                presenter.set_title(&format!(
-                    "OpenMT2001 - auction{}",
-                    status
-                        .failure
-                        .as_ref()
-                        .map_or(String::new(), |e| format!(" - stopped: {e}"))
-                ));
-            }
             self.present_city_frame(presenter)?;
             return Ok(true);
         }
