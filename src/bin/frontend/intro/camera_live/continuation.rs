@@ -1,15 +1,15 @@
 //! Inert4ba5eb..BEFORE4ba9d5. No focus, camera tick, scheduler, save or ack.
 //! All getters are at the actual source point; callbacks are synchronous and
 //! fallible. Error means prior effects RETAINED, never restart/replay/rollback.
-use super::{
-    chat_ring::Ring,
-    navigation::Group,
-    ui_selection::{Selected, SelectionKey},
-};
+use super::ui_selection::Selected;
+#[cfg(test)]
+use super::{chat_ring::Ring, navigation::Group, ui_selection::SelectionKey};
+#[cfg(test)]
 use openmt2001::native_input::{
     BoundaryError, BufferedKeyboard, KeyboardMode, PollReport, PortableDeviceAdapter, StagedInput,
 };
 pub type Result<T> = std::result::Result<T, String>;
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Byte {
     Media8fca98,
@@ -24,6 +24,7 @@ pub enum Byte {
     Test8b23bc,
     SignedReason3_8b22d3,
 }
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Word {
     Count822d38,
@@ -35,6 +36,7 @@ pub enum Word {
     TargetY93af98,
     TargetX93af94,
 }
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
     MediaBranch,
@@ -43,6 +45,7 @@ pub enum Exit {
     ActivityLocked,
     Normal,
 }
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     PrefixComplete,
@@ -50,11 +53,13 @@ pub enum Phase {
 }
 ///Not Clone/Copy and cannot construct a tail/camera/save acknowledgement.
 ///Only run() can create a production receipt. The final join is REQUIRED.
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "Only continuation completed; join SAME focus then camera tail before central/save acknowledgment"]
 pub struct BeforeTail {
     exit: Exit,
 }
+#[cfg(test)]
 impl BeforeTail {
     pub fn phase(&self) -> Phase {
         Phase::ContinuationComplete
@@ -70,12 +75,14 @@ impl BeforeTail {
         Self { exit: Exit::Normal }
     }
 }
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub struct Interrupted {
     pub phase: Phase,
     pub at: &'static str,
     pub reason: String,
 }
+#[cfg(test)]
 impl std::fmt::Display for Interrupted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -87,11 +94,12 @@ impl std::fmt::Display for Interrupted {
 }
 ///Actual receiver identity AND vtable, reread before each call. Unknown
 ///vtable/null is a reached unsupported native dereference/provider boundary.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Receiver {
     address: u32,
-    vtable: u32,
 }
+#[cfg(test)]
 impl Receiver {
     pub fn from_source(address: u32, vtable: u32) -> Result<Self> {
         if address == 0 {
@@ -100,27 +108,27 @@ impl Receiver {
         if vtable != 0x52ae80 {
             return Err(format!("central input vtable{vtable:08x} unsupported"));
         }
-        Ok(Self { address, vtable })
+        Ok(Self { address })
     }
     pub fn address(self) -> u32 {
         self.address
     }
-    pub fn vtable(self) -> u32 {
-        self.vtable
-    }
 }
 ///No new device/clock/input authority: borrowed actual resolved receiver's
 ///provider. Mode/flags are read at each poll entry, AFTER earlier callbacks.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Poll {
     Mouse,
     Keyboard,
 }
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceMode {
     Mouse,
     KeyboardBuffering(u32),
 }
+#[cfg(test)]
 pub struct LiveDevice<'a> {
     pub receiver: Receiver,
     pub replay: u8,
@@ -143,6 +151,7 @@ impl ParticipantDescriptor {
         self.0
     }
 }
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     Media4b9210,
@@ -167,6 +176,7 @@ pub enum Effect {
 ///No successful missing-provider defaults or source snapshots. The SAME public
 ///StagedInput must back input() and live_device_input(), groups, CHAR and the
 ///later camera adapter. Input packets are never rebuilt or cleared here.
+#[cfg(test)]
 pub trait Source {
     fn input(&self) -> Result<&StagedInput>;
     fn input_mut(&mut self) -> Result<&mut StagedInput>;
@@ -197,7 +207,9 @@ pub trait Source {
     fn transient823168_present(&mut self) -> Result<bool>;
     fn effect(&mut self, effect: Effect) -> Result<()>;
 }
+#[cfg(test)]
 struct Adapter<'a>(&'a mut dyn PortableDeviceAdapter);
+#[cfg(test)]
 impl PortableDeviceAdapter for Adapter<'_> {
     fn mouse_state(&mut self, d: &mut [u8; 16]) -> std::result::Result<i32, BoundaryError> {
         self.0.mouse_state(d)
@@ -209,6 +221,7 @@ impl PortableDeviceAdapter for Adapter<'_> {
         self.0.keyboard_events(n)
     }
 }
+#[cfg(test)]
 fn poll<C: Source>(c: &mut C, index: u8) -> Result<PollReport> {
     let receiver = c.resolve_receiver8b2278()?; //Reload receiver AND vtable0/1.
     let call = if index == 0 {
@@ -268,12 +281,15 @@ fn poll<C: Source>(c: &mut C, index: u8) -> Result<PollReport> {
         Ok(report)
     }
 }
+#[cfg(test)]
 fn held<C: Source>(c: &C, i: usize) -> Result<bool> {
     Ok(c.input()?.cells().keyboard_current[i] != 0)
 }
+#[cfg(test)]
 fn edge<C: Source>(c: &C, i: usize) -> Result<bool> {
     Ok(held(c, i)? && c.input()?.cells().keyboard_prior[i] == 0)
 }
+#[cfg(test)]
 fn cycle<C: Source>(c: &mut C) -> Result<()> {
     let selected = c.current822d50()?; //PE pointer first, then count, then kind.
     let count = c.word(Word::ParticipantCount7a18ec)? as i32;
@@ -316,6 +332,7 @@ fn cycle<C: Source>(c: &mut C) -> Result<()> {
 }
 ///Call ONLY after the actual group prefix completed on this operation. This
 ///returns before43e3b0, never a transport Observation or successful central.
+#[cfg(test)]
 pub fn run<C: Source>(
     c: &mut C,
     _prefix: super::group_dispatch::PrefixComplete,

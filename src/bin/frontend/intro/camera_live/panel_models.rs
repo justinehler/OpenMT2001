@@ -1,123 +1,9 @@
 //! Concrete supplied-model frame consumer for common panel transition shells.
 //! Immutable archive assets are borrowed only while loading; no original bytes
 //! are embedded in source. Actual descriptor position/alpha stays in UiGraph.
-use super::ui_graph::{PanelId, UiGraphState};
-use crate::ui::{self, Surface};
-use openmt2001::{
-    archive::ArchiveIndex,
-    mesh::CachedMesh,
-    render::{PreparedScene, Renderer},
-};
+use super::ui_graph::PanelId;
+use openmt2001::mesh::CachedMesh;
 use std::collections::BTreeMap;
-const VIEW: [f32; 16] = [
-    2. / 640.,
-    0.,
-    0.,
-    0.,
-    0.,
-    -2. / 480.,
-    0.,
-    0.,
-    0.,
-    0.,
-    1.,
-    0.,
-    -1.,
-    1.,
-    0.,
-    1.,
-];
-fn path(id: PanelId) -> Result<&'static str, String> {
-    let name = match id {
-        PanelId::A | PanelId::G => "main_panel.tm",
-        PanelId::B => "bap_v2.tm",
-        PanelId::C => "main_panel_v2.tm",
-        PanelId::E => "new_nav_bottom.tm",
-        PanelId::F => "new_nav_top.tm",
-        PanelId::H => "bap_apartments_v2.tm",
-        _ => return Err(format!("No ordinary mesh descriptor for {id:?}")),
-    };
-    Ok(match name {
-        "main_panel.tm" => "gamedata2/brand_new_panels/main_panel.tm",
-        "bap_v2.tm" => "gamedata2/brand_new_panels/bap_v2.tm",
-        "main_panel_v2.tm" => "gamedata2/brand_new_panels/main_panel_v2.tm",
-        "new_nav_bottom.tm" => "gamedata2/brand_new_panels/new_nav_bottom.tm",
-        "new_nav_top.tm" => "gamedata2/brand_new_panels/new_nav_top.tm",
-        "bap_apartments_v2.tm" => "gamedata2/brand_new_panels/bap_apartments_v2.tm",
-        _ => unreachable!(),
-    })
-}
-pub struct Assets {
-    frames: BTreeMap<PanelId, Vec<Vec<Surface>>>,
-}
-impl Assets {
-    ///Supply exactly the model-backed graph panels registered for this UI.
-    ///D is a separate generated world descriptor, never stats_panel.tm.
-    pub fn load(index: &ArchiveIndex, archive: &[u8], ids: &[PanelId]) -> Result<Self, String> {
-        let mut frames = BTreeMap::new();
-        for &id in ids {
-            let path = path(id)?;
-            let entry = index.find(path).ok_or_else(|| format!("Missing {path}"))?;
-            let bytes = archive
-                .get(entry.offset as usize..(entry.offset + entry.length) as usize)
-                .ok_or("Panel model range leaves supplied archive")?;
-            let mesh = CachedMesh::parse(bytes)?;
-            //Bound memory and reject corrupt supplied descriptor counts.
-            if mesh.frames == 0 || mesh.frames > u16::MAX as usize {
-                return Err("Panel frame count leaves nativeu16".into());
-            }
-            let parts = (0..mesh.parts.len()).collect::<Vec<_>>();
-            let mut model = Vec::with_capacity(mesh.frames);
-            for frame in 0..mesh.frames {
-                model.push(ui::panel_frame_base(index, archive, path, &parts, frame)?.0);
-            }
-            frames.insert(id, model);
-        }
-        Ok(Self { frames })
-    }
-    ///43c3a0 model submission remains eligible while hiding or closed with a
-    ///main region. Body overlays use graph.body independently. The caller must draw
-    ///only this shell during motion, in the real group's registration order.
-    ///This uses the existing modern2D supplied-panel conversion; exact native
-    ///material matrix/depth/backing parity is explicitly still a render gap.
-    pub fn prepare_shell(
-        &self,
-        renderer: &Renderer,
-        graph: &UiGraphState,
-        id: PanelId,
-    ) -> Result<Option<PreparedScene>, String> {
-        if !graph.shell(id) {
-            return Ok(None);
-        }
-        let panel = graph.panel(id)?;
-        if panel.independent != 0 {
-            return Ok(None);
-        } //native skips model submit
-        let model = self
-            .frames
-            .get(&id)
-            .ok_or("Reached panel shell lacks supplied model binding")?;
-        if model.len() != panel.frame_count as usize {
-            return Err("Live panel frame count differs from actual model".into());
-        }
-        let mut surfaces = model
-            .get(panel.frame as usize)
-            .ok_or("Live panel frame leaves actual model")?
-            .clone();
-        for surface in &mut surfaces {
-            for vertex in &mut surface.vertices {
-                vertex[0] += panel.position[0];
-                vertex[1] += panel.position[1];
-            }
-            surface.alpha.fill(panel.alpha);
-        }
-        Ok(Some(renderer.prepare(
-            &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
-            VIEW,
-            None,
-        )?))
-    }
-}
 
 /// Fixed fresh Primary catalog: each slot labels one distinct successful load.
 /// The lower loader allocates fresh mutable model payloads even for A/G. This
@@ -132,7 +18,6 @@ pub struct Source {
     pub metadata: [u32; 13],
 }
 pub struct CpuPart {
-    pub header: [u8; 20],
     pub indices: Vec<usize>,
 }
 /// Owns parsed products after the archive borrow ends. Positions are exactly
@@ -145,10 +30,6 @@ pub struct CpuModel {
     pub frames: Vec<Vec<[f32; 3]>>,
     pub parts: Vec<CpuPart>,
     pub records35: Vec<[u8; 35]>,
-    pub records28: Vec<[u8; 28]>,
-    pub uvs: Vec<[f32; 2]>,
-    pub normals: Vec<u8>,
-    pub texture_names: Vec<String>,
 }
 impl CpuModel {
     /// Invoke at an existing successful mesh parse, not from a frame-count
@@ -195,12 +76,10 @@ impl CpuModel {
             .parts
             .iter()
             .map(|p| CpuPart {
-                header: *p.header,
                 indices: p.vertex_indices().collect(),
             })
             .collect();
         let records35 = mesh.opaque_records_35.as_chunks::<35>().0.to_vec();
-        let records28 = mesh.opaque_records_28.as_chunks::<28>().0.to_vec();
         Ok(Self {
             source: Source {
                 panel,
@@ -214,10 +93,6 @@ impl CpuModel {
             frames,
             parts,
             records35,
-            records28,
-            uvs: mesh.uvs(),
-            normals: mesh.normal_bytes.to_vec(),
-            texture_names: mesh.texture_names.iter().map(|n| (*n).to_owned()).collect(),
         })
     }
     pub fn frame_count(&self) -> u32 {
@@ -307,10 +182,8 @@ pub struct CpuDescriptor {
     pub slot: PanelId,
     pub reference: Option<PanelId>,
     pub position: [f32; 3],
+    #[cfg(test)]
     pub frame: u16,
-    pub alpha: u8,
-    pub angle_x: f32,
-    pub kind: u16,
     pub definition: [u8; 116],
 }
 impl CpuDescriptor {
@@ -327,10 +200,8 @@ impl CpuDescriptor {
             slot: model.source.panel,
             reference: Some(model.source.panel),
             position: [0.; 3],
+            #[cfg(test)]
             frame: 0,
-            alpha: 255,
-            angle_x: 180.,
-            kind: 11,
             definition: model.definition,
         })
     }
@@ -375,47 +246,6 @@ impl CpuResources {
         self.models.insert(id, model);
         self.descriptors.insert(id, descriptor);
         Ok(())
-    }
-    /// Loader ownership only: no descriptor copy, name lookup or model bind.
-    pub(super) fn insert_unbound_model(
-        &mut self,
-        models: &openmt2001::game_data::interface::PanelModels,
-        model: CpuModel,
-    ) -> Result<(), String> {
-        let id = model.source.panel;
-        let entry = super::registration::PRIMARY
-            .iter()
-            .find(|e| e.id == id)
-            .ok_or("No actual Primary model slot")?;
-        let super::registration::Descriptor::Model(ordinal) = entry.descriptor else {
-            return Err("Special descriptor is not an archive model".into());
-        };
-        let actual =
-            super::registration::asset(models, super::navigation::Group::Primary, ordinal)?;
-        let normalize = |s: &str| s.replace('\\', "/").to_ascii_lowercase();
-        if normalize(&actual) != normalize(&model.source.path)
-            || self.models.contains_key(&id)
-            || self.descriptors.contains_key(&id)
-        {
-            return Err("Unbound Primary source path/unique ownership differs".into());
-        }
-        self.models.insert(id, model);
-        Ok(())
-    }
-    /// Reached43cd10 ordinal copy. The same parsed model stays in this owner.
-    pub(super) fn prepare_primary_descriptor(&mut self, ordinal: u8) -> Result<PanelId, String> {
-        let entry = super::registration::PRIMARY
-            .iter()
-            .find(
-                |e| matches!(e.descriptor,super::registration::Descriptor::Model(i) if i==ordinal),
-            )
-            .ok_or("Primary pool ordinal absent")?;
-        if self.descriptors.contains_key(&entry.id) {
-            return Err("Primary descriptor copy cannot replay".into());
-        }
-        let descriptor = CpuDescriptor::primary(self.model(entry.id)?)?;
-        self.descriptors.insert(entry.id, descriptor);
-        Ok(entry.id)
     }
     pub fn descriptor(&self, id: PanelId) -> Result<&CpuDescriptor, String> {
         self.descriptors

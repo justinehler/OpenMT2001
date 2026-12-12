@@ -32,12 +32,6 @@ pub enum Step {
     BindFlags(u32),
     Layout(u32),
     Bound(u32),
-    Currency,
-    DescriptorCopy(u8),
-    PrimaryReferences,
-    LayoutReturned(u32),
-    Registered(u32),
-    PrimaryCount(u32),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -45,28 +39,25 @@ pub enum Phase {
     Binding,
     AwaitingLayout,
     Bound,
-    Parked,
 }
 /// Actual descriptor argument identity. Unbound is the outer Option::None.
-/// EmbeddedD is non-null D+388, with a separately null model reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DescriptorIdentity {
     Archive(PanelId),
-    EmbeddedD,
     NativeNull,
 }
 pub struct Panel {
-    pub address: u32,
     pub caption: u32,
     pub phase: Phase,
     /// Actual +37c argument identity in the typed CPU owner. Outer None is
-    /// unbound; NativeNull and the non-null EmbeddedD are distinct. Raw Cells
-    /// never receive a fabricated modern pointer.
+    /// unbound; NativeNull is distinct. Raw Cells never receive a fabricated
+    /// modern pointer.
     pub descriptor: Option<DescriptorIdentity>,
 }
 #[derive(Clone, Copy)]
 pub enum Layout {
     Navigator,
+    #[cfg(test)]
     Unsupplied,
 }
 pub struct Builder {
@@ -162,6 +153,7 @@ impl Builder {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub fn node(&mut self, p: u32) -> Result<(), String> {
         self.admit_span(p, 0x138)?;
         init::node43e700(&mut self.cells, p)?;
@@ -197,7 +189,6 @@ impl Builder {
         self.panels.insert(
             p,
             Panel {
-                address: p,
                 caption: cp,
                 phase: Phase::Constructed,
                 descriptor: None,
@@ -277,15 +268,6 @@ impl Builder {
         let model = match descriptor {
             DescriptorIdentity::Archive(id) => self.resources.resolve(id)?,
             DescriptorIdentity::NativeNull => None,
-            DescriptorIdentity::EmbeddedD => {
-                if p != 0x574488 || group != Group::Primary || self.cells.word(p + 0x388)? != 0 {
-                    return Err(
-                        "D bind requires SAME real non-null embedded descriptor with null model"
-                            .into(),
-                    );
-                }
-                None
-            }
         };
         if let DescriptorIdentity::Archive(id) = descriptor {
             let actual = registration::entries(group)
@@ -389,6 +371,7 @@ impl Builder {
             return Err("Layout requires actual bind-prefix boundary".into());
         }
         match layout {
+            #[cfg(test)]
             Layout::Unsupplied => {
                 return Err(
                     "Actual specialized panel layout/children/fonts remain unsupplied".into(),
@@ -458,7 +441,6 @@ impl Builder {
             data: self.data,
             caption_keys: self.caption_keys,
             spans: self.spans,
-            construction_identity: super::main_construction::ResourceIdentity::new(),
             main_phase: MainPhase::Unstarted,
             main_node_owner: None,
             cells: Some(self.cells),
@@ -473,9 +455,6 @@ pub struct Primitives {
     data: Arc<ConstructionData>,
     caption_keys: BTreeSet<u32>,
     spans: BTreeMap<u32, u32>,
-    //Frozen construction cells after transfer to typed Text. Not exposed for
-    //mutation, reset/replay, or use by the old raw descriptor installation.
-    pub(super) construction_identity: super::main_construction::ResourceIdentity,
     main_phase: MainPhase,
     main_node_owner: Option<u64>,
     cells: Option<Cells>,
@@ -515,6 +494,7 @@ impl Primitives {
     pub fn data(&self) -> Arc<ConstructionData> {
         self.data.clone()
     }
+    #[cfg(test)]
     pub fn main_phase(&self) -> MainPhase {
         self.main_phase
     }
@@ -590,6 +570,7 @@ impl Primitives {
     pub(super) fn main_layout_returned(&mut self) {
         self.main_phase = MainPhase::AwaitingBinding;
     }
+    #[cfg(test)]
     pub(super) fn reset_retained_child5(&mut self, owner: u64) -> Result<(), String> {
         if self.main_phase != MainPhase::AwaitingChild2 || self.main_node_owner != Some(owner) {
             return Err("409f00 requires SAME retained child5 owner at child2 boundary".into());
@@ -677,17 +658,20 @@ impl Primitives {
     pub fn cells(&self) -> &Cells {
         self.cells.as_ref().expect("construction borrow restored")
     }
+    #[cfg(test)]
     pub fn text_mut(&mut self, key: u32) -> Result<&mut Text, String> {
         self.texts
             .get_mut(&key)
             .ok_or_else(|| "Actual Text alias not constructed".into())
     }
+    #[cfg(test)]
     pub fn require_text_layout(&self, key: u32) -> Result<(), String> {
         self.texts
             .get(&key)
             .ok_or("Actual Text alias not constructed")?;
         Err("Primitive caption has no supplied shared font manager/layout consumer; synchronous text layout remains closed".into())
     }
+    #[cfg(test)]
     pub fn require_process_graph(&self) -> Result<(), String> {
         Err("Primitive stage lacks containing 18/23/7 layouts, resets, child dispatch and live43c8e0; graph/general-F/native input remain closed".into())
     }

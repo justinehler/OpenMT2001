@@ -1,12 +1,10 @@
 //! Split 4b5370 UI operations and graph-toggle completion. No camera record
 //! or pose lives here. Concrete missing consumers remain explicit, mandatory
 //! joins; this module does not activate a successful placeholder route.
+#[cfg(test)]
+use super::super::Assets;
 use super::main_panel::ProcessTextAccess;
-use super::{
-    super::{Assets, Inspection},
-    context::NavigationUi,
-    owner::Owner,
-};
+use super::{super::Inspection, context::NavigationUi, owner::Owner};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Object {
@@ -31,6 +29,8 @@ pub enum Group {
 /// FreshRequest, or staging TaskEffects. Owner admits recovered setter effects.
 /// No default implementation exists: publication/activation requires concrete
 /// source implementations for EVERY reached consumer, not logs/flag mirrors.
+pub type Event73Consumer = fn(&mut ProcessTextAccess<'_>, &mut Owner) -> Result<(), String>;
+
 #[derive(Clone, Copy)]
 pub struct Consumers {
     pub visible: fn(&mut ProcessTextAccess<'_>, Object, &mut Owner) -> Result<u8, String>,
@@ -45,7 +45,7 @@ pub struct Consumers {
     /// The compass identifier has a real local focus renderer below.
     pub refresh_bottom_hud: fn(&mut ProcessTextAccess<'_>, &mut Owner) -> Result<(), String>,
     /// 48dc40 event73; a synchronous semantic effect, NOT visibility=true.
-    pub event73: Option<fn(&mut ProcessTextAccess<'_>, &mut Owner) -> Result<(), String>>,
+    pub event73: Option<Event73Consumer>,
 }
 
 pub struct State {
@@ -59,6 +59,7 @@ pub struct State {
 impl State {
     /// Explicit process UI values from an actual install boundary. No Default,
     /// raw-camera-kind inference, scene-derived pose, or UI visibility reset.
+    #[cfg(test)]
     pub fn new(
         mode: i32,
         shadow: i32,
@@ -81,12 +82,15 @@ impl State {
     pub fn mode(&self) -> i32 {
         self.mode
     }
+    #[cfg(test)]
     pub fn shadow(&self) -> i32 {
         self.shadow
     }
+    #[cfg(test)]
     pub fn previous(&self) -> i32 {
         self.previous
     }
+    #[cfg(test)]
     pub fn saved_visibility(&self) -> [u8; 3] {
         self.saved
     }
@@ -129,6 +133,7 @@ pub fn event73(view: &mut ProcessTextAccess<'_>, owner: &mut Owner) -> Result<()
 /// Install THIS as UiJoins.primary_clear for navigation, so an unimplemented
 /// route fails before the clear, raw kind read, or either raw-record copy.
 /// The independently usable focus::primary_clear is the actual43e370 body.
+#[cfg(test)]
 pub fn primary_clear(
     view: &mut Inspection,
     assets: &mut Assets,
@@ -190,6 +195,7 @@ fn mode_header(view: &mut ProcessTextAccess<'_>, requested: i32) -> Result<(), S
     Ok(())
 }
 
+#[cfg(test)]
 pub fn apply(
     view: &mut Inspection,
     resources: &mut super::ui_text_resources::UiTextResources,

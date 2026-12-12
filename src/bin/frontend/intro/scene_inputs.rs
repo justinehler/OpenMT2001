@@ -263,6 +263,7 @@ impl SceneInputs {
         Ok(board)
     }
 
+    #[cfg(test)]
     pub(super) fn preview_worker(
         &self,
         setup: crate::singleplayer::Setup,
@@ -271,21 +272,7 @@ impl SceneInputs {
     ) {
         self.session_worker(WorkerStart::Fresh(setup), camera, tx, None);
     }
-    pub(super) fn saved_worker(
-        &self,
-        path: PathBuf,
-        save_profile_root: Option<PathBuf>,
-        camera: CameraSample,
-        tx: mpsc::Sender<Result<LoadedInspection, crate::load::Failure>>,
-        pavement: crate::selection::pavement_resource::LocalPavementHandle,
-    ) {
-        self.session_worker(
-            WorkerStart::Saved(path, save_profile_root),
-            camera,
-            tx,
-            Some(pavement),
-        );
-    }
+    #[cfg(test)]
     pub(super) fn session_worker(
         &self,
         start: WorkerStart,
@@ -295,6 +282,7 @@ impl SceneInputs {
     ) {
         self.session_worker_with_focus(start, camera, tx, pavement, false);
     }
+    #[cfg(test)]
     pub(super) fn session_worker_with_focus(
         &self,
         start: WorkerStart,
@@ -312,6 +300,7 @@ impl SceneInputs {
             false,
         );
     }
+    #[cfg(test)]
     pub(super) fn session_worker_with_sources(
         &self,
         start: WorkerStart,
@@ -331,6 +320,8 @@ impl SceneInputs {
             camera_producer::ExitFailures::default(),
         );
     }
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn session_worker_with_terminal(
         &self,
         start: WorkerStart,
@@ -352,6 +343,7 @@ impl SceneInputs {
             None,
         );
     }
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn session_worker_joined(
         &self,
         start: WorkerStart,
@@ -920,7 +912,7 @@ impl SceneInputs {
                             &mut session.hooks.timers,
                         ) {
                             Ok(focus::BeforeFrame::FocusApplied) => continue,
-                            Ok(focus::BeforeFrame::Request(other)) => other,
+                            Ok(focus::BeforeFrame::Request(other)) => other.map(|request| *request),
                             Err(_) => break,
                         };
                         // A planner quote is read before the due frame, not after
@@ -1591,6 +1583,7 @@ impl SceneInputs {
         }
         None
     }
+    #[cfg(test)]
     pub(super) fn fresh_skirmish(
         &self,
         request: crate::menu::skirmish_route::Request,
@@ -1702,6 +1695,7 @@ impl SceneInputs {
         Ok((loaded, session))
     }
 
+    #[cfg(test)]
     pub(super) fn fresh_preview(
         &self,
         setup: crate::singleplayer::Setup,
@@ -1849,6 +1843,7 @@ impl SceneInputs {
     }
     /// `Some(None)` represents a menu with no active profile. Tests invoking
     /// saved_preview directly use the unrestricted read-only preview path.
+    #[cfg(test)]
     pub(super) fn saved_preview_with_selection(
         &self,
         path: &std::path::Path,

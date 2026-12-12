@@ -5,7 +5,7 @@ use super::{
     owner::Owner,
     ui_graph::{PanelId, UiGraphState},
 };
-use crate::navigator::upper::{self, Draw, Geometry, Inputs, Pointer, State};
+use crate::navigator::upper::{self, Draw, Inputs, State};
 use openmt2001::render::{PreparedScene, Renderer};
 use std::sync::Arc;
 fn graph(v: &Inspection) -> Result<&UiGraphState, String> {
@@ -24,66 +24,6 @@ fn state_mut(v: &mut Inspection) -> Result<&mut State, String> {
         .upper
         .as_mut()
         .ok_or_else(|| "F actual process owner absent".into())
-}
-pub fn producer_cells(
-    c: &super::process_image::Cells,
-    image: &openmt2001::pe::PeImage<'_>,
-) -> Result<upper::Producer, String> {
-    Ok(upper::Producer {
-        tables: upper::Tables::capture(image)?,
-        mode8b2318: c.word(0x8b2318)?,
-    })
-}
-
-///Reads actual initialized source-owned Cells after43b770->43d010 binding.
-///F has no factory children: node43e700 sets+28=0;4393a0 and43d010 do not
-///append any. Enforce the actual cell ANDgraph identity, not an empty override.
-pub fn install(
-    v: &mut Inspection,
-    c: &super::process_image::Cells,
-    input: Arc<Inputs>,
-) -> Result<(), String> {
-    let p = 0x58cdb0;
-    if c.word(p)? != 0x525578 || c.word(p + 0x28)? != 0 {
-        return Err("F actual vtable/child-head differs from proved first-process owner".into());
-    }
-    if c.word(p + 0x34)? != 0 || !c.ntbs(p + 0x39, 255)?.is_empty() {
-        return Err("F actual panel focus is not source-proved empty-caption branch".into());
-    }
-    let g = v.ui_graph.as_mut().ok_or("F install before graph")?;
-    if !g.panel(PanelId::F)?.children.is_empty() {
-        return Err("F graph child vector differs from actual null head".into());
-    }
-    if g.upper.is_some() {
-        return Err("F process owner cannot be replaced on refresh".into());
-    }
-    let geometry = Geometry {
-        bounds: c.rect(p + 0x15c8)?,
-        second: c.rect(p + 0x15e4)?,
-        backing: c.rect(p + 0x15f8)?,
-        parent_open: c.rect(p + 0x13c)?,
-        parent_closed: c.rect(p + 0x150)?,
-    };
-    let pointer = Pointer {
-        xy: [c.word(0x93c5c0)? as i32, c.word(0x93c5dc)? as i32],
-        blocked: c.byte(0x93c60d)?,
-        restricted: c.byte(0x92088a)?,
-        allowed: c.word(0x92088c)? as i32,
-    };
-    g.upper = Some(State::installed(
-        geometry,
-        c.word(p + 0x15c0)? as i32,
-        c.byte(p + 0x15c4)?,
-        c.byte(p + 0x15e0)?,
-        pointer,
-        input,
-    ));
-    Ok(())
-}
-///Layout-reset43d010 does not clear retained hover/category/focus or input.
-pub fn reset_layout(v: &mut Inspection, geometry: Geometry) -> Result<(), String> {
-    state_mut(v)?.reset_layout(geometry);
-    Ok(())
 }
 pub fn check_suppliers(v: &Inspection, input: Option<&Inputs>) -> Result<(), String> {
     let g = graph(v)?;
@@ -139,6 +79,7 @@ pub fn check_message(
 ) -> Result<(), String> {
     super::f_generic::check_specialized(v, event, parameter)
 }
+#[cfg(test)]
 pub fn message(
     v: &mut Inspection,
     _owner: &mut Owner,
@@ -155,14 +96,9 @@ pub fn check_phase11(v: &Inspection, o: &Owner) -> Result<(), String> {
 pub fn phase11(v: &mut Inspection, _o: &mut Owner) -> Result<(), String> {
     super::f_generic::message(v, 11, 0)
 }
-pub fn check_visible1(v: &Inspection, o: &Owner) -> Result<(), String> {
-    check_message(v, o, 1, 0)
-}
+#[cfg(test)]
 pub fn visible1(v: &mut Inspection, o: &mut Owner) -> Result<(), String> {
     message(v, o, 1, 0)
-}
-pub fn generic_message(v: &mut Inspection, event: u32, parameter: i32) -> Result<(), String> {
-    super::f_generic::message(v, event, parameter)
 }
 
 ///Source body43d0f0 runs inside native43c3a0 body predicate. Its material
@@ -246,30 +182,6 @@ pub fn body(
 pub fn panel_hit(v: &Inspection) -> Result<bool, String> {
     super::f_generic::slot2c(v)
 }
-pub fn find_hit(v: &Inspection) -> Result<Option<super::ui_graph::WidgetId>, String> {
-    super::f_generic::slot24(v)
-}
-pub fn recompute_selected() -> u8 {
-    super::f_generic::slot20()
-}
-///Full source group/poll continuation boundary. Root MUST supply live central
-///providers, not a captured repeat scalar. This is not called by CentralTail;
-///the actual pre-poll acknowledgment/continuation is still a Root join.
-pub fn groups_before_controller<
-    P: super::group_bridge::Families + super::group_bridge::CentralProvider,
->(
-    v: &mut Inspection,
-    o: &mut Owner,
-    assets: &mut Assets,
-    providers: &mut P,
-) -> Result<super::continuation::BeforeTail, String> {
-    super::group_dispatch::central_source_boundary(&mut super::group_bridge::Bridge {
-        view: v,
-        owner: o,
-        assets,
-        providers,
-    })
-}
 ///43e3b0 is once at actual central tail even if groups were suppressed. Call
 ///after controller/intents and before4e02d0, never per draw or repeat count.
 pub fn central_focus_tail(v: &mut Inspection) {
@@ -279,6 +191,7 @@ pub fn central_focus_tail(v: &mut Inspection) {
 ///F node43e700/4393a0/43d010 leaves id0/empty inline text.43e310 then
 ///disables the label, clears secondary and refreshes retained primary. It
 ///does not manufacture a new Compass/category child for the panel rectangle.
+#[cfg(test)]
 pub fn focus_dwell_panel(v: &mut Inspection, assets: &Assets) -> Result<(), String> {
     focus_dwell_panel_with_measure(
         super::group_bridge::FocusAdapter {
@@ -292,6 +205,7 @@ pub fn focus_dwell_panel(v: &mut Inspection, assets: &Assets) -> Result<(), Stri
 }
 ///Same concrete graph/Focus adapter as production; only the synchronous
 ///measurement call is lent. No state snapshot, second owner or font default.
+#[cfg(test)]
 pub(super) fn focus_dwell_panel_with_measure(
     mut focus: super::group_bridge::FocusAdapter<'_>,
     measure: impl FnOnce(u32) -> Result<(), String>,

@@ -1,17 +1,19 @@
 //! Concrete A child0; all field mutations reach actual retained owners.
 //! Exact lifecycle:40a910 exit,40a850 enter,40a7c0 activate,40a9b0 reset,
 //! 40a9d0 refresh-when-clear,40aa90 show. No operations.select(None).
-use super::case_zero_text::{Fonts, Literals, Packet, Text, trunc};
+use super::case_zero_text::{Fonts, Literals, Text};
 use super::property_child::{ListRange, Selector};
 use super::{owner::Owner, ui_selection::Selected};
 
 #[derive(Clone, Debug)]
 pub enum FlagByte {
     Unwritten,
-    Byte(u8),
+    // Retained byte value asserted by list construction/reset tests.
+    Byte(#[allow(dead_code)] u8),
 }
 #[derive(Clone, Debug)]
 pub struct Entry {
+    #[allow(dead_code)] // Native entry bounds stored on list row growth.
     pub bounds: [f32; 5],
     pub shown: u8,
     pub content: u32,
@@ -39,10 +41,12 @@ impl Entry {
 }
 #[derive(Clone, Debug)]
 pub struct List<K = u32> {
+    #[allow(dead_code)] // Native node identity asserted by tests.
     pub key: K,
     pub bounds: [f32; 4],
     pub shown: u8,
     pub disabled: u8,
+    #[allow(dead_code)] // Native selectable-list flag asserted by tests.
     pub flag67c: u8,
     /// Native+13c and+2f0. The native count/stride/window fields alias these
     /// text owners (+2cc,+480,+27c,+284,+2e0); no duplicate list counters.
@@ -150,17 +154,6 @@ impl<K: Clone> List<K> {
             selector,
         )
     }
-    ///42f3d0 ->42fdf0, reached successful normal fields. Constructor-only
-    ///chosen/value remain Unknown until reset_fields supplies their FIRST
-    ///writers. No fabricated raw key is required by this typed product API.
-    pub(super) fn construct_layout(
-        key: K,
-        bounds: [f32; 4],
-        font: &mut Fonts,
-    ) -> Result<Self, String> {
-        let mut field18 = 1;
-        ListBirth::new(key).layout(bounds, font, &mut field18)
-    }
 
     ///4305b0: markers and FIRST text color-array writes, then conditional
     ///metric recomputation, then primary/secondary clear-view in that order.
@@ -237,97 +230,6 @@ impl<K: Clone> List<K> {
     fn clear_columns(&mut self, font: &mut Fonts, literals: &Literals) -> Result<(), String> {
         self.primary.literal(font, &literals.space, &[])?;
         self.secondary.literal(font, &literals.space, &[])
-    }
-    ///42f640 exact pointer row lookup. It uses authoritative pointerY and
-    ///+2e0 (primary.first); the incoming native word is absent/unused.
-    pub fn pointer_index(&self, pointer_y: i32) -> Result<i32, String> {
-        let index = self.primary.row_at(pointer_y)?;
-        Ok(if index >= self.primary.group.count {
-            -1
-        } else {
-            index as i32
-        })
-    }
-    ///Finite42f740 informational rows. These are the actual produced rows:
-    ///flag67c0, marker2, state0, hidden entry children. Preflight rejects any
-    ///other native branch BEFORE cache/global/draw mutation.
-    pub fn paint_information(
-        &mut self,
-        font: &mut Fonts,
-        input: &Input,
-        palette: &[u32],
-    ) -> Result<Paint, String> {
-        self.check()?;
-        if self.flag67c != 0
-            || self.entries.iter().any(|e| e.shown != 0)
-            || self.states.contains(&3)
-            || self.markers.contains(&1)
-        {
-            return Err(
-                "case0 list paint reaches unsupported selectable/linked/gradient/line branch"
-                    .into(),
-            );
-        }
-        let mut candidate = self.clone();
-        let mut fonts = font.clone();
-        let result = candidate.paint_information_apply(&mut fonts, input, palette)?;
-        *self = candidate;
-        *font = fonts;
-        Ok(result)
-    }
-    fn paint_information_apply(
-        &mut self,
-        font: &mut Fonts,
-        input: &Input,
-        palette: &[u32],
-    ) -> Result<Paint, String> {
-        self.value = 0;
-        if self.primary.pitch == 0 {
-            return Err("actual case0 list row pitch zero".into());
-        }
-        let pointer_row = trunc(
-            (f64::from(input.pointer[1].wrapping_sub(3)) - f64::from(self.bounds[1]))
-                / f64::from(self.primary.pitch),
-        )?;
-        let mut scene_id = None;
-        if pointer_row >= 0
-            && pointer_row < (self.primary.visible as i32)
-            && f64::from(input.pointer[0]) >= f64::from(self.bounds[0])
-            && f64::from(input.pointer[0]) <= f64::from(self.bounds[2])
-            && f64::from(input.pointer[1]) >= f64::from(self.bounds[1])
-            && f64::from(input.pointer[1]) <= f64::from(self.bounds[3])
-        {
-            let index = (self.primary.first as i32).wrapping_add(pointer_row);
-            if index < (self.entries.len() as i32) {
-                scene_id = Some(
-                    self.entries
-                        .get(usize::try_from(index).map_err(|_| "case0 pointer index negative")?)
-                        .ok_or("actual case0 entry index")?
-                        .detail,
-                );
-            }
-        }
-        let end = self
-            .primary
-            .first
-            .wrapping_add(self.primary.visible)
-            .min(self.primary.group.count);
-        for row in 0..end {
-            self.value = *self
-                .markers
-                .get(row as usize)
-                .ok_or("case0 actual marker capacity")?;
-        }
-        //Native updates embedded secondary FIRST, then primary. Retained text
-        //owners determine glyphs, layout, palette/blink and output geometry.
-        let mut packets = self
-            .secondary
-            .paint(font, input.placement, input.tick, palette)?;
-        packets.extend(
-            self.primary
-                .paint(font, input.placement, input.tick, palette)?,
-        );
-        Ok(Paint { packets, scene_id })
     }
 }
 ///42f3d0 constructor product before containing42fdf0. It owns exactly
@@ -413,6 +315,7 @@ enum ResetTargets<'a> {
 }
 ///Single42f510 finite algorithm shared by retained raw and typed birth
 ///products. Scalar first writers precede row/storage and selector stores.
+#[allow(clippy::too_many_arguments)]
 fn reset_fields(
     primary: &mut Text,
     secondary: &mut Text,
@@ -488,6 +391,7 @@ impl State {
             .ok_or("actual case0 mandatory list missing")?
             .clear_columns(font, &self.literals)
     }
+    #[cfg(test)]
     fn reset_local(&mut self) -> Result<(), String> {
         self.state = 0;
         if let Some(list) = &mut self.list {
@@ -569,6 +473,7 @@ pub fn activate(
     let current = owner.ui_selection()?.current;
     super::main_panel::transact(view, current, activate_owned)
 }
+#[cfg(test)]
 pub fn reset_check(
     view: &impl super::main_panel::Access,
     _: &Owner,
@@ -577,11 +482,13 @@ pub fn reset_check(
     let mut copy = state(view)?.clone();
     copy.reset_local()
 }
+#[cfg(test)]
 pub fn reset(view: &mut impl super::main_panel::Access, owner: &mut Owner) -> Result<(), String> {
     // This transaction copies/tests nullness only; no Selected field is read.
     let current = owner.ui_selection()?.current;
     super::main_panel::transact(view, current, reset_owned)
 }
+#[cfg(test)]
 pub fn refresh_check(
     view: &impl super::main_panel::Access,
     _: &Owner,
@@ -597,6 +504,7 @@ pub fn refresh_check(
     copy.reset_local()?;
     copy.show_local(&mut header, &mut font)
 }
+#[cfg(test)]
 pub fn refresh_when_clear(
     view: &mut impl super::main_panel::Access,
     owner: &mut Owner,
@@ -605,6 +513,7 @@ pub fn refresh_when_clear(
     let current = owner.ui_selection()?.current;
     super::main_panel::transact(view, current, refresh_when_clear_owned)
 }
+#[cfg(test)]
 pub fn show_check(
     view: &impl super::main_panel::Access,
     _: &Owner,
@@ -612,6 +521,7 @@ pub fn show_check(
 ) -> Result<(), String> {
     state(view)?.show_check(&view.main()?.notice_text, view.fonts()?)
 }
+#[cfg(test)]
 pub fn show(view: &mut impl super::main_panel::Access, owner: &mut Owner) -> Result<(), String> {
     // This transaction copies/tests nullness only; no Selected field is read.
     let current = owner.ui_selection()?.current;
@@ -685,9 +595,11 @@ pub(super) fn activate_owned(view: &mut super::main_panel::Prospective) -> Resul
     }
     show_owned(view)
 }
+#[cfg(test)]
 pub(super) fn reset_owned(view: &mut super::main_panel::Prospective) -> Result<(), String> {
     view.main.case_zero.reset_local()
 }
+#[cfg(test)]
 pub(super) fn refresh_when_clear_owned(
     view: &mut super::main_panel::Prospective,
 ) -> Result<(), String> {
@@ -715,103 +627,12 @@ pub fn child() -> super::main_panel::Child {
         },
     }
 }
-pub fn reset_step() -> super::main_panel::Step {
-    super::main_panel::Step {
-        check: process_reset_check,
-        apply: process_reset,
-    }
-}
-pub fn refresh_step() -> super::main_panel::Step {
-    super::main_panel::Step {
-        check: process_refresh_check,
-        apply: process_refresh_when_clear,
-    }
-}
 ///Input is captured at the actual acknowledged UI transaction; no camera,
 ///display Hit, saved-index topology or default mouse point is a producer.
+#[cfg(test)]
 pub struct Input {
-    pub pointer: [i32; 2],
     pub placement: [f32; 2],
     pub tick: u32,
-}
-pub struct Paint {
-    pub packets: Vec<Packet>,
-    pub scene_id: Option<u32>,
-}
-///42f740 list body inside40a790. Original does not test list.shown here.
-///This helper intentionally names only the LIST operation;40a790 also calls
-///indicator43e790, including real arrow visuals and432990/432a80 surfaces.
-///Root must compose that real selector draw before enabling whole40a790.
-pub fn draw_list_information(
-    view: &mut impl super::main_panel::Access,
-    input: &Input,
-    palette: &[u32],
-) -> Result<Paint, String> {
-    if state(view)?.state != 0 {
-        return Ok(Paint {
-            packets: Vec::new(),
-            scene_id: None,
-        });
-    }
-    let (m, font) = view.text_parts_mut()?;
-    let s = &mut m.case_zero;
-    s.list
-        .as_mut()
-        .ok_or("case0 update mandatory list missing")?
-        .paint_information(font, input, palette)
-}
-
-///Finite430690 list input: every returned effect is a synchronous mandatory
-///root dispatch, not a deferred success log. Parent consumer must preflight
-///the returned event before applying this helper's result to its live owner.
-pub enum InputEffect {
-    None,
-    Parent { event: u32, key: u32, detail: u32 },
-}
-pub fn list_phase_information(
-    view: &impl super::main_panel::Access,
-    phase: u32,
-    b: u32,
-    c: u32,
-    input: &Input,
-) -> Result<InputEffect, String> {
-    let s = state(view)?;
-    let list = s.list.as_ref().ok_or("case0 input actual list missing")?;
-    if list.disabled == 1 {
-        return Ok(InputEffect::None);
-    }
-    match phase {
-        4 => {
-            if list.flag67c == 1 {
-                return Err("case0 selectable list flags mutation unsupported".into());
-            }
-            if list.primary.pitch == 0 {
-                return Err("case0 pointer phase pitch zero".into());
-            }
-            let row = trunc(
-                (f64::from(input.pointer[1].wrapping_sub(3)) - f64::from(list.bounds[1]))
-                    / f64::from(list.primary.pitch),
-            )?;
-            Ok(InputEffect::Parent {
-                event: 28,
-                key: list.key,
-                detail: (row as u32).wrapping_add(list.primary.first),
-            })
-        }
-        8 | 9 => {
-            if s.indicator.is_some() {
-                return Err("case0 input reaches actual selector432360 phase consumer".into());
-            }
-            let _ = (b, c);
-            Ok(InputEffect::None)
-        }
-        13 => Ok(InputEffect::Parent {
-            event: 13,
-            key: list.key,
-            detail: b,
-        }),
-        _ => Ok(InputEffect::None), //native430780 default branch, outside4..13 too
-    }
 }
 
 //Concrete stored callback ABI; forwards once to the same finite owned transaction.
@@ -853,32 +674,6 @@ fn process_activate(
     owner: &mut Owner,
 ) -> Result<(), String> {
     activate(view, owner)
-}
-fn process_reset_check(
-    view: &super::main_panel::ProcessTextAccess<'_>,
-    owner: &Owner,
-    current: Option<Selected>,
-) -> Result<(), String> {
-    reset_check(view, owner, current)
-}
-fn process_reset(
-    view: &mut super::main_panel::ProcessTextAccess<'_>,
-    owner: &mut Owner,
-) -> Result<(), String> {
-    reset(view, owner)
-}
-fn process_refresh_check(
-    view: &super::main_panel::ProcessTextAccess<'_>,
-    owner: &Owner,
-    current: Option<Selected>,
-) -> Result<(), String> {
-    refresh_check(view, owner, current)
-}
-fn process_refresh_when_clear(
-    view: &mut super::main_panel::ProcessTextAccess<'_>,
-    owner: &mut Owner,
-) -> Result<(), String> {
-    refresh_when_clear(view, owner)
 }
 #[cfg(test)]
 mod version_tests {

@@ -127,6 +127,9 @@ struct Deferred {
     fence: u64,
     sample: PhysicalSample,
 }
+#[cfg(test)]
+type AfterMouseHook = Box<dyn FnOnce(&mut ProcessFrontend)>;
+
 pub(crate) struct ProcessFrontend {
     receiver: Option<Rc<RefCell<Receiver>>>,
     pub(crate) input: native_input::StagedInput,
@@ -151,7 +154,7 @@ pub(crate) struct ProcessFrontend {
     pub(crate) cancelled_samples: usize,
     failure: Option<String>,
     #[cfg(test)]
-    after_mouse: Option<Box<dyn FnOnce(&mut Self)>>,
+    after_mouse: Option<AfterMouseHook>,
     menu_owner: audio::MusicOwner,
     menu_token: Option<audio::MusicToken>,
     menu_music: Option<audio::Music>,

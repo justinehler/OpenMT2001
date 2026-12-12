@@ -8,6 +8,8 @@ const CHILD: u32 = 0x560820;
 ///430790 is a separate concrete subtype. Its common column algorithm backing
 ///uses List; that backing's normal-only flag67c is not a special native field.
 ///Extra native658 selection flags and680/681 bytes belong to this subtype.
+// Retained native layout fields asserted by property construction tests.
+#[allow(dead_code)]
 pub struct SpecialList {
     pub list: List<NodeId>,
     pub indicator: Option<NodeId>,
@@ -55,6 +57,8 @@ impl Amount {
 }
 ///All scalar bytes remain in the actual static Cells allocation. Pointers to
 ///modern nodes are typed aliases here, never fabricated native heap addresses.
+// Retained construction provenance asserted by child1 construction tests.
+#[allow(dead_code)]
 pub struct ChildOne {
     pub source: u32,
     pub parent: NodeId,
@@ -70,9 +74,11 @@ impl ChildOne {
             .copied()
             .ok_or_else(|| format!("child1+{offset:x} actual product absent"))
     }
+    #[cfg(test)]
     pub fn global(&self, address: u32) -> Option<NodeId> {
         self.global_aliases.get(&address).copied()
     }
+    #[cfg(test)]
     pub fn require_selected_reports(&self) -> Result<(), String> {
         Err("selected report population, linked-value/attribute creators and rights republication remain unavailable".into())
     }
@@ -89,9 +95,11 @@ impl Deref for AwaitingChild5 {
     }
 }
 impl AwaitingChild5 {
+    #[cfg(test)]
     pub fn phase(&self) -> MainPhase {
         self.prefix.phase()
     }
+    #[cfg(test)]
     pub fn child1(&self) -> &ChildOne {
         self.prefix
             .inner
@@ -99,6 +107,7 @@ impl AwaitingChild5 {
             .as_ref()
             .expect("successful4055f0 owns child1")
     }
+    #[cfg(test)]
     pub fn require_full_main(&self) -> Result<(), String> {
         Err("41e725 incomplete: child5+394/409ec0, child2+398/408da0, parent tail, switch1,43bed0,184,43c600 and41eb40 remain".into())
     }
@@ -318,6 +327,7 @@ impl Product {
     }
     ///41f510 no-title branch, selector output present. Unlike41f750 this
     ///constructs actual430790 special list, including680 selection policy.
+    #[allow(clippy::too_many_arguments)]
     fn property_pair(
         &mut self,
         list_offset: u32,

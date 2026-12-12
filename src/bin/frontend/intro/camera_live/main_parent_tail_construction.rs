@@ -16,12 +16,15 @@ impl Deref for CompletedMainLayout {
     }
 }
 impl CompletedMainLayout {
+    #[cfg(test)]
     pub fn phase(&self) -> MainPhase {
         self.prefix.phase()
     }
+    #[cfg(test)]
     pub fn require_full_main(&self) -> Result<(), String> {
         Err("41dcf0 completed/AwaitingBinding:43ba52 A184 store and43cf4e/43c600 require actual43cc60 Primary group after Clock and all12 preceding owned registrations; containing factory,41eb40/Graph/input/timers unavailable".into())
     }
+    #[cfg(test)]
     pub fn require_input_or_render(&self) -> Result<(), String> {
         Err("Completed Main layout is AwaitingBinding; FullMain/Graph/input/render activation stays closed".into())
     }

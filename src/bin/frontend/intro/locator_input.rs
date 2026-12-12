@@ -37,6 +37,8 @@ impl Route<'_> {
     }
 
     /// Poll entry retires the strategic selection before the next draw samples it.
+    // Used by openmt-game (`intro/input.rs`); also compiled into openmt-frontend via `locator`.
+    #[allow(dead_code)]
     pub fn button_with_selection(
         &mut self,
         scene: &Scene,

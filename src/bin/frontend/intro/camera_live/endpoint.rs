@@ -5,7 +5,9 @@ use crate::live_host::camera_bridge::{
     self as bridge, Admission, Inbox, NativeOperation, Observation, Operation, Service,
     SessionServices, TaskEffect,
 };
-use openmt2001::camera::{bank::Capture, primary::CursorRequest};
+#[cfg(test)]
+use openmt2001::camera::bank::Capture;
+use openmt2001::camera::primary::CursorRequest;
 
 /// Scheduler operations are staged locally, never committed or sent as worker
 /// commands by these callbacks. A completed CentralTail releases them to
@@ -68,6 +70,7 @@ pub trait Context {
 /// commonFonts on the UI stack and lends SessionServices only to its Provider.
 /// Legacy pre_camera (including its old focus tick) is SKIPPED on this route.
 /// Host aggregate/interface effects must be relocated before admitting it.
+#[cfg(test)]
 pub trait SessionContext: Context {
     /// Execute THIS operation's actual prefix and continuation once. Drain
     /// intents only at their recovered boundary. BeforeTail is not an ack.
@@ -127,6 +130,7 @@ impl From<Pose> for bridge::Pose {
 impl Endpoint {
     /// Owner is the caller's existing process authority, including its external
     /// kind-dirty byte. Install restores the pair; it never fabricates that byte.
+    #[cfg(test)]
     pub fn new(owner: Owner, inbox: Inbox) -> Self {
         Self {
             owner,
@@ -147,6 +151,7 @@ impl Endpoint {
             property_install: Some(property_install),
         }
     }
+    #[cfg(test)]
     pub fn capture(&self) -> Capture {
         self.owner.capture()
     }
@@ -196,15 +201,7 @@ impl Endpoint {
             context.pre_camera(owner, value)
         })
     }
-    /// Inert until a real SessionContext is installed. Same Inbox/generation/
-    /// sequence, raw Owner, admission validation, camera/common and completion
-    /// finalizer; no alternative queue, snapshot or camera authority.
-    pub fn service_session(
-        &mut self,
-        context: &mut impl SessionContext,
-    ) -> Result<Service, String> {
-        self.service_session_with(context, None)
-    }
+    #[cfg(test)]
     pub fn wait_service_session(
         &mut self,
         context: &mut impl SessionContext,
@@ -212,6 +209,7 @@ impl Endpoint {
     ) -> Result<Service, String> {
         self.service_session_with(context, Some(timeout))
     }
+    #[cfg(test)]
     fn service_session_with<C: SessionContext>(
         &mut self,
         context: &mut C,

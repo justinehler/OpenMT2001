@@ -35,7 +35,6 @@ pub(super) fn synthetic_assets() -> Assets {
             std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid()))
         }),
         period_bounds: std::array::from_fn(|_| std::array::from_fn(|_| 0.)),
-        amount_bounds: std::array::from_fn(|_| 0.),
         amount_arrow_bounds: std::array::from_fn(|_| std::array::from_fn(|_| 0.)),
         offer_button_bounds: std::array::from_fn(|_| 0.),
         rights_button_bounds: std::array::from_fn(|_| 0.),

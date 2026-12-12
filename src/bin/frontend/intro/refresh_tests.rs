@@ -289,6 +289,7 @@ fn prepare_refresh(
         retry,
     )
 }
+#[allow(clippy::too_many_arguments)]
 fn complete_retry(
     mut old: Headless,
     mut next: Headless,

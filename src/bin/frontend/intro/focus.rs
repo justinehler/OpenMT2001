@@ -199,7 +199,7 @@ impl Event {
 
 pub(super) enum BeforeFrame {
     FocusApplied,
-    Request(Option<FreshRequest>),
+    Request(Option<Box<FreshRequest>>),
 }
 pub(super) fn before_frame(
     request: Option<FreshRequest>,
@@ -212,7 +212,7 @@ pub(super) fn before_frame(
             event.apply(host, pause, timers)?;
             Ok(BeforeFrame::FocusApplied)
         }
-        other => Ok(BeforeFrame::Request(other)),
+        other => Ok(BeforeFrame::Request(other.map(Box::new))),
     }
 }
 

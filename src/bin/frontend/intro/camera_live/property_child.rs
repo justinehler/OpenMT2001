@@ -29,6 +29,7 @@ pub struct Widget {
     pub animation: u32,
     pub completion: u8,
     pub caption: Caption,
+    #[allow(dead_code)] // Native Widget font slot retained in test fixtures.
     pub font: u32,
 }
 impl Widget {
@@ -222,7 +223,9 @@ pub struct State {
     pub active: u8,
     pub mode: u32,
     pub report: u32,
+    #[cfg(test)]
     pub profit_period: u32,
+    #[cfg(test)]
     pub efficiency_period: u32,
     pub infos: [Widget; 5],
     pub title: Title,
@@ -1006,6 +1009,7 @@ fn restore_live_mode(view: &mut Prospective, owner: &Owner) -> Result<(), String
 }
 /// Source40463/401d10 input helpers for admitted modes/reports. Parent's whole
 /// event12/28 dispatcher remains unported and MUST NOT silently route here.
+#[cfg(test)]
 pub(super) fn select_mode_owned(
     view: &mut Prospective,
     owner: &Owner,
@@ -1064,6 +1068,7 @@ pub(super) fn select_mode_owned(
     select_mode_flag(view, requested, 1)?;
     activate_owned(view, owner)
 }
+#[cfg(test)]
 pub(super) fn select_report_owned(
     view: &mut Prospective,
     owner: &Owner,
@@ -1101,6 +1106,7 @@ pub(super) fn select_report_owned(
 
 ///4063f0 finite actual no-selection reset. This is NOT child exit402d10,
 ///constructor401000 or a blanket report/mode default on every Scene refresh.
+#[cfg(test)]
 fn reset_no_selection_admission(
     view: &Prospective,
     _: &Owner,
@@ -1122,6 +1128,7 @@ fn reset_no_selection_admission(
     }
     Ok(())
 }
+#[cfg(test)]
 pub(super) fn reset_no_selection_owned(
     view: &mut Prospective,
     owner: &Owner,
@@ -1173,9 +1180,6 @@ fn check_operation(
     }
     operation(&mut plan, owner)
 }
-pub fn reset(view: &mut impl super::main_panel::Access) -> Result<(), String> {
-    super::main_panel::transact(view, None, reset_owned)
-}
 pub fn exit_check(
     view: &impl super::main_panel::Access,
     owner: &Owner,
@@ -1197,40 +1201,6 @@ pub fn enter_check(
 ) -> Result<(), String> {
     check_operation(view, owner, selection, None, enter_owned)
 }
-pub fn enter_transition_check(
-    view: &impl super::main_panel::Access,
-    owner: &Owner,
-    selection: Option<Selected>,
-) -> Result<(), String> {
-    check_operation(view, owner, selection, Some(0), enter_owned)
-}
-pub fn after_enter_check(
-    view: &impl super::main_panel::Access,
-    owner: &Owner,
-    selection: Option<Selected>,
-) -> Result<(), String> {
-    check_operation(view, owner, selection, None, |p, o| {
-        enter_owned(p, o)?;
-        activate_owned(p, o)
-    })
-}
-pub fn after_transition_check(
-    view: &impl super::main_panel::Access,
-    owner: &Owner,
-    selection: Option<Selected>,
-) -> Result<(), String> {
-    check_operation(view, owner, selection, Some(0), |p, o| {
-        enter_owned(p, o)?;
-        activate_owned(p, o)
-    })
-}
-pub fn reset_no_selection_check(
-    view: &impl super::main_panel::Access,
-    owner: &Owner,
-    selection: Option<Selected>,
-) -> Result<(), String> {
-    check_operation(view, owner, selection, None, reset_no_selection_owned)
-}
 pub fn exit(view: &mut impl super::main_panel::Access, owner: &mut Owner) -> Result<(), String> {
     let current = owner.current_ui_selected()?;
     super::main_panel::transact(view, current, |p| exit_owned(p, owner))
@@ -1246,6 +1216,7 @@ pub fn enter(view: &mut impl super::main_panel::Access, owner: &mut Owner) -> Re
     let current = owner.current_ui_selected()?;
     super::main_panel::transact(view, current, |p| enter_owned(p, owner))
 }
+#[cfg(test)]
 pub fn reset_no_selection(
     view: &mut impl super::main_panel::Access,
     owner: &mut Owner,
@@ -1253,6 +1224,7 @@ pub fn reset_no_selection(
     let current = owner.current_ui_selected()?;
     super::main_panel::transact(view, current, |p| reset_no_selection_owned(p, owner))
 }
+#[cfg(test)]
 pub fn select_mode(
     view: &mut impl super::main_panel::Access,
     owner: &mut Owner,
@@ -1261,6 +1233,7 @@ pub fn select_mode(
     let current = owner.current_ui_selected()?;
     super::main_panel::transact(view, current, |p| select_mode_owned(p, owner, requested))
 }
+#[cfg(test)]
 pub fn select_report(
     view: &mut impl super::main_panel::Access,
     owner: &mut Owner,
@@ -1284,12 +1257,6 @@ pub fn child() -> super::main_panel::Child {
             check: process_activate_check,
             apply: process_activate,
         },
-    }
-}
-pub fn reset_step() -> super::main_panel::Step {
-    super::main_panel::Step {
-        check: process_reset_no_selection_check,
-        apply: process_reset_no_selection,
     }
 }
 
@@ -1463,19 +1430,6 @@ fn process_activate(
     owner: &mut Owner,
 ) -> Result<(), String> {
     activate(view, owner)
-}
-fn process_reset_no_selection_check(
-    view: &super::main_panel::ProcessTextAccess<'_>,
-    owner: &Owner,
-    current: Option<Selected>,
-) -> Result<(), String> {
-    reset_no_selection_check(view, owner, current)
-}
-fn process_reset_no_selection(
-    view: &mut super::main_panel::ProcessTextAccess<'_>,
-    owner: &mut Owner,
-) -> Result<(), String> {
-    reset_no_selection(view, owner)
 }
 
 #[path = "property_finite.rs"]

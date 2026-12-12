@@ -1,14 +1,18 @@
 //! Sole retained UI selection authority.
+#[cfg(test)]
 use super::property_descriptors::Handle;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectionKey {
     /// Existing actual native object resolver domain. Never derive this from
     /// category, render-vector position, or a modern Handle.
+    #[cfg(test)]
     NativeObject(u32),
+    #[cfg(test)]
     PropertyDescriptor(Handle),
     ResidentDescriptor(super::resident_descriptors::Handle),
 }
+#[cfg(test)]
 impl SelectionKey {
     /// Source cycling accepts only an issued actual resident-domain handle.
     pub fn require_resident(self) -> Result<(), String> {
@@ -40,6 +44,7 @@ pub struct Selected {
 /// building590f60 alias. No related-object dereference is implemented here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RelatedKey(u32);
+#[cfg(test)]
 impl RelatedKey {
     pub fn from_native_cell(raw: u32) -> Option<Self> {
         (raw != 0).then_some(Self(raw))
@@ -55,12 +60,14 @@ pub struct SelectionState {
     pub transient: Option<Selected>,    //823168
     pub related: Option<RelatedKey>,    //6175f8
     pub selected_building: Option<u32>, //590f60
+    #[allow(dead_code)] // Retained process sequence index read in tests.
     pub sequence_index: Option<i32>,
     pub list_business: i32,
     pub list_commodity: i32,
 }
 impl SelectionState {
     /// Explicit process-cell/live-producer install only. Never Default.
+    #[allow(clippy::too_many_arguments)]
     pub fn installed(
         current: Option<Selected>,
         published: Option<Selected>,

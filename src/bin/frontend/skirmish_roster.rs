@@ -54,7 +54,8 @@ pub(super) fn difficulty_caption(
 
 pub enum Outcome {
     None,
-    Back(skirmish_setup::Handoff),
+    // Payload is asserted by skirmish_route tests.
+    Back(#[allow(dead_code)] skirmish_setup::Handoff),
     Start {
         setup: skirmish_setup::Handoff,
         participants: Vec<Participant>,

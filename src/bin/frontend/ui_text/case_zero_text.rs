@@ -581,28 +581,6 @@ impl Text {
             .scale = 1.;
         Ok(())
     }
-    ///Retained construction441220 using the existing ordinary array carrier.
-    ///Unwritten native X provenance is a separate owner concern; no alignment.
-    pub(crate) fn identifier441220_unpadded(
-        &mut self,
-        font: &mut Fonts,
-        id: u32,
-    ) -> Result<(), String> {
-        self.identifier441220_before_resize(font, id)?;
-        self.resize()
-    }
-    ///440b70 using the retained selector frontier for original constructors.
-    pub(crate) fn set_font440b70_retained(
-        &mut self,
-        font: &mut Fonts,
-        id: u32,
-    ) -> Result<(), String> {
-        if self.font != id {
-            self.font = id;
-            self.dirty = 0;
-        }
-        font.select455420_retained(id)
-    }
     ///Plain441220 with explicit unknown X allocation state, no4406a0.
     ///The retained caller owns this SAME Text and its actual X capacity carrier.
     pub fn identifier441220_unaligned(

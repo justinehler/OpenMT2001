@@ -1,9 +1,8 @@
 //! Shared 590d98 caption owner for Navigator/world primaries and UI children.
 //! This is independent of Inspection.selected and its information/markers.
-use super::{
-    super::{Assets, Inspection},
-    owner::Owner,
-};
+use super::super::{Assets, Inspection};
+#[cfg(test)]
+use super::owner::Owner;
 use openmt2001::render::Renderer;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,6 +202,7 @@ impl Focus {
     }
     ///43e310 with actual F node identifier0/empty text; unlike a nonempty
     ///secondary this disables the label even if the primary is retained.
+    #[cfg(test)]
     pub(crate) fn show_empty_panel_child(&mut self) {
         self.visible = false;
         self.child = None;
@@ -226,6 +226,7 @@ impl Focus {
     pub(crate) fn retained_text_identifier(&self) -> Option<u32> {
         self.text
     }
+    #[cfg(test)]
     pub(crate) fn retained_primary_identifier(&self) -> Option<u32> {
         self.primary.map(|value| value.identifier)
     }
@@ -240,6 +241,7 @@ impl Focus {
 /// state/text; it has no callback into a worker, timer, or camera setter.
 /// Owner is available for future *recovered* reentrant effects; none are
 /// fabricated for these immutable descriptor/identifier branches.
+#[cfg(test)]
 pub fn primary_clear(
     view: &mut Inspection,
     assets: &Assets,

@@ -10,6 +10,8 @@ pub struct Step {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Child {
+    // Dispatched by exit_owned in tests.
+    #[allow(dead_code)]
     pub exit: Step,
     pub enter: Step,
     pub activate: Step,
@@ -30,16 +32,21 @@ pub struct State {
     pub case_zero: super::case_zero::State,
     /// SAME parent+4b8 text consumed by property and business control flows.
     pub info_text: super::case_zero_text::Text,
+    #[cfg(test)]
     pub business_reset: Option<super::other_child_resets::Business>,
+    #[cfg(test)]
     pub five_reset: Option<super::other_child_resets::Five>,
     pub property: super::property_child::State,
     pub model: super::main_model::State,
     pub children: [Option<Child>; 6],
     ///Concrete41fae0 implementation must prepare actual model target1/10,
     ///overlay region/frame and real exit/activation. No fallback exists.
+    #[cfg(test)]
     pub refresh_closed: Option<Step>,
 }
+#[cfg(test)]
 impl State {
+    #[allow(clippy::too_many_arguments)]
     pub fn installed(
         mode: u32,
         expanded: u8,
@@ -76,14 +83,6 @@ impl State {
             children,
             refresh_closed,
         }
-    }
-    pub fn control_visible(&self, index: usize) -> bool {
-        self.controls.get(index).is_some_and(|c| c.shown != 0)
-    }
-    pub fn control_enabled(&self, index: usize) -> bool {
-        self.controls
-            .get(index)
-            .is_some_and(|c| c.shown != 0 && c.disabled == 0)
     }
 }
 /// Access only the finite owned Main state and its model panel. No Host,
@@ -253,6 +252,7 @@ fn child(view: &impl Access, mode: u32) -> Result<Child, String> {
 }
 #[derive(Clone, Copy)]
 enum Stage {
+    #[cfg(test)]
     Exit,
     Enter,
     Activate,
@@ -280,6 +280,7 @@ fn child_owned(
         }
     };
     let (actual, wanted) = match stage {
+        #[cfg(test)]
         Stage::Exit => (installed.exit, expected.exit),
         Stage::Enter => (installed.enter, expected.enter),
         Stage::Activate => (installed.activate, expected.activate),
@@ -290,20 +291,24 @@ fn child_owned(
         );
     }
     match (mode, stage) {
+        #[cfg(test)]
         (0, Stage::Exit) => super::case_zero::exit_owned(view),
         (0, Stage::Enter) => super::case_zero::enter_owned(view),
         (0, Stage::Activate) => super::case_zero::activate_owned(view),
+        #[cfg(test)]
         (1, Stage::Exit) => super::property_child::exit_owned(view, owner),
         (1, Stage::Enter) => super::property_child::enter_owned(view, owner),
         (1, Stage::Activate) => super::property_child::activate_owned(view, owner),
         _ => unreachable!("finite owned child stage"),
     }
 }
+#[cfg(test)]
 pub(super) fn exit_owned(view: &mut Prospective, owner: &Owner) -> Result<(), String> {
     view.resolved_current(owner)?;
     let mode = view.main.mode;
     child_owned(view, owner, mode, Stage::Exit)
 }
+#[cfg(test)]
 fn switch_owned(view: &mut Prospective, requested: u32, owner: &Owner) -> Result<(), String> {
     view.resolved_current(owner)?;
     clear_notice(view)?;
@@ -331,6 +336,7 @@ fn switch_owned(view: &mut Prospective, requested: u32, owner: &Owner) -> Result
     let mode = view.main.mode;
     child_owned(view, owner, mode, Stage::Activate)
 }
+#[cfg(test)]
 pub fn preflight(
     view: &impl Access,
     requested: u32,
@@ -341,6 +347,7 @@ pub fn preflight(
     let mut plan = Prospective::capture(view, current)?;
     switch_owned(&mut plan, requested, owner)
 }
+#[cfg(test)]
 pub fn switch(view: &mut impl Access, requested: u32, owner: &mut Owner) -> Result<(), String> {
     let current = owner.current_ui_selected()?;
     transact(view, current, |p| switch_owned(p, requested, owner))
@@ -415,6 +422,7 @@ pub fn set_notice_identifier(view: &mut impl Access, id: u32) -> Result<(), Stri
     Ok(())
 }
 ///Render the actual parent notice owner after its lifecycle/model/body gates.
+#[cfg(test)]
 pub fn paint_notice(
     view: &mut impl Access,
     input: &super::case_zero::Input,
@@ -425,13 +433,6 @@ pub fn paint_notice(
         .paint(font, input.placement, input.tick, palette)
 }
 
-///Read-only actual441940 preflight for enclosing parent/child operations.
-pub fn check_notice_clear(view: &impl Access) -> Result<(), String> {
-    let main = state(view)?;
-    let mut text = main.notice_text.clone();
-    let mut font = view.fonts()?.clone();
-    text.reset(&mut font)
-}
 pub fn check_notice_identifier(view: &impl Access, id: u32) -> Result<(), String> {
     let main = state(view)?;
     let mut text = main.notice_text.clone();
@@ -458,18 +459,10 @@ pub fn color_info_text(view: &mut impl Access, color: u8) -> Result<(), String> 
     }
     Ok(())
 }
-pub fn paint_info_text(
-    view: &mut impl Access,
-    input: &super::case_zero::Input,
-    palette: &[u32],
-) -> Result<Vec<super::case_zero_text::Packet>, String> {
-    let (m, font) = view.text_parts_mut()?;
-    m.info_text
-        .paint(font, input.placement, input.tick, palette)
-}
 ///41eb40 finite822d50-null parent reset.590f60 remains independently read by
 ///the child2 reset preflight; absent native child2/5 pointers skip only their
 ///corresponding optional suffix calls. Their reached lifecycles stay errors.
+#[cfg(test)]
 pub(super) fn reset_no_selection_owned(
     view: &mut Prospective,
     owner: &Owner,
@@ -490,12 +483,14 @@ pub(super) fn reset_no_selection_owned(
     }
     super::case_zero::reset_owned(view)
 }
+#[cfg(test)]
 pub fn reset_no_selection(view: &mut impl Access, owner: &mut Owner) -> Result<(), String> {
     let current = owner.current_ui_selected()?;
     transact(view, current, |p| reset_no_selection_owned(p, owner))
 }
 
 ///Preflight the shared report caption before enclosing reset mutates controls.
+#[cfg(test)]
 pub fn check_info_identifier(view: &impl Access, id: u32) -> Result<(), String> {
     let m = state(view)?;
     let mut text = m.info_text.clone();

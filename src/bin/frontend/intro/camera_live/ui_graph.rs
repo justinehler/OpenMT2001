@@ -1,9 +1,11 @@
 //! Owned original UI graph and concrete consumers.
 //! Missing specialized effects return precise errors.
 //! No successful Noop is installed for an absent reached implementation.
+#[cfg(test)]
+use super::navigation::Consumers;
 use super::{
     super::Inspection,
-    navigation::{Consumers, Group, Object},
+    navigation::{Group, Object},
     owner::Owner,
     ui_selection::Selected,
 };
@@ -43,9 +45,10 @@ impl From<Object> for PanelId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WidgetKind {
     Panel,
+    #[cfg(test)]
     Compass,
-    Time(crate::time_panel::Button),
     LocatorChild(u32),
+    #[cfg(test)]
     Unported(u32),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,11 +60,14 @@ pub struct WidgetId {
 #[derive(Clone, Debug)]
 pub struct PointerGroup {
     pub enabled: u8,
+    #[cfg(test)]
     pub blocks_input: u8, //actual group+4, recomputed by complete43c8e0 only
     ///Sole live typed head/tail/next/previous authority.
     pub links: super::group_dispatch::Links,
+    #[cfg(test)]
     pub dwell: Option<WidgetId>,
     pub selected: Option<WidgetId>,
+    #[cfg(test)]
     pub hovered: Option<WidgetId>,
     ///43c570 does not write+1c. The install producer must supply this cell.
     pub key_target: Option<WidgetId>,
@@ -82,6 +88,7 @@ impl PointerGroup {
             key_target: actual_key_target,
         }
     }
+    #[cfg(test)]
     pub fn has_selection(&self) -> bool {
         self.selected.is_some() && self.enabled & 1 != 0
     }
@@ -98,8 +105,10 @@ pub struct Panel {
     pub independent: u8,
     pub block34c: u8,
     pub disabled1d: u8,
+    #[cfg(test)]
     pub node_shown1c: u8,
     pub children: Vec<WidgetId>,
+    #[cfg(test)]
     pub promote34b: u8,
     pub block34d: u8,
     ///Only F has an owned generic pointer field layout in this packet.
@@ -112,7 +121,9 @@ pub struct Panel {
     pub velocity: [f32; 2],
     pub main_region: Option<u32>,
     pub alpha: u8,
+    #[cfg(test)]
     pub fading: u8,
+    #[cfg(test)]
     pub fade_step: i8,
 }
 impl Panel {
@@ -175,6 +186,7 @@ impl Panel {
         self.requested != 0 && self.moving == 0
     }
     ///43bce0. Return true only on actual event11 completion; caller dispatches.
+    #[cfg(test)]
     pub fn advance(&mut self) -> bool {
         if self.fading != 0 {
             self.alpha = self.alpha.wrapping_add(self.fade_step as u8);
@@ -245,6 +257,8 @@ pub struct ReportInputs {
     /// Exact title words from supplied PE table5385a0,88-byte stride.
     pub titles: Vec<u32>,
 }
+// Legend row entries populated during StrategicWorld::show.
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct LegendRow {
     pub category: usize,
@@ -254,23 +268,16 @@ pub struct LegendRow {
 #[derive(Clone, Debug)]
 pub struct StrategicWorld {
     pub mode: u32,
-    pub dirty: u8,
     pub messages: u32,
     /// Actual UI tint owner; all footprint draw consumers read this array.
     pub colors: [u32; 600],
     pub rows: Vec<LegendRow>,
 }
 impl StrategicWorld {
-    pub fn installed(
-        mode: u32,
-        dirty: u8,
-        messages: u32,
-        colors: [u32; 600],
-        rows: Vec<LegendRow>,
-    ) -> Self {
+    #[cfg(test)]
+    pub fn installed(mode: u32, messages: u32, colors: [u32; 600], rows: Vec<LegendRow>) -> Self {
         Self {
             mode,
-            dirty,
             messages,
             colors,
             rows,
@@ -325,6 +332,11 @@ pub struct Family {
     pub check: fn(&Inspection, &Owner, Option<Selected>) -> Result<(), String>,
     pub apply: fn(&mut Inspection, &mut Owner) -> Result<(), String>,
 }
+pub type PanelMutCallback = fn(&mut Inspection, PanelId, &mut Owner) -> Result<(), String>;
+pub type PanelCheckCallback = fn(&Inspection, PanelId, &Owner) -> Result<(), String>;
+#[cfg(test)]
+pub type Event73Callback = fn(&mut Inspection, &mut Owner) -> Result<(), String>;
+
 #[derive(Clone, Copy, Default)]
 pub struct Families {
     pub c_show: Option<Family>,
@@ -335,13 +347,14 @@ pub struct Families {
     pub g_show: Option<Family>,
     pub g_hide: Option<Family>,
     ///Actual reached per-panel event11, including A active-child activation.
-    pub phase11: Option<fn(&mut Inspection, PanelId, &mut Owner) -> Result<(), String>>,
-    pub phase11_check: Option<fn(&Inspection, PanelId, &Owner) -> Result<(), String>>,
-    pub visible1: Option<fn(&mut Inspection, PanelId, &mut Owner) -> Result<(), String>>,
-    pub visible1_check: Option<fn(&Inspection, PanelId, &Owner) -> Result<(), String>>,
-    pub tree11: Option<fn(&mut Inspection, PanelId, &mut Owner) -> Result<(), String>>,
-    pub tree11_check: Option<fn(&Inspection, PanelId, &Owner) -> Result<(), String>>,
-    pub event73: Option<fn(&mut Inspection, &mut Owner) -> Result<(), String>>,
+    pub phase11: Option<PanelMutCallback>,
+    pub phase11_check: Option<PanelCheckCallback>,
+    #[cfg(test)]
+    pub visible1: Option<PanelMutCallback>,
+    pub tree11: Option<PanelMutCallback>,
+    pub tree11_check: Option<PanelCheckCallback>,
+    #[cfg(test)]
+    pub event73: Option<Event73Callback>,
 }
 
 pub struct UiGraphState {
@@ -349,6 +362,7 @@ pub struct UiGraphState {
     pub groups: [PointerGroup; 3],
     ///Live current-human+10 supplier, updated at actual protected UI boundary.
     pub human_enabled: u8,
+    #[cfg(test)]
     pub dispatch_blocked: u8, //legacy fixture/install receipt; NEVER live authority when source bound
     process_runtime: Option<crate::live_host::process_runtime::Handle>,
     chat_primary84_verified: bool,
@@ -361,17 +375,22 @@ pub struct UiGraphState {
     pub world: StrategicWorld,
     pub families: Families,
     pub main: super::main_panel::State,
+    #[cfg(test)]
     pub compass_literal: u8,
+    #[cfg(test)]
     pub compass_identifier: u32,
     ///4253a0 reset state: caption425400 never modifies these.
     pub speed_disabled: u8,
     pub speed_blink: u8,
     ///43e350 current secondary focus identity, independently maintained.
+    #[cfg(test)]
     pub focus_child: Option<WidgetId>,
 }
 impl UiGraphState {
     ///Only actual load/fresh UI owner producer may construct Installed. No
     ///Default and no guessed mode, visibility, frame, selection or group state.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
     pub fn installed(
         panels: BTreeMap<PanelId, Panel>,
         groups: [PointerGroup; 3],
@@ -458,6 +477,7 @@ impl UiGraphState {
             focus_child,
         })
     }
+    #[cfg(test)]
     pub fn bind_process_source(
         &mut self,
         process: crate::live_host::process_runtime::Handle,
@@ -538,9 +558,6 @@ impl UiGraphState {
     pub fn group_enabled(&self, g: Group) -> bool {
         self.group(g).enabled != 0
     }
-    pub fn has_selection(&self, g: Group) -> bool {
-        self.group(g).has_selection()
-    }
 }
 pub fn group_index(g: Group) -> usize {
     match g {
@@ -579,9 +596,6 @@ fn family(view: &impl LiveAccess, id: PanelId, shown: bool) -> Result<Family, St
         (PanelId::G, false) => required(f.g_hide, "G423490 global/property445d10 writes"),
         _ => Err(format!("No finite specialized family for {id:?}/{shown}")),
     }
-}
-fn check_phase11(view: &impl LiveAccess, id: PanelId, owner: &Owner) -> Result<(), String> {
-    check_phase11_shown(view, id, owner, graph(view)?.panel(id)?.requested != 0)
 }
 fn check_phase11_shown(
     view: &impl LiveAccess,
@@ -713,6 +727,7 @@ pub fn check_visibility(
     }
     Ok(())
 }
+#[cfg(test)]
 pub fn visible(
     view: &mut impl LiveAccess,
     object: Object,
@@ -720,6 +735,7 @@ pub fn visible(
 ) -> Result<u8, String> {
     Ok(graph(view)?.panel(object.into())?.requested)
 }
+#[cfg(test)]
 pub fn visibility(
     view: &mut impl LiveAccess,
     object: Object,
@@ -810,6 +826,7 @@ pub fn set_visibility(
     Ok(())
 }
 ///425400 caption-only. Real focus child is updated by navigation/focus helper.
+#[cfg(test)]
 pub fn refresh_bottom_hud(view: &mut impl LiveAccess, _owner: &mut Owner) -> Result<(), String> {
     let mode = view
         .inspection()
@@ -822,15 +839,7 @@ pub fn refresh_bottom_hud(view: &mut impl LiveAccess, _owner: &mut Owner) -> Res
     g.compass_identifier = if mode == 3 { 1143 } else { 1142 };
     Ok(())
 }
-///4253a0 is deliberately separate and called only at the actual reset boundary.
-pub fn reset_bottom_hud(view: &mut Inspection, network_active: bool) -> Result<(), String> {
-    let g = graph_mut(view)?;
-    g.speed_disabled = u8::from(network_active);
-    if network_active {
-        g.speed_blink = 0;
-    }
-    Ok(())
-}
+#[cfg(test)]
 pub fn check_reset(view: &Inspection, which: Group) -> Result<(), String> {
     let Some(target) = graph(view)?.group(which).dwell else {
         return Ok(());
@@ -842,20 +851,13 @@ pub fn check_reset(view: &Inspection, which: Group) -> Result<(), String> {
     }
     match (target.panel, target.kind) {
         (PanelId::F, WidgetKind::Panel) => super::upper_f::check_tree(view),
-        (PanelId::E, WidgetKind::Compass)
-        | (PanelId::E, WidgetKind::Time(crate::time_panel::Button::Speed))
-        | (PanelId::E, WidgetKind::Time(crate::time_panel::Button::Manager))
-        | (
-            PanelId::Clock,
-            WidgetKind::Time(
-                crate::time_panel::Button::Options | crate::time_panel::Button::ScenarioReminder,
-            ),
-        ) => Ok(()),
+        (PanelId::E, WidgetKind::Compass) => Ok(()),
         _ => Err(format!(
             "Group {which:?} dwell {target:?} requires its actual phase3 consumer"
         )),
     }
 }
+#[cfg(test)]
 pub fn reset_group(
     view: &mut impl LiveAccess,
     which: Group,
@@ -867,7 +869,6 @@ pub fn reset_group(
             //Generic compass phase3 clears its one-shot flag; visual down stays.
             WidgetKind::Panel if target.panel == PanelId::F => {} //43c090 event3 returns before43d130
             WidgetKind::Compass => view.inspection_mut().navigation_click_latched = false,
-            WidgetKind::Time(button) => view.inspection_mut().time_panel.leave_child(button),
             _ => return Err("Checked phase3 family changed before dispatch".into()),
         }
         //Native rereads group.dwell AFTER event3, compares even null/null.
@@ -882,6 +883,7 @@ pub fn reset_group(
     }
     Ok(())
 }
+#[cfg(test)]
 pub fn enable_group(
     view: &mut impl LiveAccess,
     which: Group,
@@ -891,6 +893,7 @@ pub fn enable_group(
     graph_mut(view)?.group_mut(which).enabled = u8::from(enabled);
     Ok(())
 }
+#[cfg(test)]
 pub fn toolbar_mode(
     view: &mut impl LiveAccess,
     mode: u32,
@@ -903,9 +906,13 @@ pub fn toolbar_mode(
 /// Tests can own this finite graph/Main/navigation state without GPU/Host.
 pub(crate) trait SelectionAccess: super::main_panel::Access {
     fn selection_graph(&self) -> Result<&UiGraphState, String>;
+    #[cfg(test)]
     fn navigation_state(&self) -> Result<&super::navigation::State, String>;
+    #[cfg(test)]
     fn tutorial_session(&self) -> Result<bool, String>;
+    #[cfg(test)]
     fn check_group(&self, which: Group) -> Result<(), String>;
+    #[cfg(test)]
     fn check_panel(&self, id: PanelId, shown: bool, owner: &Owner) -> Result<(), String>;
     fn check_family(
         &self,
@@ -941,15 +948,19 @@ impl SelectionAccess for super::main_panel::ProcessTextAccess<'_> {
     fn selection_graph(&self) -> Result<&UiGraphState, String> {
         graph(self)
     }
+    #[cfg(test)]
     fn navigation_state(&self) -> Result<&super::navigation::State, String> {
         self.view.navigation_state()
     }
+    #[cfg(test)]
     fn tutorial_session(&self) -> Result<bool, String> {
         self.view.tutorial_session()
     }
+    #[cfg(test)]
     fn check_group(&self, which: Group) -> Result<(), String> {
         self.view.check_group(which)
     }
+    #[cfg(test)]
     fn check_panel(&self, id: PanelId, shown: bool, owner: &Owner) -> Result<(), String> {
         check_visibility(self, id, shown, owner)
     }
@@ -973,11 +984,13 @@ impl SelectionAccess for Inspection {
     fn selection_graph(&self) -> Result<&UiGraphState, String> {
         graph(self)
     }
+    #[cfg(test)]
     fn navigation_state(&self) -> Result<&super::navigation::State, String> {
         self.camera_navigation
             .as_ref()
             .ok_or_else(|| "Navigation state absent".into())
     }
+    #[cfg(test)]
     fn tutorial_session(&self) -> Result<bool, String> {
         Ok(self
             .camera_ui
@@ -986,9 +999,11 @@ impl SelectionAccess for Inspection {
             .admission()
             .tutorial_session)
     }
+    #[cfg(test)]
     fn check_group(&self, which: Group) -> Result<(), String> {
         check_reset(self, which)
     }
+    #[cfg(test)]
     fn check_panel(&self, id: PanelId, shown: bool, owner: &Owner) -> Result<(), String> {
         check_visibility(self, id, shown, owner)
     }
@@ -1008,6 +1023,7 @@ impl SelectionAccess for Inspection {
         check_phase11_shown(self, id, owner, shown)
     }
 }
+#[cfg(test)]
 pub fn restore_picked_panel(
     view: &mut impl SelectionAccess,
     owner: &mut Owner,
@@ -1034,6 +1050,7 @@ pub fn restore_picked_panel(
     };
     super::main_panel::switch(view, requested, owner)
 }
+#[cfg(test)]
 pub fn event73(view: &mut impl LiveAccess, owner: &mut Owner) -> Result<(), String> {
     if !view
         .inspection()
@@ -1052,6 +1069,7 @@ pub fn event73(view: &mut impl LiveAccess, owner: &mut Owner) -> Result<(), Stri
     call(view.inspection_mut(), owner)
 }
 //Concrete stored callback signatures preserve both adapter lifetimes.
+#[cfg(test)]
 pub fn consumers() -> Consumers {
     Consumers {
         visible: consume_visible,
@@ -1064,6 +1082,7 @@ pub fn consumers() -> Consumers {
         event73: Some(consume_event73),
     }
 }
+#[cfg(test)]
 fn consume_visible(
     v: &mut super::main_panel::ProcessTextAccess<'_>,
     id: Object,
@@ -1071,6 +1090,7 @@ fn consume_visible(
 ) -> Result<u8, String> {
     visible(v, id, o)
 }
+#[cfg(test)]
 fn consume_visibility(
     v: &mut super::main_panel::ProcessTextAccess<'_>,
     id: Object,
@@ -1079,6 +1099,7 @@ fn consume_visibility(
 ) -> Result<(), String> {
     visibility(v, id, shown, o)
 }
+#[cfg(test)]
 fn consume_reset_group(
     v: &mut super::main_panel::ProcessTextAccess<'_>,
     g: Group,
@@ -1086,6 +1107,7 @@ fn consume_reset_group(
 ) -> Result<(), String> {
     reset_group(v, g, o)
 }
+#[cfg(test)]
 fn consume_enable_group(
     v: &mut super::main_panel::ProcessTextAccess<'_>,
     g: Group,
@@ -1094,6 +1116,7 @@ fn consume_enable_group(
 ) -> Result<(), String> {
     enable_group(v, g, enabled, o)
 }
+#[cfg(test)]
 fn consume_toolbar_mode(
     v: &mut super::main_panel::ProcessTextAccess<'_>,
     mode: u32,
@@ -1101,18 +1124,21 @@ fn consume_toolbar_mode(
 ) -> Result<(), String> {
     toolbar_mode(v, mode, o)
 }
+#[cfg(test)]
 fn consume_restore(
     v: &mut super::main_panel::ProcessTextAccess<'_>,
     o: &mut Owner,
 ) -> Result<(), String> {
     restore_picked_panel(v, o)
 }
+#[cfg(test)]
 fn consume_refresh(
     v: &mut super::main_panel::ProcessTextAccess<'_>,
     o: &mut Owner,
 ) -> Result<(), String> {
     refresh_bottom_hud(v, o)
 }
+#[cfg(test)]
 fn consume_event73(
     v: &mut super::main_panel::ProcessTextAccess<'_>,
     o: &mut Owner,
@@ -1126,6 +1152,7 @@ fn consume_event73(
 ///rejects unjoined families before any mode/visibility/selection mutation.
 ///No guessed claims about hidden B/H/G effects are needed: exact byte==1
 ///matches the native pre-camera tests.
+#[cfg(test)]
 pub fn preflight(view: &impl SelectionAccess, owner: &Owner) -> Result<(), String> {
     use PanelId::*;
     let g = view.selection_graph()?;
@@ -1201,25 +1228,7 @@ pub fn preflight(view: &impl SelectionAccess, owner: &Owner) -> Result<(), Strin
     Ok(())
 }
 
-///Full live43c8e0. Explicit assets/provider seam; installation and native
-///activation remain the containing producer's responsibility.
-pub fn advance_group<P: super::group_bridge::Families>(
-    view: &mut Inspection,
-    which: Group,
-    owner: &mut Owner,
-    assets: &mut super::super::Assets,
-    providers: &mut P,
-) -> Result<(), String> {
-    super::group_dispatch::advance(
-        &mut super::group_bridge::Bridge {
-            view,
-            owner,
-            assets,
-            providers,
-        },
-        which,
-    )
-}
+#[cfg(test)]
 pub(super) fn visible_message(
     view: &mut impl LiveAccess,
     id: PanelId,
@@ -1311,7 +1320,7 @@ pub(crate) fn refresh_fixture(colors: [u32; 600]) -> UiGraphState {
             }; 52],
             titles: vec![0; 46],
         },
-        StrategicWorld::installed(3, 1, 17, colors, vec![]),
+        StrategicWorld::installed(3, 17, colors, vec![]),
         Families::default(),
         super::main_panel::regression_tests::fixture().main,
         0,

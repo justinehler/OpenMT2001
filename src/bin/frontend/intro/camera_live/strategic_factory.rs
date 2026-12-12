@@ -75,19 +75,3 @@ pub fn tree(c: &Cells) -> Result<Tree, String> {
 #[cfg(test)]
 #[path = "strategic_factory_tests.rs"]
 mod tests;
-
-///40f53a ->430a70 actual list+65c enabled[-1], before any bounds guard.
-///This is intentionally fallible. PE static zero-fill proves no heap byte.
-///Only a real owned allocator/header producer may make this read available.
-pub fn commodity_negative_mark(c: &Cells) -> Result<u8, String> {
-    let list = c.word(0x58e8d0 + 0xb30)?;
-    if list == 0 {
-        return Err("actual C commodity list allocation missing".into());
-    }
-    let enabled = c.word(list + 0x65c)?;
-    let preceding = enabled
-        .checked_sub(1)
-        .ok_or("actual C enabled pointer has no predecessor")?;
-    c.byte(preceding)
-        .map_err(|e| format!("strict C enabled[-1] producer remains unclosed: {e}"))
-}

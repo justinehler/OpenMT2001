@@ -39,7 +39,7 @@ fn round(a: Sum) -> Result<Sum> {
     s(a.to_f32())
 }
 
-pub use openmt2001::navigator_inputs::{Inputs, Producer, Tables};
+pub use openmt2001::navigator_inputs::Inputs;
 
 /// Actual93c5c0/dc logical coordinates and93c60d retained independently of
 /// display hover. The real source leaves these cells available off-window.
@@ -53,6 +53,8 @@ pub struct Pointer {
 #[derive(Clone, Copy, Debug)]
 pub struct Geometry {
     pub bounds: [f32; 4],
+    // Validated process rect cell at p + 0x15e4.
+    #[allow(dead_code)]
     pub second: [f32; 4],
     pub backing: [f32; 4],
     pub parent_open: [f32; 4],
@@ -123,6 +125,7 @@ impl State {
     /// Only process/layout factory supplies these consumed cells. Warm scene
     /// refresh and world layout-reset retain selected/active (43d010 does not
     /// store them). All values come from actual first writers/PE allocation.
+    #[cfg(test)]
     pub fn installed(
         geometry: Geometry,
         selected: i32,
@@ -139,10 +142,6 @@ impl State {
             pointer,
             input,
         }
-    }
-    pub fn reset_layout(&mut self, geometry: Geometry) {
-        self.enabled = 0;
-        self.geometry = geometry;
     }
     ///43dd90's modal-over-bounds branch returns BEFORE resetting selected.
     ///The ordinary all-miss loop explicitly writes selected=-1/active=0.
@@ -438,6 +437,7 @@ pub fn arrow(
 }
 ///Real retained GPU consumer using the existing Navigator textures. Render
 ///state's draw is built from the SAME State used by hover/focus/phase11.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare(
     nav: &super::Navigator,
     renderer: &Renderer,

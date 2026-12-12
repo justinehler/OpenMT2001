@@ -961,17 +961,6 @@ impl View {
             .as_ref()
             .and_then(|key| std::str::from_utf8(&key.4).ok())
     }
-    ///Actual generic child phase3: clear hover and one-shot, retain down334.
-    pub(crate) fn leave_child(&mut self, button: Button) {
-        if self.hover == Some(button) {
-            self.hover = None;
-            self.key = None;
-        }
-        if self.click_latched == Some(button) {
-            self.click_latched = None;
-            self.key = None;
-        }
-    }
     pub fn cancel_input(&mut self) {
         self.hover_started = None;
         if self.hover.take().is_some()
@@ -984,6 +973,7 @@ impl View {
         self.click_latched = None;
     }
     ///Clock Options/portrait are57e77c; Speed/Manager are E57e764.
+    #[cfg(test)]
     pub(crate) fn graph_button(
         &self,
         assets: &Assets,
