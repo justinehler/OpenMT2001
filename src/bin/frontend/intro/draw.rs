@@ -126,6 +126,11 @@ impl Intro {
                                 view.scene.fog,
                             )?;
                         }
+                        self.renderer.sync_light_table(
+                            &mut view.prepared,
+                            view.scene.light_table(),
+                            view.scene.light_table_generation(),
+                        )?;
                         view.environment_time = Some((snapshot.hour, snapshot.counter));
                     }
                     let flyby = state
@@ -195,6 +200,11 @@ impl Intro {
                         view.prepared =
                             self.renderer
                                 .prepare(&draws, view.scene.camera, view.scene.fog)?;
+                        self.renderer.sync_light_table(
+                            &mut view.prepared,
+                            view.scene.light_table(),
+                            view.scene.light_table_generation(),
+                        )?;
                     }
                     let (hour, counter) = view
                         .environment_time
@@ -446,6 +456,11 @@ impl Intro {
                         )?;
                     }
                 }
+                self.renderer.sync_light_table(
+                    &mut view.prepared,
+                    view.scene.light_table(),
+                    view.scene.light_table_generation(),
+                )?;
                 let actor_poses = crate::auction_scene::result_layout(result.state.characters)?;
                 let actor_draws = self.assets.result_actors.draws_result(
                     &actor_poses,

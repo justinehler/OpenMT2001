@@ -78,6 +78,7 @@ fn city_pass_alone_matches_the_earlier_discarded_passes() {
                     vertices,
                     specular: None,
                     diffuse_alpha: None,
+                    light_keys: None,
                     mode,
                     width: 1,
                     height: 1,

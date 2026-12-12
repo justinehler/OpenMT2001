@@ -174,6 +174,11 @@ impl Intro {
                 self.assets.scene.fog,
             )?;
         }
+        self.renderer.sync_light_table(
+            &mut self.prepared,
+            self.assets.scene.light_table(),
+            self.assets.scene.light_table_generation(),
+        )?;
         self.credit_rows.clear();
         if credits {
             let seed = openmt2001::startup_rng::Snapshot::from_seed(seed);

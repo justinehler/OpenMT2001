@@ -1067,6 +1067,7 @@ fn original_city_refresh_matches_independent_prepare() {
             vertices: &vertices,
             specular: Some(&specular),
             diffuse_alpha: Some(&alpha),
+            light_keys: None,
             mode: if blend {
                 SurfaceMode::FacadeBlend
             } else {
@@ -1149,6 +1150,7 @@ fn original_city_refresh_matches_independent_prepare() {
                 vertices: if case == 4 { &[] } else { &left },
                 specular: None,
                 diffuse_alpha: None,
+                light_keys: None,
                 mode: SurfaceMode::StaticLit,
                 width: 1,
                 height: 1,
@@ -1161,6 +1163,7 @@ fn original_city_refresh_matches_independent_prepare() {
                 vertices: &right,
                 specular: None,
                 diffuse_alpha: None,
+                light_keys: None,
                 mode: SurfaceMode::StaticLit,
                 width: 1,
                 height: 1,

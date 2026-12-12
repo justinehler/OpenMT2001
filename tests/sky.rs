@@ -51,6 +51,7 @@ fn sky_uses_separate_camera_tests_depth_and_does_not_write_it() {
     sky_camera[12] = 2. / 3.;
     let draw = |vertices, mode, view_projection| TexturedDraw {
         diffuse_alpha: None,
+        light_keys: None,
         vertices,
         mode,
         view_projection,

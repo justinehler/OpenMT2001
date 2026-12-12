@@ -480,7 +480,7 @@ impl Intro {
                             timer.stage(tick_cost::ENVIRONMENT);
                             let daylight =
                                 view.scene
-                                    .advance_daylight_split(hour, counter, view.camera)?;
+                                    .advance_daylight_table(hour, counter, view.camera)?;
                             changed.extend(daylight.geometry);
                             timer.stage(tick_cost::DAYLIGHT);
                             if let Some(trees) = &mut view.trees {
@@ -509,25 +509,16 @@ impl Intro {
                                 changed,
                             )?;
                             timer.stage(tick_cost::NORMAL);
-                            // Draws a relight only recoloured need just their colours.
-                            let recoloured: Vec<usize> = daylight
-                                .colours
-                                .into_iter()
-                                .filter(|index| !changed.contains(index))
-                                .collect();
+                            // Lit static city draws read the per-tick light-key table
+                            // directly in the vertex shader: upload only the small
+                            // deduplicated table instead of rewriting per-vertex colours.
+                            self.renderer.sync_light_table(
+                                &mut view.prepared,
+                                view.scene.light_table(),
+                                view.scene.light_table_generation(),
+                            )?;
                             let mut vertices = 0;
-                            let draws = changed.len() + recoloured.len();
-                            let updates = recoloured
-                                .iter()
-                                .map(|&index| {
-                                    let draw = &view.scene.draws[index];
-                                    vertices += draw.vertices.len();
-                                    (index, draw.borrowed())
-                                })
-                                .collect::<Vec<_>>();
-                            self.renderer
-                                .update_colours_batch(&mut view.prepared, &updates)?;
-                            drop(updates);
+                            let draws = changed.len();
                             for index in changed {
                                 let draw = &view.scene.draws[index];
                                 vertices += draw.vertices.len();

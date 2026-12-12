@@ -2222,7 +2222,12 @@ impl Intro {
             .map(|images| crate::cursor::Software::new(images, &renderer))
             .transpose()?;
         let draws: Vec<_> = assets.scene.draws.iter().map(|d| d.borrowed()).collect();
-        let prepared = renderer.prepare(&draws, assets.scene.camera, assets.scene.fog)?;
+        let mut prepared = renderer.prepare(&draws, assets.scene.camera, assets.scene.fog)?;
+        renderer.sync_light_table(
+            &mut prepared,
+            assets.scene.light_table(),
+            assets.scene.light_table_generation(),
+        )?;
         // Original normal city render 4b3870 calls 4b3130; the executable's
         // initial 5455e8/5455ec pair is 10/10, selecting the Park Mr.
         // Monopoly mesh at the menu orbit's focus. Keep its texture pages
@@ -2947,6 +2952,11 @@ impl Intro {
                     &view.scene.draws[index].borrowed(),
                 )?;
             }
+            self.renderer.sync_light_table(
+                &mut view.prepared,
+                view.scene.light_table(),
+                view.scene.light_table_generation(),
+            )?;
             let cameras = view
                 .scene
                 .draws
@@ -3175,6 +3185,11 @@ impl Intro {
                     &view.scene.draws[index].borrowed(),
                 )?;
             }
+            self.renderer.sync_light_table(
+                &mut view.prepared,
+                view.scene.light_table(),
+                view.scene.light_table_generation(),
+            )?;
             let cameras = view
                 .scene
                 .draws
@@ -3277,6 +3292,11 @@ impl Intro {
             .collect::<Vec<_>>();
         self.renderer
             .update_dynamic_vertices_batch(&mut self.prepared, &updates)?;
+        self.renderer.sync_light_table(
+            &mut self.prepared,
+            self.assets.scene.light_table(),
+            self.assets.scene.light_table_generation(),
+        )?;
         let cameras = self
             .assets
             .scene
