@@ -5292,8 +5292,8 @@ fn actor_coalesce_matches_immediate_under_live_city_motion() {
     let mut loaded = rx.recv().unwrap().unwrap();
     let sender = loaded.fresh_session.take().unwrap();
 
-    let mut immediate_scene = loaded.scene.clone();
-    let mut coalesced_scene = loaded.scene.clone();
+    let mut immediate_scene = loaded.scene.full().clone();
+    let mut coalesced_scene = loaded.scene.full().clone();
     let mut immediate_people = loaded.people;
     let mut immediate_vehicles = loaded.vehicles;
     let mut immediate_transport = loaded.transport;
