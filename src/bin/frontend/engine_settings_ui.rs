@@ -1,12 +1,14 @@
 //! In-game Engine Settings overlay (`F10` anywhere in menus or live city).
 //!
-//! Renders with the engine's existing 2D UI `Surface` and font pipeline,
-//! supports full keyboard (`Up`/`Down`/`Left`/`Right`/`Enter`/`Esc`/`F10`/`F3`)
+//! Organized into three clean tabs (**Display** | **Controls & Sim** | **Audio**)
+//! inside the logical `640x480` card so every row has generous breathing room
+//! with zero overflow across `640x480`, `1024x768`, and `Widescreen`.
+//! Supports full keyboard (`Tab`/`Shift+Tab`/`Up`/`Down`/`Left`/`Right`/`Enter`/`Esc`/`F10`/`F3`/`F8`)
 //! and mouse navigation, saves changes immediately via `render_settings::storage`,
 //! and emits structured `LiveApply` signals for live-reconfigurable settings.
 use crate::{
     render_settings::{
-        FrameLayout, PostAa, PresentFilter, Preset, RenderScale, RenderSettings, UiFilter,
+        FpsCap, FrameLayout, PostAa, PresentFilter, Preset, RenderScale, RenderSettings, UiFilter,
         WindowMode, storage,
     },
     settings_menu::{Assets as SettingsAssets, OverlayFonts},
@@ -16,19 +18,102 @@ use openmt2001::render::{PreparedScene, Renderer};
 
 /// Logical 640x480 bounds of the main settings card.
 pub const PANEL_BOUNDS: [f32; 4] = [28., 12., 612., 464.];
+const TAB_TOP: f32 = 52.;
+const TAB_BOTTOM: f32 = 74.;
 const ROW_LEFT: f32 = 40.;
 const ROW_RIGHT: f32 = 600.;
-const ROW_START_Y: f32 = 50.;
-const ROW_HEIGHT: f32 = 19.;
-const ROW_PITCH: f32 = 21.;
+const ROW_START_Y: f32 = 82.;
+const ROW_HEIGHT: f32 = 23.;
+const ROW_PITCH: f32 = 27.;
 const LEFT_ARROW_BOUNDS_X: [f32; 2] = [280., 302.];
 const VALUE_BOUNDS_X: [f32; 2] = [304., 458.];
 const RIGHT_ARROW_BOUNDS_X: [f32; 2] = [460., 482.];
 const TAG_BOUNDS_X: [f32; 2] = [486., 596.];
 
-pub const RESET_ORIGINAL_BUTTON: [f32; 4] = [40., 390., 208., 414.];
-pub const PRESET_ENHANCED_BUTTON: [f32; 4] = [220., 390., 388., 414.];
-pub const CLOSE_BUTTON: [f32; 4] = [432., 390., 600., 414.];
+pub const RESET_ORIGINAL_BUTTON: [f32; 4] = [40., 388., 208., 412.];
+pub const PRESET_ENHANCED_BUTTON: [f32; 4] = [220., 388., 388., 412.];
+pub const CLOSE_BUTTON: [f32; 4] = [432., 388., 600., 412.];
+
+/// Category tabs in the `F10` Engine Settings overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTab {
+    Display,
+    Controls,
+    Audio,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 3] = [Self::Display, Self::Controls, Self::Audio];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Display => "Display",
+            Self::Controls => "Controls & Sim",
+            Self::Audio => "Audio",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Display => 0,
+            Self::Controls => 1,
+            Self::Audio => 2,
+        }
+    }
+
+    pub fn step(self, delta: i32) -> Self {
+        let idx = (self.index() as i32 + delta).rem_euclid(Self::ALL.len() as i32) as usize;
+        Self::ALL[idx]
+    }
+
+    pub fn rows(self) -> &'static [SettingRow] {
+        match self {
+            Self::Display => &DISPLAY_ROWS,
+            Self::Controls => &CONTROLS_ROWS,
+            Self::Audio => &AUDIO_ROWS,
+        }
+    }
+
+    pub fn bounds(self) -> [f32; 4] {
+        match self {
+            Self::Display => [40., TAB_TOP, 221., TAB_BOTTOM],
+            Self::Controls => [229., TAB_TOP, 411., TAB_BOTTOM],
+            Self::Audio => [419., TAB_TOP, 600., TAB_BOTTOM],
+        }
+    }
+}
+
+const DISPLAY_ROWS: [SettingRow; 11] = [
+    SettingRow::Preset,
+    SettingRow::WindowMode,
+    SettingRow::WindowSize,
+    SettingRow::FrameLayout,
+    SettingRow::FpsCap,
+    SettingRow::RenderScale,
+    SettingRow::Msaa,
+    SettingRow::PostAa,
+    SettingRow::Anisotropy,
+    SettingRow::PresentFilter,
+    SettingRow::UiFilter,
+];
+
+const CONTROLS_ROWS: [SettingRow; 8] = [
+    SettingRow::DrawDistance,
+    SettingRow::Fog,
+    SettingRow::TextureOverrides,
+    SettingRow::FpsOverlay,
+    SettingRow::TurboSpeed,
+    SettingRow::ModernCamera,
+    SettingRow::CameraSpeed,
+    SettingRow::EdgeScroll,
+];
+
+const AUDIO_ROWS: [SettingRow; 4] = [
+    SettingRow::MasterVolume,
+    SettingRow::MusicVolume,
+    SettingRow::SfxVolume,
+    SettingRow::AudioMuted,
+];
 
 /// Ordered frame layout options; adding a new `FrameLayout` variant is a 1-line
 /// addition here and in `frame_layout_label`.
@@ -50,6 +135,24 @@ pub fn frame_layout_label(layout: FrameLayout) -> &'static str {
         FrameLayout::Integer => "Integer",
     }
 }
+
+pub const FPS_CAP_CHOICES: &[FpsCap] = &[
+    FpsCap::Vsync,
+    FpsCap::Cap60,
+    FpsCap::Cap120,
+    FpsCap::Unlimited,
+];
+
+pub const CAMERA_SPEED_CHOICES: &[u8] = &[50, 75, 100, 125, 150, 175, 200];
+pub const VOLUME_CHOICES: &[u8] = &{
+    let mut steps = [0u8; 11];
+    let mut index = 0;
+    while index < steps.len() {
+        steps[index] = (index as u8) * 10;
+        index += 1;
+    }
+    steps
+};
 
 const RENDER_SCALE_CHOICES: &[RenderScale] = &[
     RenderScale::Native,
@@ -101,6 +204,7 @@ pub enum SettingRow {
     WindowMode,
     WindowSize,
     FrameLayout,
+    FpsCap,
     RenderScale,
     Msaa,
     PostAa,
@@ -113,14 +217,21 @@ pub enum SettingRow {
     FpsOverlay,
     TurboSpeed,
     ModernCamera,
+    CameraSpeed,
+    EdgeScroll,
+    MasterVolume,
+    MusicVolume,
+    SfxVolume,
+    AudioMuted,
 }
 
 impl SettingRow {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 23] = [
         Self::Preset,
         Self::WindowMode,
         Self::WindowSize,
         Self::FrameLayout,
+        Self::FpsCap,
         Self::RenderScale,
         Self::Msaa,
         Self::PostAa,
@@ -133,14 +244,47 @@ impl SettingRow {
         Self::FpsOverlay,
         Self::TurboSpeed,
         Self::ModernCamera,
+        Self::CameraSpeed,
+        Self::EdgeScroll,
+        Self::MasterVolume,
+        Self::MusicVolume,
+        Self::SfxVolume,
+        Self::AudioMuted,
     ];
 
-    pub fn index(self) -> usize {
-        Self::ALL.iter().position(|&row| row == self).unwrap()
+    pub fn tab(self) -> SettingsTab {
+        match self {
+            Self::Preset
+            | Self::WindowMode
+            | Self::WindowSize
+            | Self::FrameLayout
+            | Self::FpsCap
+            | Self::RenderScale
+            | Self::Msaa
+            | Self::PostAa
+            | Self::Anisotropy
+            | Self::PresentFilter
+            | Self::UiFilter => SettingsTab::Display,
+            Self::DrawDistance
+            | Self::Fog
+            | Self::TextureOverrides
+            | Self::FpsOverlay
+            | Self::TurboSpeed
+            | Self::ModernCamera
+            | Self::CameraSpeed
+            | Self::EdgeScroll => SettingsTab::Controls,
+            Self::MasterVolume | Self::MusicVolume | Self::SfxVolume | Self::AudioMuted => {
+                SettingsTab::Audio
+            }
+        }
     }
 
-    pub fn from_index(index: usize) -> Option<Self> {
-        Self::ALL.get(index).copied()
+    pub fn tab_index(self) -> usize {
+        self.tab()
+            .rows()
+            .iter()
+            .position(|&row| row == self)
+            .unwrap()
     }
 
     pub fn label(self) -> &'static str {
@@ -149,6 +293,7 @@ impl SettingRow {
             Self::WindowMode => "Window Mode",
             Self::WindowSize => "Window Size",
             Self::FrameLayout => "Frame Layout",
+            Self::FpsCap => "FPS Cap",
             Self::RenderScale => "Render Scale",
             Self::Msaa => "MSAA",
             Self::PostAa => "Post AA",
@@ -160,7 +305,13 @@ impl SettingRow {
             Self::TextureOverrides => "Texture Overrides",
             Self::FpsOverlay => "FPS Overlay (F3)",
             Self::TurboSpeed => "Turbo Speed (8x/16x)",
-            Self::ModernCamera => "Modern Camera (WASD/Mouse)",
+            Self::ModernCamera => "Modern Camera (Alt+M)",
+            Self::CameraSpeed => "Camera Speed",
+            Self::EdgeScroll => "Edge Scroll",
+            Self::MasterVolume => "Master Level",
+            Self::MusicVolume => "Music Level",
+            Self::SfxVolume => "SFX Level",
+            Self::AudioMuted => "Mute All Audio (F8)",
         }
     }
 
@@ -168,12 +319,19 @@ impl SettingRow {
         match self {
             Self::Preset => ApplyTiming::Preset,
             Self::WindowMode
+            | Self::FpsCap
             | Self::RenderScale
             | Self::PostAa
             | Self::Fog
             | Self::FpsOverlay
             | Self::TurboSpeed
-            | Self::ModernCamera => ApplyTiming::Live,
+            | Self::ModernCamera
+            | Self::CameraSpeed
+            | Self::EdgeScroll
+            | Self::MasterVolume
+            | Self::MusicVolume
+            | Self::SfxVolume
+            | Self::AudioMuted => ApplyTiming::Live,
             Self::Anisotropy | Self::UiFilter | Self::DrawDistance => ApplyTiming::NextScene,
             Self::WindowSize
             | Self::FrameLayout
@@ -199,6 +357,12 @@ impl SettingRow {
                 Some((w, h)) => format!("{w}x{h}"),
             },
             Self::FrameLayout => frame_layout_label(settings.frame_layout).into(),
+            Self::FpsCap => match settings.fps_cap {
+                FpsCap::Vsync => "VSync".into(),
+                FpsCap::Cap60 => "60 FPS".into(),
+                FpsCap::Cap120 => "120 FPS".into(),
+                FpsCap::Unlimited => "Unlimited".into(),
+            },
             Self::RenderScale => match settings.render_scale {
                 RenderScale::Native => "Native".into(),
                 RenderScale::Fixed => "Fixed".into(),
@@ -225,7 +389,23 @@ impl SettingRow {
             Self::FpsOverlay => bool_on_off(settings.show_fps_overlay).into(),
             Self::TurboSpeed => bool_on_off(settings.turbo_speed).into(),
             Self::ModernCamera => bool_on_off(settings.modern_camera).into(),
+            Self::CameraSpeed => format!("{}%", settings.camera_speed),
+            Self::EdgeScroll => bool_on_off(settings.edge_scroll).into(),
+            Self::MasterVolume => format!("{}%", settings.master_volume),
+            Self::MusicVolume => format!("{}%", settings.music_volume),
+            Self::SfxVolume => format!("{}%", settings.sfx_volume),
+            Self::AudioMuted => bool_on_off(settings.audio_muted).into(),
         }
+    }
+
+    pub fn volume_fill(self, settings: &RenderSettings) -> Option<f32> {
+        let level = match self {
+            Self::MasterVolume => settings.master_volume,
+            Self::MusicVolume => settings.music_volume,
+            Self::SfxVolume => settings.sfx_volume,
+            _ => return None,
+        };
+        Some(f32::from(level.min(100)) / 100.0)
     }
 
     pub fn differs_from_startup(self, current: &RenderSettings, startup: &RenderSettings) -> bool {
@@ -234,6 +414,7 @@ impl SettingRow {
             Self::WindowMode => current.window_mode != startup.window_mode,
             Self::WindowSize => current.window_size != startup.window_size,
             Self::FrameLayout => current.frame_layout != startup.frame_layout,
+            Self::FpsCap => current.fps_cap != startup.fps_cap,
             Self::RenderScale => current.render_scale != startup.render_scale,
             Self::Msaa => current.msaa != startup.msaa,
             Self::PostAa => current.post_aa != startup.post_aa,
@@ -248,6 +429,12 @@ impl SettingRow {
             Self::FpsOverlay => current.show_fps_overlay != startup.show_fps_overlay,
             Self::TurboSpeed => current.turbo_speed != startup.turbo_speed,
             Self::ModernCamera => current.modern_camera != startup.modern_camera,
+            Self::CameraSpeed => current.camera_speed != startup.camera_speed,
+            Self::EdgeScroll => current.edge_scroll != startup.edge_scroll,
+            Self::MasterVolume => current.master_volume != startup.master_volume,
+            Self::MusicVolume => current.music_volume != startup.music_volume,
+            Self::SfxVolume => current.sfx_volume != startup.sfx_volume,
+            Self::AudioMuted => current.audio_muted != startup.audio_muted,
         }
     }
 }
@@ -267,6 +454,7 @@ fn format_scale_factor(value: f32) -> String {
 /// Interactive hit target inside the Engine Settings panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
+    Tab(SettingsTab),
     RowLeft(usize),
     RowRight(usize),
     RowBody(usize),
@@ -283,6 +471,8 @@ pub enum KeyAction {
     Left,
     Right,
     Confirm,
+    NextTab,
+    PrevTab,
     Close,
 }
 
@@ -290,6 +480,7 @@ pub enum KeyAction {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LiveApply {
     pub window_mode: Option<WindowMode>,
+    pub fps_cap: Option<FpsCap>,
     pub render_scale: Option<RenderScale>,
     pub post_aa: Option<PostAa>,
     pub anisotropy: Option<u8>,
@@ -299,13 +490,27 @@ pub struct LiveApply {
     pub show_fps_overlay: Option<bool>,
     pub turbo_speed: Option<bool>,
     pub modern_camera: Option<bool>,
+    pub camera_speed: Option<u8>,
+    pub edge_scroll: Option<bool>,
+    pub master_volume: Option<u8>,
+    pub music_volume: Option<u8>,
+    pub sfx_volume: Option<u8>,
+    pub audio_muted: Option<bool>,
     pub needs_restart: bool,
     pub needs_next_scene: bool,
 }
 
 impl LiveApply {
+    pub fn audio_mixer_changed(&self) -> bool {
+        self.master_volume.is_some()
+            || self.music_volume.is_some()
+            || self.sfx_volume.is_some()
+            || self.audio_muted.is_some()
+    }
+
     pub fn has_live_change(&self) -> bool {
         self.window_mode.is_some()
+            || self.fps_cap.is_some()
             || self.render_scale.is_some()
             || self.post_aa.is_some()
             || self.anisotropy.is_some()
@@ -315,12 +520,16 @@ impl LiveApply {
             || self.show_fps_overlay.is_some()
             || self.turbo_speed.is_some()
             || self.modern_camera.is_some()
+            || self.camera_speed.is_some()
+            || self.edge_scroll.is_some()
+            || self.audio_mixer_changed()
     }
 }
 
 #[derive(Clone, PartialEq)]
 struct RenderKey {
     settings: RenderSettings,
+    active_tab: SettingsTab,
     selected: usize,
     hovered: Option<Control>,
     pressed: Option<Control>,
@@ -335,6 +544,7 @@ pub struct EngineSettingsUi {
     pub settings: RenderSettings,
     startup: RenderSettings,
     visible: bool,
+    pub active_tab: SettingsTab,
     pub selected: usize,
     pointer: Option<[f32; 2]>,
     hovered: Option<Control>,
@@ -354,6 +564,7 @@ impl EngineSettingsUi {
             settings: saved,
             startup,
             visible: false,
+            active_tab: SettingsTab::Display,
             selected: 0,
             pointer: None,
             hovered: None,
@@ -370,12 +581,34 @@ impl EngineSettingsUi {
         self.visible
     }
 
+    pub fn active_tab(&self) -> SettingsTab {
+        self.active_tab
+    }
+
+    pub fn set_tab(&mut self, tab: SettingsTab) {
+        self.active_tab = tab;
+        self.selected = 0;
+        self.pressed = None;
+        self.right_pressed = None;
+        self.hovered = self.hit();
+    }
+
+    pub fn select_row(&mut self, row: SettingRow) {
+        self.active_tab = row.tab();
+        self.selected = row.tab_index();
+    }
+
+    pub fn selected_row(&self) -> Option<SettingRow> {
+        self.active_tab.rows().get(self.selected).copied()
+    }
+
     pub fn hovering_interactive(&self) -> bool {
         self.hovered.is_some()
     }
 
     pub fn open(&mut self) {
         self.visible = true;
+        self.active_tab = SettingsTab::Display;
         self.selected = 0;
         self.pressed = None;
         self.right_pressed = None;
@@ -400,6 +633,10 @@ impl EngineSettingsUi {
         self.right_pressed = None;
         self.prepared = None;
         Ok(())
+    }
+
+    pub fn tab_bounds(tab: SettingsTab) -> [f32; 4] {
+        tab.bounds()
     }
 
     pub fn row_bounds(row: usize) -> [f32; 4] {
@@ -438,8 +675,10 @@ impl EngineSettingsUi {
     }
 
     pub fn navigate(&mut self, delta: i32) {
-        let count = SettingRow::ALL.len() as i32;
-        self.selected = (self.selected as i32 + delta).rem_euclid(count) as usize;
+        let count = self.active_tab.rows().len() as i32;
+        if count > 0 {
+            self.selected = (self.selected as i32 + delta).rem_euclid(count) as usize;
+        }
     }
 
     /// Handle a keyboard action while open. Returns any live-apply signal.
@@ -455,6 +694,14 @@ impl EngineSettingsUi {
             }
             KeyAction::Left => self.cycle_selected(-1, store),
             KeyAction::Right | KeyAction::Confirm => self.cycle_selected(1, store),
+            KeyAction::NextTab => {
+                self.set_tab(self.active_tab.step(1));
+                LiveApply::default()
+            }
+            KeyAction::PrevTab => {
+                self.set_tab(self.active_tab.step(-1));
+                LiveApply::default()
+            }
             KeyAction::Close => {
                 if let Err(error) = self.close(store) {
                     eprintln!("Engine settings: {error}");
@@ -477,6 +724,10 @@ impl EngineSettingsUi {
             return LiveApply::default();
         }
         match pressed {
+            Control::Tab(tab) => {
+                self.set_tab(tab);
+                LiveApply::default()
+            }
             Control::RowLeft(row) => {
                 self.selected = row;
                 self.cycle_selected(-1, store)
@@ -527,46 +778,38 @@ impl EngineSettingsUi {
         self.commit_change(&before, store, false)
     }
 
-    /// Reset all render settings to `Preset::Original` (preserving window & FPS HUD
-    /// preferences), save immediately, and return live-apply signals.
+    /// Toggle `audio_muted` from the global `F8` / `Alt+Shift+M` quick-mute hotkey
+    /// (works whether panel is open or closed), save immediately, and return the live-apply signal.
+    pub fn toggle_audio_muted(&mut self, store: &storage::Store) -> LiveApply {
+        let before = self.settings.clone();
+        self.settings.audio_muted = !self.settings.audio_muted;
+        self.commit_change(&before, store, false)
+    }
+
+    /// Reset render & simulation settings to `Preset::Original` (preserving host
+    /// window, FPS HUD, and audio mixer preferences), save immediately, and emit live-apply signals.
     pub fn reset_to_original(&mut self, store: &storage::Store) -> LiveApply {
         let before = self.settings.clone();
-        let preserved = (
-            self.settings.window_size,
-            self.settings.window_mode,
-            self.settings.show_fps_overlay,
-        );
-        self.settings = RenderSettings::original();
-        (
-            self.settings.window_size,
-            self.settings.window_mode,
-            self.settings.show_fps_overlay,
-        ) = preserved;
+        self.settings = self
+            .settings
+            .with_preset_preserving_host_prefs(Preset::Original);
         self.commit_change(&before, store, true)
     }
 
-    /// Apply `Preset::Enhanced` (preserving window & FPS HUD preferences), save
-    /// immediately, and return live-apply signals.
+    /// Apply `Preset::Enhanced` (preserving host window, FPS HUD, and audio mixer
+    /// preferences), save immediately, and emit live-apply signals.
     pub fn apply_enhanced_preset(&mut self, store: &storage::Store) -> LiveApply {
         let before = self.settings.clone();
-        let preserved = (
-            self.settings.window_size,
-            self.settings.window_mode,
-            self.settings.show_fps_overlay,
-        );
-        self.settings = RenderSettings::enhanced();
-        (
-            self.settings.window_size,
-            self.settings.window_mode,
-            self.settings.show_fps_overlay,
-        ) = preserved;
+        self.settings = self
+            .settings
+            .with_preset_preserving_host_prefs(Preset::Enhanced);
         self.commit_change(&before, store, true)
     }
 
     /// Cycle the currently selected row by `direction` (`-1` or `+1`), save immediately,
     /// and return any live-apply signal.
     pub fn cycle_selected(&mut self, direction: i32, store: &storage::Store) -> LiveApply {
-        let Some(row) = SettingRow::from_index(self.selected) else {
+        let Some(row) = self.selected_row() else {
             return LiveApply::default();
         };
         self.cycle_row(row, direction, store)
@@ -583,20 +826,12 @@ impl EngineSettingsUi {
         let s = &mut self.settings;
         match row {
             SettingRow::Preset => {
-                let preserved = (s.window_size, s.window_mode, s.show_fps_overlay);
-                *s = match cycle_slice(
+                let target = cycle_slice(
                     s.preset,
                     &[Preset::Original, Preset::Enhanced, Preset::Custom],
                     direction,
-                ) {
-                    Preset::Original => RenderSettings::original(),
-                    Preset::Enhanced => RenderSettings::enhanced(),
-                    Preset::Custom => RenderSettings {
-                        preset: Preset::Custom,
-                        ..s.clone()
-                    },
-                };
-                (s.window_size, s.window_mode, s.show_fps_overlay) = preserved;
+                );
+                *s = s.with_preset_preserving_host_prefs(target);
                 preset_changed = true;
             }
             SettingRow::WindowMode => {
@@ -607,6 +842,10 @@ impl EngineSettingsUi {
             }
             SettingRow::FrameLayout => {
                 s.frame_layout = cycle_slice(s.frame_layout, FRAME_LAYOUT_CHOICES, direction);
+                s.preset = Preset::Custom;
+            }
+            SettingRow::FpsCap => {
+                s.fps_cap = cycle_slice(s.fps_cap, FPS_CAP_CHOICES, direction);
                 s.preset = Preset::Custom;
             }
             SettingRow::RenderScale => {
@@ -657,6 +896,26 @@ impl EngineSettingsUi {
                 s.modern_camera = !s.modern_camera;
                 s.preset = Preset::Custom;
             }
+            SettingRow::CameraSpeed => {
+                s.camera_speed = cycle_stepped_u8(s.camera_speed, CAMERA_SPEED_CHOICES, direction);
+                s.preset = Preset::Custom;
+            }
+            SettingRow::EdgeScroll => {
+                s.edge_scroll = !s.edge_scroll;
+                s.preset = Preset::Custom;
+            }
+            SettingRow::MasterVolume => {
+                s.master_volume = cycle_stepped_u8(s.master_volume, VOLUME_CHOICES, direction);
+            }
+            SettingRow::MusicVolume => {
+                s.music_volume = cycle_stepped_u8(s.music_volume, VOLUME_CHOICES, direction);
+            }
+            SettingRow::SfxVolume => {
+                s.sfx_volume = cycle_stepped_u8(s.sfx_volume, VOLUME_CHOICES, direction);
+            }
+            SettingRow::AudioMuted => {
+                s.audio_muted = !s.audio_muted;
+            }
         }
         self.commit_change(&before, store, preset_changed)
     }
@@ -699,6 +958,7 @@ impl EngineSettingsUi {
         let after = &self.settings;
         LiveApply {
             window_mode: (after.window_mode != before.window_mode).then_some(after.window_mode),
+            fps_cap: (preset_reset || after.fps_cap != before.fps_cap).then_some(after.fps_cap),
             render_scale: (preset_reset || after.render_scale != before.render_scale)
                 .then_some(after.render_scale),
             post_aa: (preset_reset || after.post_aa != before.post_aa).then_some(after.post_aa),
@@ -716,6 +976,15 @@ impl EngineSettingsUi {
                 .then_some(after.turbo_speed),
             modern_camera: (preset_reset || after.modern_camera != before.modern_camera)
                 .then_some(after.modern_camera),
+            camera_speed: (preset_reset || after.camera_speed != before.camera_speed)
+                .then_some(after.camera_speed),
+            edge_scroll: (preset_reset || after.edge_scroll != before.edge_scroll)
+                .then_some(after.edge_scroll),
+            master_volume: (after.master_volume != before.master_volume)
+                .then_some(after.master_volume),
+            music_volume: (after.music_volume != before.music_volume).then_some(after.music_volume),
+            sfx_volume: (after.sfx_volume != before.sfx_volume).then_some(after.sfx_volume),
+            audio_muted: (after.audio_muted != before.audio_muted).then_some(after.audio_muted),
             needs_restart: self.needs_restart(),
             needs_next_scene: self.needs_next_scene(),
         }
@@ -723,6 +992,11 @@ impl EngineSettingsUi {
 
     fn hit(&self) -> Option<Control> {
         let [x, y] = self.pointer?;
+        for tab in SettingsTab::ALL {
+            if in_bounds([x, y], tab.bounds()) {
+                return Some(Control::Tab(tab));
+            }
+        }
         if in_bounds([x, y], RESET_ORIGINAL_BUTTON) {
             return Some(Control::ResetOriginal);
         }
@@ -732,7 +1006,7 @@ impl EngineSettingsUi {
         if in_bounds([x, y], CLOSE_BUTTON) {
             return Some(Control::Close);
         }
-        for row in 0..SettingRow::ALL.len() {
+        for row in 0..self.active_tab.rows().len() {
             if in_bounds([x, y], Self::row_left_arrow_bounds(row)) {
                 return Some(Control::RowLeft(row));
             }
@@ -749,6 +1023,7 @@ impl EngineSettingsUi {
     fn render_key(&self) -> RenderKey {
         RenderKey {
             settings: self.settings.clone(),
+            active_tab: self.active_tab,
             selected: self.selected,
             hovered: self.hovered,
             pressed: self.pressed,
@@ -783,18 +1058,49 @@ impl EngineSettingsUi {
             &mut title,
             fonts.title_tab,
             "Engine Settings",
-            [pl + 12., pt + 2., pl + 310., pt + 32.],
+            [pl + 12., pt + 2., pl + 275., pt + 32.],
             0xffffffff,
         )?;
         draw_ascii_style9(
             &mut small,
             fonts.small_tab,
-            "F10: Panel   |   F3: FPS HUD",
-            [pr - 220., pt + 7., pr - 12., pt + 27.],
+            "F10: Panel  |  F3: FPS  |  F8: Mute",
+            [pr - 258., pt + 7., pr - 12., pt + 27.],
             0xffd4c2f5,
         )?;
 
-        for (index, row) in SettingRow::ALL.iter().copied().enumerate() {
+        // Tab strip.
+        for tab in SettingsTab::ALL {
+            let bounds = tab.bounds();
+            let active = tab == self.active_tab;
+            let hovered = self.hovered == Some(Control::Tab(tab));
+            let pressed = self.pressed == Some(Control::Tab(tab));
+            let base = if active { 0xff2b476e } else { 0xff162238 };
+            let fill = button_color(base, hovered && !active, pressed);
+            art.rect(bounds, [fill; 4]);
+            draw_border(
+                &mut art,
+                bounds,
+                if active {
+                    0xff3afd87
+                } else if hovered {
+                    0xff6b8bb5
+                } else {
+                    0xff334966
+                },
+            );
+            if active {
+                art.rect(
+                    [bounds[0] + 1., bounds[3] - 2., bounds[2] - 1., bounds[3]],
+                    [0xff3afd87; 4],
+                );
+            }
+            let text_color = if active { 0xffffffff } else { 0xffcbd5e1 };
+            draw_ascii_style9(&mut body, fonts.body_tab, tab.label(), bounds, text_color)?;
+        }
+
+        // Active tab rows.
+        for (index, row) in self.active_tab.rows().iter().copied().enumerate() {
             let bounds = Self::row_bounds(index);
             let [l, t, _, b] = bounds;
             let selected = self.selected == index;
@@ -823,12 +1129,35 @@ impl EngineSettingsUi {
             art.rect(left_bounds, [left_bg; 4]);
             art.rect(right_bounds, [right_bg; 4]);
 
+            // Subtle meter fill inside volume rows for immediate visual feedback.
+            if let Some(fill_ratio) = row.volume_fill(&self.settings) {
+                let meter_l = VALUE_BOUNDS_X[0] + 4.;
+                let meter_r = VALUE_BOUNDS_X[1] - 4.;
+                let meter_t = t + 3.;
+                let meter_b = b - 3.;
+                art.rect([meter_l, meter_t, meter_r, meter_b], [0x50111a2e; 4]);
+                let fill_w = (meter_r - meter_l) * fill_ratio.clamp(0., 1.);
+                if fill_w > 0.5 {
+                    let bar_color = if self.settings.audio_muted {
+                        0x7064748b
+                    } else if selected {
+                        0x883afd87
+                    } else {
+                        0x6622c55e
+                    };
+                    art.rect(
+                        [meter_l, meter_t, meter_l + fill_w, meter_b],
+                        [bar_color; 4],
+                    );
+                }
+            }
+
             let label_color = if selected { 0xff3afd87 } else { 0xff9be7c4 };
             draw_ascii_left(
                 &mut body,
                 fonts.body_tab,
                 row.label(),
-                [l + 8., t + 2., LEFT_ARROW_BOUNDS_X[0] - 6., b - 1.],
+                [l + 8., t + 3., LEFT_ARROW_BOUNDS_X[0] - 6., b - 2.],
                 label_color,
             )?;
             draw_ascii_style9(&mut body, fonts.body_tab, "<", left_bounds, 0xffffffff)?;
@@ -875,6 +1204,54 @@ impl EngineSettingsUi {
                 [TAG_BOUNDS_X[0], t, TAG_BOUNDS_X[1], b],
                 tag_color,
             )?;
+        }
+
+        // Contextual tip strip on spacious tabs.
+        match self.active_tab {
+            SettingsTab::Controls => {
+                let tip_bounds = [ROW_LEFT, 314., ROW_RIGHT, 344.];
+                art.rect(tip_bounds, [0x441c2c47; 4]);
+                draw_border(&mut art, tip_bounds, 0xff334966);
+                draw_ascii_style9(
+                    &mut small,
+                    fonts.small_tab,
+                    "Modern Camera: Alt+M live toggle  |  Speed & Edge Scroll apply in Modern mode",
+                    [
+                        tip_bounds[0] + 8.,
+                        tip_bounds[1] + 5.,
+                        tip_bounds[2] - 8.,
+                        tip_bounds[3] - 5.,
+                    ],
+                    0xffcbd5e1,
+                )?;
+            }
+            SettingsTab::Audio => {
+                let tip_bounds = [ROW_LEFT, 212., ROW_RIGHT, 244.];
+                art.rect(tip_bounds, [0x441c2c47; 4]);
+                draw_border(&mut art, tip_bounds, 0xff334966);
+                let tip = if self.settings.audio_muted {
+                    "Audio is currently MUTED  |  Press F8 or Alt+Shift+M to restore sound"
+                } else {
+                    "Quick Mute: F8 or Alt+Shift+M  |  Mixer levels apply immediately without restart"
+                };
+                draw_ascii_style9(
+                    &mut small,
+                    fonts.small_tab,
+                    tip,
+                    [
+                        tip_bounds[0] + 8.,
+                        tip_bounds[1] + 6.,
+                        tip_bounds[2] - 8.,
+                        tip_bounds[3] - 6.,
+                    ],
+                    if self.settings.audio_muted {
+                        0xfffbbf24
+                    } else {
+                        0xffcbd5e1
+                    },
+                )?;
+            }
+            SettingsTab::Display => {}
         }
 
         // Action buttons strip.
@@ -942,7 +1319,7 @@ impl EngineSettingsUi {
         draw_ascii_style9(
             &mut small,
             fonts.small_tab,
-            "Up/Down: Select   Left/Right/Enter/Click: Change   F3: FPS   Esc/F10: Close",
+            "Tab: Switch Tab   Up/Down: Select   Left/Right/Click: Change   Esc/F10: Close",
             [pl + 12., 438., pr - 12., 456.],
             0xff94a3b8,
         )?;
@@ -1062,6 +1439,27 @@ fn cycle_slice<T: Copy + PartialEq>(current: T, values: &[T], direction: i32) ->
     values[index]
 }
 
+fn cycle_stepped_u8(current: u8, values: &[u8], direction: i32) -> u8 {
+    if let Some(index) = values.iter().position(|&v| v == current) {
+        let next = (index as i32 + direction).rem_euclid(values.len() as i32) as usize;
+        return values[next];
+    }
+    if direction < 0 {
+        values
+            .iter()
+            .rev()
+            .copied()
+            .find(|&v| v < current)
+            .unwrap_or(*values.last().unwrap())
+    } else {
+        values
+            .iter()
+            .copied()
+            .find(|&v| v > current)
+            .unwrap_or(values[0])
+    }
+}
+
 fn cycle_f32(current: f32, values: &[f32], direction: i32) -> f32 {
     let index = values.iter().position(|&v| (v - current).abs() < 1e-4);
     let index = index.map_or(if direction < 0 { values.len() - 1 } else { 0 }, |i| {
@@ -1107,32 +1505,46 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_navigation_wraps_and_cycles_every_setting() {
+    fn keyboard_navigation_wraps_tabs_and_cycles_every_setting() {
         let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-ui-nav");
         let path = scratch.0.join("config.json");
         let store = shared_store(&path);
         let mut ui = EngineSettingsUi::new(RenderSettings::original(), RenderSettings::original());
         ui.open();
         assert!(ui.visible());
+        assert_eq!(ui.active_tab(), SettingsTab::Display);
         assert_eq!(ui.selected, 0);
 
-        // Wrapping upward from 0 lands on the last row (ModernCamera).
+        // Wrapping upward on Display tab lands on its last row (UiFilter).
         ui.handle_key(KeyAction::Up, &store);
-        assert_eq!(ui.selected, SettingRow::ALL.len() - 1);
-        assert_eq!(SettingRow::ALL.len(), 16);
-        assert_eq!(
-            SettingRow::from_index(ui.selected),
-            Some(SettingRow::ModernCamera)
-        );
-        // Wrapping downward returns to 0.
+        assert_eq!(ui.selected, SettingsTab::Display.rows().len() - 1);
+        assert_eq!(ui.selected_row(), Some(SettingRow::UiFilter));
         ui.handle_key(KeyAction::Down, &store);
         assert_eq!(ui.selected, 0);
 
-        // Verify exact cycle lengths for every non-preset row.
+        // Tab cycling switches cleanly Display -> Controls -> Audio -> Display.
+        ui.handle_key(KeyAction::NextTab, &store);
+        assert_eq!(ui.active_tab(), SettingsTab::Controls);
+        assert_eq!(ui.selected, 0);
+        ui.handle_key(KeyAction::NextTab, &store);
+        assert_eq!(ui.active_tab(), SettingsTab::Audio);
+        assert_eq!(ui.selected, 0);
+        ui.handle_key(KeyAction::NextTab, &store);
+        assert_eq!(ui.active_tab(), SettingsTab::Display);
+        ui.handle_key(KeyAction::PrevTab, &store);
+        assert_eq!(ui.active_tab(), SettingsTab::Audio);
+
+        // Verify every row appears on exactly one tab and covers all 23 settings.
+        let total_tab_rows: usize = SettingsTab::ALL.iter().map(|t| t.rows().len()).sum();
+        assert_eq!(total_tab_rows, SettingRow::ALL.len());
+        assert_eq!(SettingRow::ALL.len(), 23);
+
+        // Verify exact cycle lengths for every non-preset row across all 3 tabs.
         for (row, expected_count) in [
             (SettingRow::WindowMode, 2),
             (SettingRow::WindowSize, WINDOW_SIZE_CHOICES.len()),
             (SettingRow::FrameLayout, FRAME_LAYOUT_CHOICES.len()),
+            (SettingRow::FpsCap, FPS_CAP_CHOICES.len()),
             (SettingRow::RenderScale, RENDER_SCALE_CHOICES.len()),
             (SettingRow::Msaa, 4),
             (SettingRow::PostAa, 2),
@@ -1145,9 +1557,16 @@ mod tests {
             (SettingRow::FpsOverlay, 2),
             (SettingRow::TurboSpeed, 2),
             (SettingRow::ModernCamera, 2),
+            (SettingRow::CameraSpeed, CAMERA_SPEED_CHOICES.len()),
+            (SettingRow::EdgeScroll, 2),
+            (SettingRow::MasterVolume, VOLUME_CHOICES.len()),
+            (SettingRow::MusicVolume, VOLUME_CHOICES.len()),
+            (SettingRow::SfxVolume, VOLUME_CHOICES.len()),
+            (SettingRow::AudioMuted, 2),
         ] {
             ui.settings = RenderSettings::original();
-            ui.selected = row.index();
+            ui.select_row(row);
+            assert_eq!(ui.selected_row(), Some(row));
             let initial = row.display_value(&ui.settings);
             for _ in 0..expected_count {
                 ui.handle_key(KeyAction::Right, &store);
@@ -1160,7 +1579,7 @@ mod tests {
     }
 
     #[test]
-    fn mouse_clicks_steppers_buttons_and_close_immediately_save() {
+    fn mouse_clicks_tabs_steppers_buttons_and_close_immediately_save() {
         let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-ui-mouse");
         let path = scratch.0.join("config.json");
         let store = shared_store(&path);
@@ -1172,8 +1591,8 @@ mod tests {
         assert!(!path.exists());
 
         ui.open();
-        // Click right stepper on FrameLayout (Stretch -> Pillarbox -> Aspect -> Widescreen -> Integer).
-        let fl_row = SettingRow::FrameLayout.index();
+        // Click right stepper on FrameLayout (Display tab).
+        let fl_row = SettingRow::FrameLayout.tab_index();
         ui.pointer(Some(center(EngineSettingsUi::row_right_arrow_bounds(
             fl_row,
         ))));
@@ -1195,6 +1614,32 @@ mod tests {
         ui.mouse_left(true, &store);
         ui.mouse_left(false, &store);
         assert_eq!(ui.settings.frame_layout, FrameLayout::Stretch);
+
+        // Click Audio tab via mouse and step Master Volume down from 100% -> 90%.
+        ui.pointer(Some(center(EngineSettingsUi::tab_bounds(
+            SettingsTab::Audio,
+        ))));
+        ui.mouse_left(true, &store);
+        ui.mouse_left(false, &store);
+        assert_eq!(ui.active_tab(), SettingsTab::Audio);
+        let master_row = SettingRow::MasterVolume.tab_index();
+        ui.pointer(Some(center(EngineSettingsUi::row_left_arrow_bounds(
+            master_row,
+        ))));
+        ui.mouse_left(true, &store);
+        let vol_apply = ui.mouse_left(false, &store);
+        assert_eq!(ui.settings.master_volume, 90);
+        assert_eq!(vol_apply.master_volume, Some(90));
+        assert!(vol_apply.audio_mixer_changed());
+        assert!(!vol_apply.needs_restart);
+
+        // Restore Master Volume to 100% before verifying Enhanced/Original presets.
+        ui.pointer(Some(center(EngineSettingsUi::row_right_arrow_bounds(
+            master_row,
+        ))));
+        ui.mouse_left(true, &store);
+        ui.mouse_left(false, &store);
+        assert_eq!(ui.settings.master_volume, 100);
 
         // Click Enhanced preset button.
         ui.pointer(Some(center(PRESET_ENHANCED_BUTTON)));
@@ -1226,66 +1671,66 @@ mod tests {
     }
 
     #[test]
-    fn live_apply_signals_and_fps_overlay_persistence_round_trip() {
+    fn live_apply_signals_audio_camera_fpscap_and_mute_round_trip() {
         let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-ui-live");
         let path = scratch.0.join("config.json");
         let store = shared_store(&path);
         let mut ui = EngineSettingsUi::new(RenderSettings::original(), RenderSettings::original());
 
-        // Global F3 toggle works even while overlay is closed and persists immediately.
+        // Global F3 & F8 toggles work while overlay is closed and preserve graphics preset.
         assert!(!ui.visible());
-        let apply = ui.toggle_fps_overlay(&store);
-        assert_eq!(apply.show_fps_overlay, Some(true));
-        assert!(!apply.needs_restart);
-        assert!(ui.settings.show_fps_overlay);
+        let fps = ui.toggle_fps_overlay(&store);
+        assert_eq!(fps.show_fps_overlay, Some(true));
+        assert_eq!(ui.settings.preset, Preset::Original);
+
+        let mute = ui.toggle_audio_muted(&store);
+        assert_eq!(mute.audio_muted, Some(true));
+        assert!(mute.audio_mixer_changed());
+        assert!(!mute.needs_restart);
         assert_eq!(ui.settings.preset, Preset::Original);
         let reloaded = storage::load(&scratch.0, &path).unwrap();
         assert!(reloaded.show_fps_overlay);
+        assert!(reloaded.audio_muted);
         assert_eq!(reloaded.preset, Preset::Original);
 
-        // Window mode emits live window_mode signal without changing render preset.
+        // Open overlay and adjust FPS Cap, Camera Speed, Edge Scroll, and Audio sliders.
         ui.open();
-        let wm = ui.cycle_row(SettingRow::WindowMode, 1, &store);
-        assert_eq!(wm.window_mode, Some(WindowMode::Borderless));
-        assert_eq!(ui.settings.preset, Preset::Original);
-        assert!(!wm.needs_restart);
+        let cap = ui.cycle_row(SettingRow::FpsCap, 1, &store);
+        assert_eq!(cap.fps_cap, Some(FpsCap::Cap60));
+        assert!(!cap.needs_restart);
 
-        // Render scale emits live render_scale signal.
-        let rs = ui.cycle_row(SettingRow::RenderScale, 1, &store);
-        assert_eq!(rs.render_scale, Some(RenderScale::Fixed));
-        assert_eq!(ui.settings.preset, Preset::Custom);
+        let spd = ui.cycle_row(SettingRow::CameraSpeed, 1, &store);
+        assert_eq!(spd.camera_speed, Some(125));
+        assert!(!spd.needs_restart);
 
-        // Post AA emits live post_aa signal.
-        let aa = ui.cycle_row(SettingRow::PostAa, 1, &store);
-        assert_eq!(aa.post_aa, Some(PostAa::Fxaa));
+        let edge = ui.cycle_row(SettingRow::EdgeScroll, 1, &store);
+        assert_eq!(edge.edge_scroll, Some(false));
+        assert!(!edge.needs_restart);
 
-        // Fog emits live fog signal.
-        let fog = ui.cycle_row(SettingRow::Fog, 1, &store);
-        assert_eq!(fog.fog, Some(false));
+        let music = ui.cycle_row(SettingRow::MusicVolume, -1, &store);
+        assert_eq!(music.music_volume, Some(90));
+        let sfx = ui.cycle_row(SettingRow::SfxVolume, -1, &store);
+        assert_eq!(sfx.sfx_volume, Some(90));
 
-        // Draw distance emits live/next-scene draw_distance_scale signal.
-        let dd = ui.cycle_row(SettingRow::DrawDistance, 1, &store);
-        assert_eq!(dd.draw_distance_scale, Some(1.25));
-        assert!(dd.needs_next_scene);
-
-        // Resetting to Original resets render fields while keeping window_mode + show_fps_overlay.
+        // Resetting to Original resets fps_cap/camera_speed/edge_scroll while keeping
+        // host window, HUD, and audio mixer preferences intact.
         let reset = ui.reset_to_original(&store);
         assert_eq!(ui.settings.preset, Preset::Original);
-        assert_eq!(ui.settings.render_scale, RenderScale::Native);
-        assert_eq!(ui.settings.post_aa, PostAa::Off);
-        assert!(ui.settings.fog);
-        assert_eq!(ui.settings.draw_distance_scale, 1.0);
-        assert_eq!(ui.settings.window_mode, WindowMode::Borderless);
+        assert_eq!(ui.settings.fps_cap, FpsCap::Vsync);
+        assert_eq!(ui.settings.camera_speed, 100);
+        assert!(ui.settings.edge_scroll);
+        assert_eq!(reset.fps_cap, Some(FpsCap::Vsync));
+        assert_eq!(reset.camera_speed, Some(100));
+        assert_eq!(reset.edge_scroll, Some(true));
         assert!(ui.settings.show_fps_overlay);
-        assert_eq!(reset.post_aa, Some(PostAa::Off));
-        assert_eq!(reset.fog, Some(true));
-        assert_eq!(reset.render_scale, Some(RenderScale::Native));
-        assert_eq!(reset.draw_distance_scale, Some(1.0));
+        assert!(ui.settings.audio_muted);
+        assert_eq!(ui.settings.music_volume, 90);
+        assert_eq!(ui.settings.sfx_volume, 90);
         assert_eq!(storage::load(&scratch.0, &path).unwrap(), ui.settings);
     }
 
     #[test]
-    fn build_surfaces_fits_within_logical_canvas_with_no_overlap() {
+    fn build_surfaces_fits_within_logical_canvas_with_no_overlap_on_every_tab() {
         let title = vec![Surface::solid(); 2];
         let title_tab = crate::ui::synthetic_text_font(11, 14);
         let body = vec![Surface::solid(); 2];
@@ -1302,20 +1747,38 @@ mod tests {
         };
         let mut ui = EngineSettingsUi::new(RenderSettings::enhanced(), RenderSettings::original());
         ui.open();
-        let surfaces = ui.build_surfaces(&fonts).unwrap();
-        assert!(!surfaces.is_empty());
-        assert!(!surfaces[0].vertices.is_empty());
-        assert!(surfaces[1..].iter().any(|s| !s.vertices.is_empty()));
-        // Header stays cleanly above row 0, rows never overlap, and last row stays above buttons.
-        let first_row = EngineSettingsUi::row_bounds(0);
-        assert!(PANEL_BOUNDS[1] + 34. < first_row[1]);
-        for index in 1..SettingRow::ALL.len() {
-            let prev = EngineSettingsUi::row_bounds(index - 1);
-            let curr = EngineSettingsUi::row_bounds(index);
-            assert!(prev[3] < curr[1], "row {index} overlaps previous row");
+
+        // Tab strip stays cleanly below header and above row 0 without horizontal overlap.
+        for window_pair in SettingsTab::ALL.windows(2) {
+            let left = window_pair[0].bounds();
+            let right = window_pair[1].bounds();
+            assert!(left[2] < right[0], "tabs overlap horizontally");
         }
-        let last_row = EngineSettingsUi::row_bounds(SettingRow::ALL.len() - 1);
-        assert!(last_row[3] < RESET_ORIGINAL_BUTTON[1]);
+        for tab in SettingsTab::ALL {
+            ui.set_tab(tab);
+            let surfaces = ui.build_surfaces(&fonts).unwrap();
+            assert!(!surfaces.is_empty());
+            assert!(!surfaces[0].vertices.is_empty());
+            assert!(surfaces[1..].iter().any(|s| !s.vertices.is_empty()));
+
+            let tb = tab.bounds();
+            assert!(PANEL_BOUNDS[1] + 34. < tb[1], "{tab:?} overlaps header");
+            let first_row = EngineSettingsUi::row_bounds(0);
+            assert!(tb[3] < first_row[1], "{tab:?} row 0 overlaps tabs");
+            for index in 1..tab.rows().len() {
+                let prev = EngineSettingsUi::row_bounds(index - 1);
+                let curr = EngineSettingsUi::row_bounds(index);
+                assert!(
+                    prev[3] < curr[1],
+                    "{tab:?} row {index} overlaps previous row"
+                );
+            }
+            let last_row = EngineSettingsUi::row_bounds(tab.rows().len() - 1);
+            assert!(
+                last_row[3] < RESET_ORIGINAL_BUTTON[1],
+                "{tab:?} last row overflows into action buttons"
+            );
+        }
         const { assert!(CLOSE_BUTTON[3] < 418.) };
         const { assert!(456. < PANEL_BOUNDS[3]) };
     }
@@ -1333,8 +1796,9 @@ mod tests {
         assert_eq!(SettingRow::TurboSpeed.display_value(&ui.settings), "Off");
         assert_eq!(SettingRow::ModernCamera.display_value(&ui.settings), "Off");
 
-        // Toggle Turbo Speed via mouse click on the F10 row right stepper.
-        let turbo_row = SettingRow::TurboSpeed.index();
+        // Switch to Controls & Sim tab and click Turbo Speed right stepper.
+        ui.set_tab(SettingsTab::Controls);
+        let turbo_row = SettingRow::TurboSpeed.tab_index();
         ui.pointer(Some(center(EngineSettingsUi::row_right_arrow_bounds(
             turbo_row,
         ))));
@@ -1349,7 +1813,7 @@ mod tests {
         assert!(storage::load(&scratch.0, &path).unwrap().turbo_speed);
 
         // Toggle Modern Camera via keyboard confirmation in F10.
-        ui.selected = SettingRow::ModernCamera.index();
+        ui.select_row(SettingRow::ModernCamera);
         let cam_on = ui.handle_key(KeyAction::Confirm, &store);
         assert!(ui.settings.modern_camera);
         assert_eq!(SettingRow::ModernCamera.display_value(&ui.settings), "On");
@@ -1420,7 +1884,7 @@ mod tests {
         let mut ui = EngineSettingsUi::new(RenderSettings::original(), RenderSettings::original());
         ui.open();
 
-        let msaa_row = SettingRow::Msaa.index();
+        let msaa_row = SettingRow::Msaa.tab_index();
         let body_point = center(EngineSettingsUi::row_bounds(msaa_row));
         ui.pointer(Some(body_point));
         ui.mouse_right(true, &store);
@@ -1444,7 +1908,7 @@ mod tests {
         ui.open();
 
         // Cycle FrameLayout forward to Widescreen (Stretch -> Pillarbox -> Aspect -> Widescreen).
-        ui.selected = SettingRow::FrameLayout.index();
+        ui.select_row(SettingRow::FrameLayout);
         assert_eq!(
             SettingRow::FrameLayout.display_value(&ui.settings),
             "Stretch"

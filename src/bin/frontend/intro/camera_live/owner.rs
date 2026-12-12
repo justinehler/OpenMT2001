@@ -453,6 +453,16 @@ impl Owner {
             })
             .map_err(str::to_owned)
     }
+    pub fn apply_extra_key_pan(&mut self, keys: [bool; 4]) -> Result<(), String> {
+        self.bank
+            .try_update_primary(|raw| {
+                let mut state = Primary::decode(*raw)?;
+                state.apply_extra_key_pan(keys)?;
+                *raw = *state.raw();
+                Ok::<_, &'static str>(())
+            })
+            .map_err(str::to_owned)
+    }
     pub fn flight_central(&mut self, input: FlightInput) -> Result<(), String> {
         self.bank
             .try_update_primary(|raw| {

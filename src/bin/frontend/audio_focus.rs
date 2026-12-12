@@ -30,11 +30,13 @@ trait MusicControl {
     fn pause(&self);
     fn run(&self);
     fn volume(&self, level: u8);
+    fn apply_scale(&self, _scale: f32) {}
     fn stop(&self);
 }
 struct MusicSource {
     sink: rodio::Sink,
     level: Cell<u8>,
+    scale: Cell<f32>,
 }
 impl MusicControl for MusicSource {
     fn pause(&self) {
@@ -45,7 +47,16 @@ impl MusicControl for MusicSource {
     }
     fn volume(&self, level: u8) {
         self.level.set(level);
-        self.sink.set_volume(crate::music_gain::amplitude(level));
+        let base = crate::music_gain::amplitude(level);
+        let scale = self.scale.get();
+        self.sink
+            .set_volume(if scale == 1.0 { base } else { base * scale });
+    }
+    fn apply_scale(&self, scale: f32) {
+        self.scale.set(scale);
+        let base = crate::music_gain::amplitude(self.level.get());
+        self.sink
+            .set_volume(if scale == 1.0 { base } else { base * scale });
     }
     fn stop(&self) {
         self.sink.stop();
@@ -99,6 +110,7 @@ struct RegisteredMusic {
 }
 struct Mix {
     effects: super::effects::Owner,
+    engine_mixer: super::AudioMixer,
     factor: f32,
     music: u8,
     saved_factor: f32,
@@ -117,6 +129,7 @@ impl SharedAudio {
         let factor = crate::music_gain::normalized_percentage(effects);
         Self(Rc::new(RefCell::new(Mix {
             effects: super::effects::Owner::default(),
+            engine_mixer: super::AudioMixer::default(),
             factor,
             music,
             // 4a9500 constructor sets saved+8=1 and saved+c=75. Profile/
@@ -127,6 +140,23 @@ impl SharedAudio {
             paused: false,
             music_sinks: Vec::new(),
         })))
+    }
+    /// Apply live F10 engine audio mixer gains & quick mute immediately across
+    /// every active music and SFX sink.
+    pub fn set_engine_mixer(&self, mixer: super::AudioMixer) {
+        let music_scale = mixer.music_gain();
+        let sfx_scale = mixer.sfx_gain();
+        {
+            let mut state = self.0.borrow_mut();
+            state.engine_mixer = mixer;
+            state.effects.set_sfx_scale(sfx_scale);
+        }
+        for sink in self.targets() {
+            sink.apply_scale(music_scale);
+        }
+    }
+    pub fn engine_mixer(&self) -> super::AudioMixer {
+        self.0.borrow().engine_mixer
     }
     pub fn effect(
         &self,
@@ -295,6 +325,7 @@ impl SharedAudio {
         let sink = Rc::new(MusicSource {
             sink: rodio::Sink::connect_new(mixer),
             level: Cell::new(self.music_level()),
+            scale: Cell::new(self.engine_mixer().music_gain()),
         });
         let owner = token.owner.upgrade().ok_or("Music owner retired")?;
         self.register(token.clone(), sink.clone())?;

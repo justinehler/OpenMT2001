@@ -77,10 +77,17 @@ pub(super) fn rescale_cursor_pointer(
     Some([x * ratio, y * ratio])
 }
 
-/// Boot-movie audio volume for the current focus state: muted while unfocused
-/// so playback stays in sync with video frames without playing in the background.
-pub(super) fn movie_audio_volume(focused: Option<bool>) -> f32 {
-    if focused == Some(false) { 0.0 } else { 1.0 }
+/// Boot-movie audio volume for the current focus state and engine audio mixer:
+/// muted while unfocused or when the player mutes audio, scaled by `master_volume`.
+pub(super) fn movie_audio_volume(
+    focused: Option<bool>,
+    mixer: crate::audio_bus::AudioMixer,
+) -> f32 {
+    if focused == Some(false) {
+        0.0
+    } else {
+        mixer.master_gain()
+    }
 }
 
 /// Event-loop redraw and sleep decision for `App::about_to_wait_inner`.
@@ -91,16 +98,39 @@ pub(super) struct FramePacing {
     pub(super) next_redraw: Instant,
 }
 
-/// Chooses display-paced polling while the 3D frontend is visible, and bounded
-/// frame-interval waits during boot or while the window is minimized/occluded.
+/// Chooses display-paced polling (`Vsync`) / uncapped polling (`Unlimited`) /
+/// monotonic frame-interval pacing (`Cap60`, `Cap120`) while the 3D frontend is
+/// visible, and bounded frame-interval waits during boot or while minimized/occluded.
 pub(super) fn frame_pacing(
     intro_ready: bool,
     presenter_idle: bool,
     now: Instant,
     next_redraw: Instant,
     interval: Duration,
+    fps_cap: crate::render_settings::FpsCap,
 ) -> FramePacing {
     if intro_ready && !presenter_idle {
+        if let Some(cap_interval) = fps_cap.frame_interval() {
+            return if now >= next_redraw {
+                let stepped = next_redraw + cap_interval;
+                let deadline = if stepped > now {
+                    stepped
+                } else {
+                    now + cap_interval
+                };
+                FramePacing {
+                    request_redraw: true,
+                    control_flow: ControlFlow::WaitUntil(deadline),
+                    next_redraw: deadline,
+                }
+            } else {
+                FramePacing {
+                    request_redraw: false,
+                    control_flow: ControlFlow::WaitUntil(next_redraw),
+                    next_redraw,
+                }
+            };
+        }
         return FramePacing {
             request_redraw: true,
             control_flow: ControlFlow::Poll,
@@ -249,39 +279,83 @@ mod tests {
     }
 
     #[test]
-    fn movie_audio_mutes_on_focus_loss_and_restores_on_focus() {
-        assert_eq!(movie_audio_volume(None), 1.0);
-        assert_eq!(movie_audio_volume(Some(true)), 1.0);
-        assert_eq!(movie_audio_volume(Some(false)), 0.0);
+    fn movie_audio_mutes_on_focus_loss_and_respects_engine_mixer() {
+        let unity = crate::audio_bus::AudioMixer::default();
+        assert_eq!(movie_audio_volume(None, unity), 1.0);
+        assert_eq!(movie_audio_volume(Some(true), unity), 1.0);
+        assert_eq!(movie_audio_volume(Some(false), unity), 0.0);
+
+        let half = crate::audio_bus::AudioMixer {
+            master_volume: 50,
+            ..unity
+        };
+        assert_eq!(movie_audio_volume(Some(true), half), 0.5);
+        assert_eq!(movie_audio_volume(Some(false), half), 0.0);
+
+        let muted = crate::audio_bus::AudioMixer {
+            muted: true,
+            ..unity
+        };
+        assert_eq!(movie_audio_volume(Some(true), muted), 0.0);
     }
 
     #[test]
     fn frame_pacing_polls_when_visible_and_waits_when_minimized_or_occluded() {
+        use crate::render_settings::FpsCap;
         let now = Instant::now();
         let interval = Duration::from_millis(16);
         let future = now + Duration::from_millis(10);
 
-        // Visible 3D frontend uses Fifo-paced polling.
-        let active = frame_pacing(true, false, now, future, interval);
+        // Visible 3D frontend uses Fifo-paced polling under Vsync.
+        let active = frame_pacing(true, false, now, future, interval, FpsCap::Vsync);
         assert!(active.request_redraw);
         assert_eq!(active.control_flow, ControlFlow::Poll);
 
+        // Unlimited also polls when visible, and still sleeps when minimized/occluded.
+        let unlimited = frame_pacing(true, false, now, future, interval, FpsCap::Unlimited);
+        assert!(unlimited.request_redraw);
+        assert_eq!(unlimited.control_flow, ControlFlow::Poll);
+        let unlimited_idle = frame_pacing(true, true, now, future, interval, FpsCap::Unlimited);
+        assert!(!unlimited_idle.request_redraw);
+        assert_eq!(unlimited_idle.control_flow, ControlFlow::WaitUntil(future));
+
+        // Cap60 & Cap120 use monotonic WaitUntil pacing when visible.
+        for cap in [FpsCap::Cap60, FpsCap::Cap120] {
+            let cap_interval = cap.frame_interval().unwrap();
+            let waiting = frame_pacing(true, false, now, future, interval, cap);
+            assert!(!waiting.request_redraw);
+            assert_eq!(waiting.control_flow, ControlFlow::WaitUntil(future));
+            assert_eq!(waiting.next_redraw, future);
+
+            // On-time frame advances monotonically by exact cap_interval without drift.
+            let due = frame_pacing(true, false, now, now, interval, cap);
+            assert!(due.request_redraw);
+            assert_eq!(due.next_redraw, now + cap_interval);
+            assert_eq!(due.control_flow, ControlFlow::WaitUntil(now + cap_interval));
+
+            // After a long hitch, deadline resets forward from `now` instead of burst-spinning.
+            let stale = now - Duration::from_secs(1);
+            let recovered = frame_pacing(true, false, now, stale, interval, cap);
+            assert!(recovered.request_redraw);
+            assert_eq!(recovered.next_redraw, now + cap_interval);
+        }
+
         // Minimized or occluded 3D frontend waits out the remaining frame interval
         // without spinning or spamming redraws on unrelated wakeups.
-        let waiting = frame_pacing(true, true, now, future, interval);
+        let waiting = frame_pacing(true, true, now, future, interval, FpsCap::Vsync);
         assert!(!waiting.request_redraw);
         assert_eq!(waiting.control_flow, ControlFlow::WaitUntil(future));
         assert_eq!(waiting.next_redraw, future);
 
         // Once the deadline arrives while minimized/occluded, request one redraw
         // (keeping lobby/loading polling alive) and advance the deadline.
-        let due = frame_pacing(true, true, now, now, interval);
+        let due = frame_pacing(true, true, now, now, interval, FpsCap::Vsync);
         assert!(due.request_redraw);
         assert_eq!(due.control_flow, ControlFlow::WaitUntil(now + interval));
         assert_eq!(due.next_redraw, now + interval);
 
         // Boot stage before intro uses the same bounded WaitUntil pacing.
-        let boot_wait = frame_pacing(false, false, now, future, interval);
+        let boot_wait = frame_pacing(false, false, now, future, interval, FpsCap::Vsync);
         assert!(!boot_wait.request_redraw);
         assert_eq!(boot_wait.control_flow, ControlFlow::WaitUntil(future));
     }

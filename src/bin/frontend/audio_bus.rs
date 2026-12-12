@@ -281,6 +281,90 @@ pub mod effects;
 #[path = "audio_focus.rs"]
 pub mod focus;
 
+/// Engine-owned live audio mixer gains layered cleanly above the original game's
+/// Options music/effects sliders. At its default (`100/100/100`, unmuted), every
+/// multiplier is exact unity (`1.0`) and bypassed for 100% original parity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioMixer {
+    pub master_volume: u8,
+    pub music_volume: u8,
+    pub sfx_volume: u8,
+    pub muted: bool,
+}
+
+impl Default for AudioMixer {
+    fn default() -> Self {
+        Self {
+            master_volume: 100,
+            music_volume: 100,
+            sfx_volume: 100,
+            muted: false,
+        }
+    }
+}
+
+impl AudioMixer {
+    pub fn from_settings(settings: &crate::render_settings::RenderSettings) -> Self {
+        Self {
+            master_volume: settings.master_volume.min(100),
+            music_volume: settings.music_volume.min(100),
+            sfx_volume: settings.sfx_volume.min(100),
+            muted: settings.audio_muted,
+        }
+    }
+
+    pub fn master_gain(self) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            let master = self.master_volume.min(100);
+            if master == 100 {
+                1.0
+            } else {
+                f32::from(master) / 100.0
+            }
+        }
+    }
+
+    pub fn music_gain(self) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            let master = self.master_volume.min(100);
+            let music = self.music_volume.min(100);
+            if master == 100 && music == 100 {
+                1.0
+            } else {
+                (f32::from(master) / 100.0) * (f32::from(music) / 100.0)
+            }
+        }
+    }
+
+    pub fn sfx_gain(self) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            let master = self.master_volume.min(100);
+            let sfx = self.sfx_volume.min(100);
+            if master == 100 && sfx == 100 {
+                1.0
+            } else {
+                (f32::from(master) / 100.0) * (f32::from(sfx) / 100.0)
+            }
+        }
+    }
+
+    pub fn scale_music(self, base: f32) -> f32 {
+        let gain = self.music_gain();
+        if gain == 1.0 { base } else { base * gain }
+    }
+
+    pub fn scale_sfx(self, base: f32) -> f32 {
+        let gain = self.sfx_gain();
+        if gain == 1.0 { base } else { base * gain }
+    }
+}
+
 #[derive(Default)]
 pub struct Bus {
     output: OutputProbe<OpenedOutput>,
@@ -818,5 +902,105 @@ mod tests {
                 .filter_map(|_| source.next())
                 .any(|sample| sample > 0.1)
         );
+    }
+
+    #[test]
+    fn audio_mixer_scales_music_sfx_master_and_mute_with_unity_bypass() {
+        let default = AudioMixer::default();
+        assert_eq!(default.master_gain(), 1.0);
+        assert_eq!(default.music_gain(), 1.0);
+        assert_eq!(default.sfx_gain(), 1.0);
+        assert_eq!(default.scale_music(0.375), 0.375);
+        assert_eq!(default.scale_sfx(0.375), 0.375);
+
+        let mixed = AudioMixer {
+            master_volume: 50,
+            music_volume: 80,
+            sfx_volume: 40,
+            muted: false,
+        };
+        assert!((mixed.master_gain() - 0.5).abs() < 1e-6);
+        assert!((mixed.music_gain() - 0.4).abs() < 1e-6);
+        assert!((mixed.sfx_gain() - 0.2).abs() < 1e-6);
+        assert!((mixed.scale_music(0.5) - 0.2).abs() < 1e-6);
+        assert!((mixed.scale_sfx(0.5) - 0.1).abs() < 1e-6);
+
+        // Quick mute zeroes every channel immediately without discarding slider levels.
+        let muted = AudioMixer {
+            muted: true,
+            ..mixed
+        };
+        assert_eq!(muted.master_gain(), 0.0);
+        assert_eq!(muted.music_gain(), 0.0);
+        assert_eq!(muted.sfx_gain(), 0.0);
+        assert_eq!(muted.scale_music(0.9), 0.0);
+        assert_eq!(muted.scale_sfx(0.9), 0.0);
+
+        // Values above 100 clamp cleanly.
+        let clamped = AudioMixer {
+            master_volume: 200,
+            music_volume: 150,
+            sfx_volume: 120,
+            muted: false,
+        };
+        assert_eq!(clamped.master_gain(), 1.0);
+        assert_eq!(clamped.music_gain(), 1.0);
+        assert_eq!(clamped.sfx_gain(), 1.0);
+    }
+
+    #[test]
+    fn shared_audio_engine_mixer_updates_live_music_and_sfx_immediately() {
+        let (mixer, _output) = rodio::mixer::mixer(2, 44_100);
+        let audio = focus::SharedAudio::new(100, 100);
+        let owner = focus::MusicOwner::new();
+        let music = audio.music_sink(&mixer, owner.token().unwrap()).unwrap();
+        let sfx = audio
+            .effect(
+                &mixer,
+                effects::Request {
+                    name: "test_sfx.wav",
+                    streamed: false,
+                    looping: true,
+                    unique: false,
+                },
+                &[0.5; 64],
+                0.8,
+            )
+            .unwrap();
+        assert_eq!(music.volume(), 1.0);
+        assert_eq!(sfx.volume(), 0.8);
+
+        // Live slider changes take effect immediately on active sinks.
+        audio.set_engine_mixer(AudioMixer {
+            master_volume: 50,
+            music_volume: 50,
+            sfx_volume: 25,
+            muted: false,
+        });
+        assert!((music.volume() - 0.25).abs() < 1e-6);
+        assert!((sfx.volume() - 0.1).abs() < 1e-6);
+
+        // Subsequent per-frame SFX base volume updates preserve the active engine SFX scale.
+        sfx.set_volume(0.4);
+        assert!((sfx.volume() - 0.05).abs() < 1e-6);
+
+        // Quick mute zeroes both active sinks immediately, and unmuting restores exact gains.
+        audio.set_engine_mixer(AudioMixer {
+            master_volume: 50,
+            music_volume: 50,
+            sfx_volume: 25,
+            muted: true,
+        });
+        assert_eq!(music.volume(), 0.0);
+        assert_eq!(sfx.volume(), 0.0);
+
+        audio.set_engine_mixer(AudioMixer {
+            master_volume: 50,
+            music_volume: 50,
+            sfx_volume: 25,
+            muted: false,
+        });
+        assert!((music.volume() - 0.25).abs() < 1e-6);
+        assert!((sfx.volume() - 0.05).abs() < 1e-6);
     }
 }

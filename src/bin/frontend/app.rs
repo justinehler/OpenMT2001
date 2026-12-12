@@ -330,6 +330,7 @@ struct App {
     stage: usize,
     since: Instant,
     audio_bus: crate::audio_bus::Bus,
+    audio_mixer: crate::audio_bus::AudioMixer,
     movie_sink: Option<rodio::Sink>,
     process_frontend: Option<crate::intro::process_frontend::Owner>,
     intro_music_token: Option<crate::audio_bus::focus::MusicToken>,
@@ -430,7 +431,10 @@ impl App {
         match self.audio_bus.mixer() {
             Some(mixer) => {
                 let sink = rodio::Sink::connect_new(mixer);
-                sink.set_volume(window_ux::movie_audio_volume(self.window_focus));
+                sink.set_volume(window_ux::movie_audio_volume(
+                    self.window_focus,
+                    self.audio_mixer,
+                ));
                 sink.append(rodio::buffer::SamplesBuffer::new(
                     2,
                     44100,
@@ -446,8 +450,22 @@ impl App {
     }
     fn sync_movie_audio_focus(&self) {
         if let Some(sink) = &self.movie_sink {
-            sink.set_volume(window_ux::movie_audio_volume(self.window_focus));
+            sink.set_volume(window_ux::movie_audio_volume(
+                self.window_focus,
+                self.audio_mixer,
+            ));
         }
+    }
+    fn apply_audio_mixer(&mut self, mixer: crate::audio_bus::AudioMixer) {
+        self.audio_mixer = mixer;
+        self.sync_movie_audio_focus();
+    }
+    fn apply_fps_cap(&mut self, fps_cap: crate::render_settings::FpsCap) {
+        self.render_settings.fps_cap = fps_cap;
+        if let Some(presenter) = &self.presenter {
+            presenter.set_fps_cap(fps_cap);
+        }
+        self.next_redraw = Instant::now();
     }
     fn wanted_window_size(&self) -> WantedSize {
         match self.window_size {
@@ -913,7 +931,9 @@ impl App {
             }
             _ => {}
         }
-        if matches!(&event, WindowEvent::RedrawRequested) {
+        if matches!(&event, WindowEvent::RedrawRequested)
+            && (self.intro.is_none() || self.presenter.as_ref().is_some_and(Presenter::idle))
+        {
             self.next_redraw = Instant::now() + FRAME_INTERVAL;
         }
         if window_ux::is_fullscreen_toggle(&event, self.modifiers) {
@@ -974,8 +994,16 @@ impl App {
             let size = presenter.window.inner_size();
             let handled = intro.engine_settings_event(presenter, &event, [size.width, size.height]);
             let pending_mode = intro.take_pending_window_mode();
+            let pending_fps_cap = intro.take_pending_fps_cap();
+            let pending_audio = intro.take_pending_audio_mixer();
             if let Some(mode) = pending_mode {
                 self.apply_window_mode(mode);
+            }
+            if let Some(fps_cap) = pending_fps_cap {
+                self.apply_fps_cap(fps_cap);
+            }
+            if let Some(mixer) = pending_audio {
+                self.apply_audio_mixer(mixer);
             }
             if handled {
                 return;
@@ -1508,6 +1536,7 @@ impl App {
             now,
             self.next_redraw,
             FRAME_INTERVAL,
+            self.render_settings.fps_cap,
         );
         self.next_redraw = pacing.next_redraw;
         if pacing.request_redraw
@@ -1869,6 +1898,7 @@ pub fn run(
         let _ = done_sender.send(());
     });
     let now = Instant::now();
+    let audio_mixer = crate::audio_bus::AudioMixer::from_settings(&render_settings);
     let mut app = App {
         intro_loading,
         intro_worker_done,
@@ -1889,6 +1919,7 @@ pub fn run(
         stage: if skip_splash { 3 } else { 0 },
         since: now,
         audio_bus: crate::audio_bus::Bus::new(),
+        audio_mixer,
         movie_sink: None,
         process_frontend: None,
         intro_music_token: None,
