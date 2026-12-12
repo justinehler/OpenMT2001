@@ -155,6 +155,15 @@ impl InspectionObject {
 
 pub use crate::hover_colour::DescriptorId;
 
+/// Snapshot counts right after base city assembly (before appearance passes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BaseCityWatermark {
+    pub draws: usize,
+    pub vertex_count: usize,
+    pub diagnostics: usize,
+    pub lighting: usize,
+}
+
 /// Vertices submitted with one descriptor's +0x3c colour (4f1c20).
 #[derive(Clone, Debug)]
 pub struct DescriptorSpan {
@@ -656,6 +665,8 @@ fn assemble_with_style_internal(
     let mut runtime_poses = Vec::new();
     let mut saved_businesses = Vec::new();
     let mut saved_owner_characters = Vec::new();
+    let mut cached_buildings: Option<Vec<Arc<static_cache::CachedBuildingMesh>>> = None;
+    let mut cached_building_count = 0usize;
     if scene_mode {
         let uncached_board = if cached_context.is_some() {
             None
@@ -671,58 +682,115 @@ fn assemble_with_style_internal(
             .map(|(_, setup)| setup.styled_board.as_ref())
             .or(uncached_board.as_ref())
             .unwrap();
-        let buildings = match request.source {
-            Source::Save(data) => {
-                let save = crate::save::SaveFile::parse(data)?;
-                let clock = save.clock()?;
-                saved_phase = Some(request.phase.unwrap_or(clock.calendar[0]));
-                street_furniture_era = clock.calendar[2];
-                save.validate_compatibility(&open_image(executable.unwrap(), game_data)?)?;
-                let players = save.players()?;
-                let player_count = players.len();
-                saved_players = players.iter().map(|p| *p.bytes).collect();
-                let mut owners = [0; 52];
-                for (category, owner) in owners.iter_mut().enumerate() {
-                    *owner = save.category_owner(category)?;
-                    if usize::from(*owner) > player_count {
-                        return Err("saved category owner leaves player roster".into());
+        let use_building_cache = cached_context.is_some() && static_cache.is_some();
+        if let (Some((digests, setup)), Some(cache)) =
+            (&cached_context, static_cache.as_deref_mut())
+        {
+            cache.prepare_building_mesh_cache(digests, &setup.index, archive.unwrap(), style);
+        }
+        let mut cached_railing_len: Option<usize> = None;
+        let resolve_saved_mesh = |saved: &crate::save::SavedBuilding<'_>,
+                                  cache: &mut StaticAssemblyCache,
+                                  cached_railing_len: &mut Option<usize>|
+         -> Result<Arc<static_cache::CachedBuildingMesh>, String> {
+            let (digests, setup) = cached_context.as_ref().unwrap();
+            let kind_u32 = u32::from_le_bytes(saved.bytes[0x24..0x28].try_into().unwrap());
+            let quality = saved.bytes[0x2c];
+            if kind_u32 > 2 || quality > 2 {
+                return Err("unsupported saved building kind or quality".into());
+            }
+            let center = saved.center();
+            if !center.into_iter().all(f32::is_finite) {
+                return Err("non-finite saved building center".into());
+            }
+            let key = static_cache::BuildingMeshKey {
+                block_id: saved.category,
+                lot_endpoints: saved.lot_endpoints(),
+                height: saved.height(),
+                kind: kind_u32 as u8,
+                quality,
+                variation: u32::from_le_bytes(saved.bytes[0x20..0x24].try_into().unwrap()),
+                center_bits: [center[0].to_bits(), center[1].to_bits()],
+                has_materials: materials.is_some(),
+            };
+            if let Some(hit) = cache.get_building_mesh(&key) {
+                return Ok(hit);
+            }
+            let building = SceneBuilding::from_saved(saved, board, &file)?;
+            let arch = archive.unwrap();
+            let dir_digest = digests.directory;
+            let idx = &setup.index;
+            let mesh = Arc::new(static_cache::build_cached_building_mesh(
+                &building,
+                board,
+                materials,
+                true,
+                || {
+                    if let Some(len) = *cached_railing_len {
+                        return Ok(Some(len));
                     }
-                }
-                saved_category_owners = Some(owners);
-                let economy = save.economy()?;
-                let commodities = save
-                    .sections
-                    .iter()
-                    .find(|s| s.tag == 0x200000)
-                    .ok_or("missing saved commodity catalog")?
-                    .payload;
-                if commodities.len() != 32 * 0x1c {
-                    return Err("saved commodity catalog length".into());
-                }
-                saved_commodity_rows = Some(std::array::from_fn(|i| {
-                    commodities[i * 0x1c..(i + 1) * 0x1c].try_into().unwrap()
-                }));
-                let businesses = economy.businesses().collect::<Vec<_>>();
-                let business_info = save
-                    .sections
-                    .iter()
-                    .find(|s| s.tag == 0x40000)
-                    .ok_or("missing saved business catalog")?
-                    .payload;
-                if business_info.len() != 45 * 0x74 {
-                    return Err("saved business catalog length".into());
-                }
-                let rows = business_info.as_chunks::<0x74>().0.to_vec();
-                saved_business_catalog = Some(crate::business_pool::BusinessCatalog::from_rows(
-                    rows.try_into()
-                        .map_err(|_| "saved business catalog length")?,
-                ));
-                save.buildings()?
-                    .iter()
-                    .map(|saved| {
+                    let textures = cache.railing_textures(dir_digest, idx, arch)?;
+                    let len = textures.len();
+                    *cached_railing_len = Some(len);
+                    Ok(Some(len))
+                },
+            )?);
+            cache.insert_building_mesh(key, Arc::clone(&mesh));
+            Ok(mesh)
+        };
+
+        if use_building_cache {
+            let cache = static_cache.as_deref_mut().unwrap();
+            let mut meshes: Vec<Arc<static_cache::CachedBuildingMesh>> = Vec::new();
+            match request.source {
+                Source::Save(data) => {
+                    let save = crate::save::SaveFile::parse(data)?;
+                    let clock = save.clock()?;
+                    saved_phase = Some(request.phase.unwrap_or(clock.calendar[0]));
+                    street_furniture_era = clock.calendar[2];
+                    save.validate_compatibility(&open_image(executable.unwrap(), game_data)?)?;
+                    let players = save.players()?;
+                    let player_count = players.len();
+                    saved_players = players.iter().map(|p| *p.bytes).collect();
+                    let mut owners = [0; 52];
+                    for (category, owner) in owners.iter_mut().enumerate() {
+                        *owner = save.category_owner(category)?;
+                        if usize::from(*owner) > player_count {
+                            return Err("saved category owner leaves player roster".into());
+                        }
+                    }
+                    saved_category_owners = Some(owners);
+                    let economy = save.economy()?;
+                    let commodities = save
+                        .sections
+                        .iter()
+                        .find(|s| s.tag == 0x200000)
+                        .ok_or("missing saved commodity catalog")?
+                        .payload;
+                    if commodities.len() != 32 * 0x1c {
+                        return Err("saved commodity catalog length".into());
+                    }
+                    saved_commodity_rows = Some(std::array::from_fn(|i| {
+                        commodities[i * 0x1c..(i + 1) * 0x1c].try_into().unwrap()
+                    }));
+                    let businesses = economy.businesses().collect::<Vec<_>>();
+                    let business_info = save
+                        .sections
+                        .iter()
+                        .find(|s| s.tag == 0x40000)
+                        .ok_or("missing saved business catalog")?
+                        .payload;
+                    if business_info.len() != 45 * 0x74 {
+                        return Err("saved business catalog length".into());
+                    }
+                    let rows: Vec<[u8; 0x74]> = business_info.as_chunks::<0x74>().0.to_vec();
+                    saved_business_catalog =
+                        Some(crate::business_pool::BusinessCatalog::from_rows(
+                            rows.try_into()
+                                .map_err(|_| "saved business catalog length")?,
+                        ));
+                    for saved in &save.buildings()? {
                         saved_slots.push(saved.slot);
-                        //4454a0 uses building ownership, not the business proprietor.
-                        //48c799 saves runtime player+4, so runtime+150 is saved+14c.
                         let owner = saved.bytes[0x2d];
                         let character = if owner == 0 {
                             None
@@ -738,8 +806,6 @@ fn assemble_with_style_internal(
                             Some(character)
                         };
                         saved_owner_characters.push(character);
-                        // Same saved building+1c linkage used by housing::Topology;
-                        // business+8 independently resolves back to this building.
                         let index = i32::from_le_bytes(saved.bytes[0x1c..0x20].try_into().unwrap());
                         let business = if index == -1 {
                             None
@@ -773,42 +839,40 @@ fn assemble_with_style_internal(
                                 record: *business.bytes,
                                 owner_character,
                                 business_type: business.business_type(),
-                                // Original004616d0 uses the full name at row+4.
-                                name_text_id: {
-                                    match business.business_type() {
-                                        u32::MAX => 0x35e,
-                                        kind @ 0..45 => {
-                                            let at = kind as usize * 0x74 + 4;
-                                            u32::from_le_bytes(
-                                                business_info[at..at + 4].try_into().unwrap(),
-                                            )
-                                        }
-                                        _ => {
-                                            return Err("saved business type leaves catalog".into());
-                                        }
+                                name_text_id: match business.business_type() {
+                                    u32::MAX => 0x35e,
+                                    kind @ 0..45 => {
+                                        let at = kind as usize * 0x74 + 4;
+                                        u32::from_le_bytes(
+                                            business_info[at..at + 4].try_into().unwrap(),
+                                        )
+                                    }
+                                    _ => {
+                                        return Err("saved business type leaves catalog".into());
                                     }
                                 },
                                 account: crate::economy::BusinessAccount::from_saved(business),
                             })
                         };
                         saved_businesses.push(business);
-                        SceneBuilding::from_saved(saved, board, &file)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-            }
-            Source::RuntimeBuildings {
-                records,
-                category_base,
-            } => {
-                if !crate::building_pool::valid_storage(records) || category_base == 0 {
-                    return Err("runtime scene requires initialized600-building arena".into());
+                        let mesh = resolve_saved_mesh(saved, cache, &mut cached_railing_len)?;
+                        camera_entrances.push(mesh.first_entrance);
+                        meshes.push(mesh);
+                    }
                 }
-                saved_phase = request.phase;
-                crate::building_pool::indexed(records)
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| r[0x3f] != 0)
-                    .map(|(slot, record)| {
+                Source::RuntimeBuildings {
+                    records,
+                    category_base,
+                } => {
+                    if !crate::building_pool::valid_storage(records) || category_base == 0 {
+                        return Err("runtime scene requires initialized600-building arena".into());
+                    }
+                    saved_phase = request.phase;
+                    for (slot, record) in crate::building_pool::indexed(records)
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, r)| r[0x3f] != 0)
+                    {
                         let word = |at| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
                         if word(0) as usize != slot || word(0x170) == 0 {
                             return Err("runtime scene building identity/model binding".into());
@@ -837,48 +901,317 @@ fn assemble_with_style_internal(
                         runtime_entrances.push(entrance);
                         runtime_slots.push(slot);
                         runtime_poses.push(BuildingPose::from_record(record)?);
-                        // The native saved prefix is exactly the first0x40 live bytes.
-                        // Reuse its field decoder without encoding a save or claiming saved provenance.
-                        SceneBuilding::from_saved(
-                            &crate::save::SavedBuilding {
-                                slot,
-                                category,
-                                bytes: record[..0x40].try_into().unwrap(),
-                            },
-                            board,
-                            &file,
-                        )
-                    })
-                    .collect::<Result<Vec<_>, String>>()?
+                        let saved = crate::save::SavedBuilding {
+                            slot,
+                            category,
+                            bytes: record[..0x40].try_into().unwrap(),
+                        };
+                        let mesh = resolve_saved_mesh(&saved, cache, &mut cached_railing_len)?;
+                        camera_entrances.push(entrance);
+                        meshes.push(mesh);
+                    }
+                }
+                Source::Map(text) => {
+                    saved_phase = request.phase;
+                    let (digests, setup) = cached_context.as_ref().unwrap();
+                    let arch = archive.unwrap();
+                    let dir_digest = digests.directory;
+                    let idx = &setup.index;
+                    for spec in scene::parse_static_map(text)? {
+                        let building = SceneBuilding::resolve(spec, board, &file)?;
+                        let [x, y, w, d] = building.spec.lot;
+                        let key = static_cache::BuildingMeshKey {
+                            block_id: building.block_id,
+                            lot_endpoints: [x, y, x + w - 1, y + d - 1],
+                            height: building.spec.height,
+                            kind: building.spec.kind,
+                            quality: building.spec.quality,
+                            variation: building.spec.variation,
+                            center_bits: [
+                                building.center[0].to_bits(),
+                                building.center[1].to_bits(),
+                            ],
+                            has_materials: materials.is_some(),
+                        };
+                        let mesh = if let Some(hit) = cache.get_building_mesh(&key) {
+                            hit
+                        } else {
+                            let built = Arc::new(static_cache::build_cached_building_mesh(
+                                &building,
+                                board,
+                                materials,
+                                true,
+                                || {
+                                    if let Some(len) = cached_railing_len {
+                                        return Ok(Some(len));
+                                    }
+                                    let textures = cache.railing_textures(dir_digest, idx, arch)?;
+                                    let len = textures.len();
+                                    cached_railing_len = Some(len);
+                                    Ok(Some(len))
+                                },
+                            )?);
+                            cache.insert_building_mesh(key, Arc::clone(&built));
+                            built
+                        };
+                        camera_entrances.push(mesh.first_entrance);
+                        meshes.push(mesh);
+                    }
+                }
+                Source::Model { .. } | Source::Preview(_) => unreachable!(),
             }
-            Source::Map(text) => {
-                saved_phase = request.phase;
-                scene::parse_static_map(text)?
-                    .into_iter()
-                    .map(|spec| SceneBuilding::resolve(spec, board, &file))
-                    .collect::<Result<Vec<_>, _>>()?
-            }
-            Source::Model { .. } | Source::Preview(_) => unreachable!(),
-        };
-        for (ordinal, mut building) in buildings.into_iter().enumerate() {
-            let category = board
-                .blocks
-                .iter()
-                .find(|b| b.id == building.block_id)
-                .ok_or("building camera category missing")?;
-            camera_entrances.push(if let Some(entrance) = runtime_entrances.get(ordinal) {
-                *entrance
+            cached_building_count = meshes.len();
+            let (digests, setup) = cached_context.as_ref().unwrap();
+            let arch = archive.unwrap();
+            let dir_digest = digests.directory;
+            let idx = &setup.index;
+            let struct_meshes = if let Some(hit) = cache.get_city_structure_meshes() {
+                hit
             } else {
-                building
-                    .entrance_positions(category.center)?
-                    .first()
-                    .copied()
-            });
-            inputs.push((
-                std::mem::take(&mut building.layers),
-                building.spec.variation,
-                Some(building),
-            ));
+                let mut built = Vec::with_capacity(setup.city_structures.len());
+                for structure in setup.city_structures.iter() {
+                    built.push(Arc::new(static_cache::build_cached_building_mesh(
+                        structure,
+                        board,
+                        materials,
+                        false,
+                        || {
+                            if let Some(len) = cached_railing_len {
+                                return Ok(Some(len));
+                            }
+                            let textures = cache.railing_textures(dir_digest, idx, arch)?;
+                            let len = textures.len();
+                            cached_railing_len = Some(len);
+                            Ok(Some(len))
+                        },
+                    )?));
+                }
+                let arc: Arc<[Arc<static_cache::CachedBuildingMesh>]> = Arc::from(built);
+                cache.set_city_structure_meshes(Arc::clone(&arc));
+                arc
+            };
+            meshes.extend(struct_meshes.iter().cloned());
+            cached_buildings = Some(meshes);
+        } else {
+            let buildings = match request.source {
+                Source::Save(data) => {
+                    let save = crate::save::SaveFile::parse(data)?;
+                    let clock = save.clock()?;
+                    saved_phase = Some(request.phase.unwrap_or(clock.calendar[0]));
+                    street_furniture_era = clock.calendar[2];
+                    save.validate_compatibility(&open_image(executable.unwrap(), game_data)?)?;
+                    let players = save.players()?;
+                    let player_count = players.len();
+                    saved_players = players.iter().map(|p| *p.bytes).collect();
+                    let mut owners = [0; 52];
+                    for (category, owner) in owners.iter_mut().enumerate() {
+                        *owner = save.category_owner(category)?;
+                        if usize::from(*owner) > player_count {
+                            return Err("saved category owner leaves player roster".into());
+                        }
+                    }
+                    saved_category_owners = Some(owners);
+                    let economy = save.economy()?;
+                    let commodities = save
+                        .sections
+                        .iter()
+                        .find(|s| s.tag == 0x200000)
+                        .ok_or("missing saved commodity catalog")?
+                        .payload;
+                    if commodities.len() != 32 * 0x1c {
+                        return Err("saved commodity catalog length".into());
+                    }
+                    saved_commodity_rows = Some(std::array::from_fn(|i| {
+                        commodities[i * 0x1c..(i + 1) * 0x1c].try_into().unwrap()
+                    }));
+                    let businesses = economy.businesses().collect::<Vec<_>>();
+                    let business_info = save
+                        .sections
+                        .iter()
+                        .find(|s| s.tag == 0x40000)
+                        .ok_or("missing saved business catalog")?
+                        .payload;
+                    if business_info.len() != 45 * 0x74 {
+                        return Err("saved business catalog length".into());
+                    }
+                    let rows: Vec<[u8; 0x74]> = business_info.as_chunks::<0x74>().0.to_vec();
+                    saved_business_catalog =
+                        Some(crate::business_pool::BusinessCatalog::from_rows(
+                            rows.try_into()
+                                .map_err(|_| "saved business catalog length")?,
+                        ));
+                    save.buildings()?
+                        .iter()
+                        .map(|saved| {
+                            saved_slots.push(saved.slot);
+                            //4454a0 uses building ownership, not the business proprietor.
+                            //48c799 saves runtime player+4, so runtime+150 is saved+14c.
+                            let owner = saved.bytes[0x2d];
+                            let character = if owner == 0 {
+                                None
+                            } else {
+                                let player = players
+                                    .get(usize::from(owner) - 1)
+                                    .ok_or("saved building owner leaves player roster")?;
+                                let character = u32::from_le_bytes(
+                                    player.bytes[0x14c..0x150].try_into().unwrap(),
+                                );
+                                if character >= 10 {
+                                    return Err(
+                                        "saved owner character leaves original palette".into()
+                                    );
+                                }
+                                Some(character)
+                            };
+                            saved_owner_characters.push(character);
+                            // Same saved building+1c linkage used by housing::Topology;
+                            // business+8 independently resolves back to this building.
+                            let index =
+                                i32::from_le_bytes(saved.bytes[0x1c..0x20].try_into().unwrap());
+                            let business = if index == -1 {
+                                None
+                            } else {
+                                let slot = usize::try_from(index)
+                                    .map_err(|_| "negative saved business index")?;
+                                let business =
+                                    businesses.get(slot).ok_or("saved business leaves pool")?;
+                                if usize::from(business.building_index()) != saved.slot {
+                                    return Err("saved business/building linkage disagrees".into());
+                                }
+                                let proprietor = business.bytes[0xa];
+                                let owner_character = if proprietor == 0 {
+                                    None
+                                } else {
+                                    let player = players
+                                        .get(usize::from(proprietor) - 1)
+                                        .ok_or("saved business owner leaves player roster")?;
+                                    let character = u32::from_le_bytes(
+                                        player.bytes[0x14c..0x150].try_into().unwrap(),
+                                    );
+                                    if character >= 10 {
+                                        return Err(
+                                            "saved business owner character leaves palette".into(),
+                                        );
+                                    }
+                                    Some(character)
+                                };
+                                Some(SavedBusinessInspection {
+                                    slot,
+                                    record: *business.bytes,
+                                    owner_character,
+                                    business_type: business.business_type(),
+                                    // Original004616d0 uses the full name at row+4.
+                                    name_text_id: {
+                                        match business.business_type() {
+                                            u32::MAX => 0x35e,
+                                            kind @ 0..45 => {
+                                                let at = kind as usize * 0x74 + 4;
+                                                u32::from_le_bytes(
+                                                    business_info[at..at + 4].try_into().unwrap(),
+                                                )
+                                            }
+                                            _ => {
+                                                return Err(
+                                                    "saved business type leaves catalog".into()
+                                                );
+                                            }
+                                        }
+                                    },
+                                    account: crate::economy::BusinessAccount::from_saved(business),
+                                })
+                            };
+                            saved_businesses.push(business);
+                            SceneBuilding::from_saved(saved, board, &file)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                }
+                Source::RuntimeBuildings {
+                    records,
+                    category_base,
+                } => {
+                    if !crate::building_pool::valid_storage(records) || category_base == 0 {
+                        return Err("runtime scene requires initialized600-building arena".into());
+                    }
+                    saved_phase = request.phase;
+                    crate::building_pool::indexed(records)
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, r)| r[0x3f] != 0)
+                        .map(|(slot, record)| {
+                            let word =
+                                |at| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
+                            if word(0) as usize != slot || word(0x170) == 0 {
+                                return Err("runtime scene building identity/model binding".into());
+                            }
+                            let category_offset = word(0x40)
+                                .checked_sub(category_base)
+                                .ok_or("runtime scene category precedes arena")?;
+                            if !category_offset.is_multiple_of(0x17c)
+                                || category_offset / 0x17c >= 52
+                            {
+                                return Err("runtime scene category reference".into());
+                            }
+                            let category = (category_offset / 0x17c) as usize;
+                            let entrance_count = word(0x220);
+                            if entrance_count > 8 {
+                                return Err("runtime scene entrance count".into());
+                            }
+                            let entrance = if entrance_count == 0 {
+                                None
+                            } else {
+                                let p: [f32; 3] =
+                                    std::array::from_fn(|i| f32::from_bits(word(0x224 + i * 4)));
+                                if !p.into_iter().all(f32::is_finite) {
+                                    return Err("runtime scene nonfinite entrance".into());
+                                }
+                                Some(p)
+                            };
+                            runtime_entrances.push(entrance);
+                            runtime_slots.push(slot);
+                            runtime_poses.push(BuildingPose::from_record(record)?);
+                            // The native saved prefix is exactly the first0x40 live bytes.
+                            // Reuse its field decoder without encoding a save or claiming saved provenance.
+                            SceneBuilding::from_saved(
+                                &crate::save::SavedBuilding {
+                                    slot,
+                                    category,
+                                    bytes: record[..0x40].try_into().unwrap(),
+                                },
+                                board,
+                                &file,
+                            )
+                        })
+                        .collect::<Result<Vec<_>, String>>()?
+                }
+                Source::Map(text) => {
+                    saved_phase = request.phase;
+                    scene::parse_static_map(text)?
+                        .into_iter()
+                        .map(|spec| SceneBuilding::resolve(spec, board, &file))
+                        .collect::<Result<Vec<_>, _>>()?
+                }
+                Source::Model { .. } | Source::Preview(_) => unreachable!(),
+            };
+            for (ordinal, mut building) in buildings.into_iter().enumerate() {
+                let category = board
+                    .blocks
+                    .iter()
+                    .find(|b| b.id == building.block_id)
+                    .ok_or("building camera category missing")?;
+                camera_entrances.push(if let Some(entrance) = runtime_entrances.get(ordinal) {
+                    *entrance
+                } else {
+                    building
+                        .entrance_positions(category.center)?
+                        .first()
+                        .copied()
+                });
+                inputs.push((
+                    std::mem::take(&mut building.layers),
+                    building.spec.variation,
+                    Some(building),
+                ));
+            }
         }
     } else {
         match request.source {
@@ -922,7 +1255,11 @@ fn assemble_with_style_internal(
         .as_ref()
         .and_then(|l| FacadeMaterial::select(l.diffuse, true, true));
     let mut facade_inputs = BTreeMap::<(usize, usize), Vec<([f32; 3], [f32; 2])>>::new();
-    let building_count = inputs.len();
+    let building_count = if cached_buildings.is_some() {
+        cached_building_count
+    } else {
+        inputs.len()
+    };
     let city_structures = if let Some((_, setup)) = &cached_context {
         (*setup.city_structures).clone()
     } else if scene_mode {
@@ -931,13 +1268,15 @@ fn assemble_with_style_internal(
     } else {
         Vec::new()
     };
-    inputs.extend(city_structures.iter().cloned().map(|building| {
-        (
-            building.layers.clone(),
-            building.spec.variation,
-            Some(building),
-        )
-    }));
+    if cached_buildings.is_none() {
+        inputs.extend(city_structures.iter().cloned().map(|building| {
+            (
+                building.layers.clone(),
+                building.spec.variation,
+                Some(building),
+            )
+        }));
+    }
     // Texture family 0 is diagnostic white, 1 facade, 2 roof.
     let mut batches = BTreeMap::<(usize, usize), Vec<[f32; 8]>>::new();
     let mut descriptor_spans = Vec::<((usize, usize), DescriptorSpan)>::new();
@@ -949,81 +1288,31 @@ fn assemble_with_style_internal(
     let mut landscape_roof_family = None;
     let mut category_model_heights = BTreeMap::<usize, f32>::new();
     let mut inspection_buildings = Vec::new();
-    for (ordinal, (profile, variation, building)) in inputs.into_iter().enumerate() {
-        let kind = building.as_ref().map_or(0, |b| b.spec.kind);
-        let landscape = kind == 2;
-        let layers = geometry::prepare_building(&profile, kind);
-        if landscape && materials.is_some() && landscape_family.is_none() {
-            let archive = archive.unwrap();
-            if let (Some((digests, setup)), Some(cache)) =
-                (&cached_context, static_cache.as_deref_mut())
-            {
+    if let Some(meshes) = cached_buildings {
+        let unpack = |color: u32| [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
+        let mut shaded_colors: Vec<([f32; 3], [f32; 3])> = Vec::new();
+        for (ordinal, mesh) in meshes.into_iter().enumerate() {
+            if mesh.has_landscape && materials.is_some() && landscape_family.is_none() {
+                let (digests, setup) = cached_context.as_ref().unwrap();
+                let cache = static_cache.as_deref_mut().unwrap();
                 let textures =
-                    cache.landscape_textures(digests.directory, &setup.index, archive)?;
+                    cache.landscape_textures(digests.directory, &setup.index, archive.unwrap())?;
                 landscape_family = Some(sets.len() + 1);
                 sets.push(TextureFamily::Cached(Arc::clone(&textures)));
                 landscape_roof_family = Some(sets.len() + 1);
                 sets.push(TextureFamily::Cached(textures));
-            } else {
-                let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
-                    .map_err(|error| error.to_string())?;
-                let entry = index
-                    .find("gamedata2/landscapetextures/textures.gtd")
-                    .ok_or("missing landscape texture collection")?;
-                let textures = TextureSet::parse(
-                    &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
-                )
-                .map_err(|error| error.to_string())?;
-                // Separate facade and roof batches even when they share an image:
-                // only the facade carries secondary UVs and its environment state.
-                landscape_family = Some(sets.len() + 1);
-                sets.push(TextureFamily::Borrowed(textures.clone()));
-                landscape_roof_family = Some(sets.len() + 1);
-                sets.push(TextureFamily::Borrowed(textures));
             }
-        }
-        if materials.is_some()
-            && railing_family.is_none()
-            && layers.iter().any(|layer| {
-                layer.flags == 1
-                    && layer.kind & 0x60 == 0
-                    && layer.points.windows(2).any(|edge| edge[0].edge > 0)
-            })
-        {
-            let archive = archive.unwrap();
-            if let (Some((digests, setup)), Some(cache)) =
-                (&cached_context, static_cache.as_deref_mut())
-            {
-                let textures = cache.railing_textures(digests.directory, &setup.index, archive)?;
+            if mesh.has_railing && materials.is_some() && railing_family.is_none() {
+                let (digests, setup) = cached_context.as_ref().unwrap();
+                let cache = static_cache.as_deref_mut().unwrap();
+                let textures =
+                    cache.railing_textures(digests.directory, &setup.index, archive.unwrap())?;
                 railing_family = Some(sets.len() + 1);
                 sets.push(TextureFamily::Cached(textures));
-            } else {
-                let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
-                    .map_err(|error| error.to_string())?;
-                let entry = index
-                    .find("gamedata2/railingtextures/textures.gtd")
-                    .ok_or("missing lower-wall texture collection")?;
-                railing_family = Some(sets.len() + 1);
-                sets.push(TextureFamily::Borrowed(
-                    TextureSet::parse(
-                        &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
-                    )
-                    .map_err(|error| error.to_string())?,
-                ));
             }
-        }
-        let selection = materials.map(|m| {
-            if landscape {
-                crate::material::MaterialSelection::landscape(variation)
-            } else {
-                m.select(variation)
-            }
-        });
-        let base = selection.as_ref().and_then(|s| s.facade_base);
-        if selection.is_some() && base.is_none() && fallback_texture.is_none() {
-            if let (Some((digests, setup)), Some(cache)) =
-                (&cached_context, static_cache.as_deref_mut())
-            {
+            if mesh.needs_fallback && materials.is_some() && fallback_texture.is_none() {
+                let (digests, setup) = cached_context.as_ref().unwrap();
+                let cache = static_cache.as_deref_mut().unwrap();
                 fallback_texture = Some(cache.fallback_texture(
                     digests,
                     executable.unwrap(),
@@ -1032,279 +1321,513 @@ fn assemble_with_style_internal(
                     1280,
                     game_data,
                 )?);
-            } else {
-                let image = open_image(executable.unwrap(), game_data)?;
-                let bytes = archive.unwrap();
-                let index = ArchiveIndex::parse(directory.unwrap(), bytes.len() as u64)
-                    .map_err(|e| e.to_string())?;
-                fallback_texture = Some(crate::scene_assets::initial_facade_fallback(
-                    &image, &index, bytes, 1280,
-                )?);
             }
-        }
-        let place = |position| -> Result<[f32; 3], String> {
-            if let Some(building) = &building {
-                let [x, y, z] = building.local_position(position);
-                if let Some(pose) = runtime_poses.get(ordinal) {
-                    return pose.position([x, y, z]);
-                }
-                // 00488fa2 assigns this translation to the scene object.
-                // 00444ff0 forwards it to CPU matrix slots via 004e30a0.
-                // The indirect GPU vertex path is still under review.
-                // 00488faf clears object Y rotation after baking the mesh.
-                // Normal draw 004f1ec0 applies the remaining local-Z flip.
-                Ok([x + building.center[0], y + 0.5, building.center[1] - z])
-            } else {
-                Ok(position)
-            }
-        };
-        let winding = |triangle| {
-            building
-                .as_ref()
-                .map_or(triangle, |b| b.local_triangle(triangle))
-        };
-        let mut emit = |positions: &[[f32; 3]],
-                        uvs: &[[f32; 2]],
-                        secondary_uvs: Option<&[[f32; 2]]>,
-                        triangles: &[[u32; 3]],
-                        key: (usize, usize),
-                        diagnostic: [f32; 3]|
-         -> Result<(), String> {
-            let part = crate::mesh::RegisteredPart::new(positions, triangles)?;
             let runtime_slot = runtime_slots.get(ordinal).copied();
-            let start = batches.get(&key).map_or(0, Vec::len);
-            let mut source_positions = Vec::new();
-            let mut source_normals = Vec::new();
-            let colors = if let (Some(palette), Some(light)) = (&palette, &light) {
-                Some(
-                    part.normals
-                        .iter()
-                        .map(|&normal| {
-                            let normal =
-                                building.as_ref().map_or(normal, |b| b.local_normal(normal));
-                            palette.shade_static(
-                                normal,
-                                runtime_poses
-                                    .get(ordinal)
-                                    .map_or(light.direction, |pose| pose.sunlight(light.direction)),
-                            )
-                        })
-                        .collect::<Result<Vec<_>, _>>()?,
-                )
-            } else {
-                None
-            };
-            for triangle in &part.triangles {
-                for index in winding(*triangle) {
-                    let index = index as usize;
-                    let source = part.source_vertices[index];
-                    if runtime_slot.is_some() {
-                        let building = building.as_ref().ok_or("runtime span has no building")?;
-                        source_positions.push(building.local_position(positions[source]));
+            let pose = runtime_poses.get(ordinal).copied();
+            let sun_dir = light
+                .as_ref()
+                .map(|l| pose.map_or(l.direction, |p| p.sunlight(l.direction)));
+            for part in &mesh.parts {
+                let key = match part.batch {
+                    static_cache::BuildingPartBatch::Diagnostic => (0, 0),
+                    static_cache::BuildingPartBatch::Facade(idx) => (1, idx),
+                    static_cache::BuildingPartBatch::FacadeFallback => {
+                        (1, fallback_texture.unwrap())
                     }
-                    if colors.is_some() && (runtime_slot.is_some() || request.animated) {
-                        source_normals.push(
-                            building.as_ref().map_or(part.normals[index], |b| {
-                                b.local_normal(part.normals[index])
-                            }),
-                        );
+                    static_cache::BuildingPartBatch::LandscapeFacade(idx) => {
+                        (landscape_family.unwrap(), idx)
                     }
-                    if let Some(uvs) = secondary_uvs {
-                        let position = building
-                            .as_ref()
-                            .map_or(positions[source], |b| b.local_position(positions[source]));
-                        facade_inputs
-                            .entry(key)
-                            .or_default()
-                            .push((position, uvs[source]));
+                    static_cache::BuildingPartBatch::Roof(idx) => (2, idx),
+                    static_cache::BuildingPartBatch::LandscapeRoof(idx) => {
+                        (landscape_roof_family.unwrap(), idx)
                     }
-                    let [x, y, z] = place(positions[source])?;
-                    let [u, v] = uvs[source];
-                    let rgb =
-                        |color: u32| [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
-                    let [r, g, b] = if let Some(colors) = &colors {
-                        specular_batches
-                            .entry(key)
-                            .or_default()
-                            .push(rgb(colors[index][1]));
-                        rgb(colors[index][0])
+                    static_cache::BuildingPartBatch::Railing(idx) => (railing_family.unwrap(), idx),
+                    static_cache::BuildingPartBatch::Ground(idx) => (2, idx),
+                };
+                let batch = batches.entry(key).or_default();
+                let start = batch.len();
+                let count = part.local_positions.len();
+                batch.reserve(count);
+                if let (Some(palette), Some(sun)) = (&palette, sun_dir) {
+                    shaded_colors.clear();
+                    shaded_colors.reserve(part.unique_normals.len());
+                    for &normal in &part.unique_normals {
+                        let [diff, spec] = palette.shade_static(normal, sun)?;
+                        shaded_colors.push((unpack(diff), unpack(spec)));
+                    }
+                    let specular = specular_batches.entry(key).or_default();
+                    specular.reserve(count);
+                    if let Some(p) = pose {
+                        for ((&lp, &[u, v]), &nidx) in part
+                            .local_positions
+                            .iter()
+                            .zip(&part.uvs)
+                            .zip(&part.normal_indices)
+                        {
+                            let [x, y, z] = p.position(lp)?;
+                            let (rgb, spec) = shaded_colors[nidx as usize];
+                            batch.push([x, y, z, rgb[0], rgb[1], rgb[2], u, v]);
+                            specular.push(spec);
+                        }
                     } else {
-                        diagnostic
-                    };
-                    batches
-                        .entry(key)
-                        .or_default()
-                        .push([x, y, z, r, g, b, u, v]);
-                }
-            }
-            if request.animated && !source_normals.is_empty() {
-                lighting_spans.push(CityLightingSpan {
-                    key,
-                    draw: usize::MAX,
-                    start,
-                    inputs: CityLightingInputs::Normals(Arc::from(source_normals.as_slice())),
-                    runtime: runtime_slot.map(|slot| (slot, runtime_poses[ordinal])),
-                });
-            }
-            if let Some(slot) = runtime_slot
-                && !source_positions.is_empty()
-            {
-                runtime_spans.push(RuntimeSpan {
-                    slot,
-                    key,
-                    draw: usize::MAX,
-                    start,
-                    positions: source_positions,
-                    normals: source_normals,
-                });
-            }
-            Ok(())
-        };
-        let facade = geometry::facade_vertices_with_seed(
-            &layers,
-            selection.as_ref().map_or(0, |s| s.random_state),
-        );
-        let positions: Vec<_> = facade.iter().map(|v| v.position).collect();
-        let uvs: Vec<_> = facade.iter().map(|v| v.uv).collect();
-        let secondary_uvs: Vec<_> = facade.iter().map(|v| v.secondary_uv).collect();
-        let mut facade_parts = BTreeMap::<usize, Vec<[u32; 3]>>::new();
-        for (quad, vertices) in facade.as_chunks::<4>().0.iter().enumerate() {
-            let triangles = facade_parts
-                .entry(vertices[0].material_offset as usize)
-                .or_default();
-            triangles.extend([[0, 1, 3], [0, 3, 2]].map(|t| t.map(|i| i + quad as u32 * 4)));
-        }
-        for (material, triangles) in facade_parts {
-            let key = if landscape && let Some(family) = landscape_family {
-                (family, base.unwrap() + material % 16)
-            } else if let Some(base) = base {
-                (1, base + material)
-            } else if selection.is_some() {
-                (1, fallback_texture.unwrap())
-            } else {
-                (0, 0)
-            };
-            emit(
-                &positions,
-                &uvs,
-                Some(&secondary_uvs),
-                &triangles,
-                key,
-                if selection.is_some() {
-                    [1.; 3]
+                        let [cx, cz] = mesh.center;
+                        for ((&lp, &[u, v]), &nidx) in part
+                            .local_positions
+                            .iter()
+                            .zip(&part.uvs)
+                            .zip(&part.normal_indices)
+                        {
+                            let (rgb, spec) = shaded_colors[nidx as usize];
+                            batch.push([
+                                lp[0] + cx,
+                                lp[1] + 0.5,
+                                cz - lp[2],
+                                rgb[0],
+                                rgb[1],
+                                rgb[2],
+                                u,
+                                v,
+                            ]);
+                            specular.push(spec);
+                        }
+                    }
+                    if request.animated && count != 0 {
+                        lighting_spans.push(CityLightingSpan {
+                            key,
+                            draw: usize::MAX,
+                            start,
+                            inputs: CityLightingInputs::Normals(Arc::clone(&part.expanded_normals)),
+                            runtime: runtime_slot.map(|slot| (slot, runtime_poses[ordinal])),
+                        });
+                    }
                 } else {
-                    [0.66, 0.53, 0.36]
-                },
-            )?;
-        }
-        let roof = roof::mesh_with_split_materials(&layers, landscape);
-        for (triangles, pitched, secondary) in [
-            (
-                &roof.triangles[..roof.secondary_triangle_count],
-                false,
-                true,
-            ),
-            (
-                &roof.triangles[roof.secondary_triangle_count..roof.pitched_triangle_start],
-                false,
-                false,
-            ),
-            (&roof.triangles[roof.pitched_triangle_start..], true, false),
-        ] {
-            let key = selection.as_ref().map_or((0, 0), |s| {
-                if landscape && !pitched {
-                    (
-                        landscape_roof_family.unwrap(),
-                        if secondary {
-                            crate::gameplay_values::render::LANDSCAPE_SECOND_ROOF
+                    let [r, g, b] = part.diagnostic;
+                    if let Some(p) = pose {
+                        for (&lp, &[u, v]) in part.local_positions.iter().zip(&part.uvs) {
+                            let [x, y, z] = p.position(lp)?;
+                            batch.push([x, y, z, r, g, b, u, v]);
+                        }
+                    } else {
+                        let [cx, cz] = mesh.center;
+                        for (&lp, &[u, v]) in part.local_positions.iter().zip(&part.uvs) {
+                            batch.push([lp[0] + cx, lp[1] + 0.5, cz - lp[2], r, g, b, u, v]);
+                        }
+                    }
+                }
+                if let Some(sec_uvs) = &part.secondary_uvs {
+                    let fi = facade_inputs.entry(key).or_default();
+                    fi.reserve(count);
+                    for (&lp, &suv) in part.local_positions.iter().zip(sec_uvs) {
+                        fi.push((lp, suv));
+                    }
+                }
+                if let Some(slot) = runtime_slot
+                    && count != 0
+                {
+                    runtime_spans.push(RuntimeSpan {
+                        slot,
+                        key,
+                        draw: usize::MAX,
+                        start,
+                        positions: part.local_positions.clone(),
+                        normals: if palette.is_some() {
+                            part.expanded_normals.to_vec()
                         } else {
-                            s.flat_roof
+                            Vec::new()
                         },
-                    )
-                } else {
-                    (2, if pitched { s.pitched_roof } else { s.flat_roof })
+                    });
                 }
-            });
-            emit(
-                &roof.positions,
-                &roof.uvs,
-                None,
-                triangles,
-                key,
-                if selection.is_some() {
-                    [1.; 3]
-                } else {
-                    [0.38, 0.32, 0.29]
-                },
-            )?;
-        }
-        let lower = geometry::lower_wall_mesh(
-            &layers,
-            railing_family.map_or(usize::MAX, |family| sets[family - 1].len()),
-        );
-        for (&material, triangles) in &lower.parts {
-            emit(
-                &lower.positions,
-                &lower.uvs,
-                None,
-                triangles,
-                railing_family.map_or((0, 0), |family| (family, material)),
-                [1.; 3],
-            )?;
-        }
-        if let Some(building) = &building {
-            let ground = building.ground_mesh();
-            emit(
-                &ground.positions,
-                &ground.uvs,
-                None,
-                &ground.triangles,
-                selection.as_ref().map_or((0, 0), |s| (2, s.ground)),
-                [0.7; 3],
-            )?;
-            let samples = positions
-                .iter()
-                .chain(&roof.positions)
-                .chain(&ground.positions)
-                .chain(&lower.positions)
-                .flat_map(|p| {
-                    building
-                        .local_position(*p)
-                        .into_iter()
-                        .flat_map(f32::to_le_bytes)
-                })
-                .collect::<Vec<_>>();
-            let definition = crate::mesh::model_definition(&samples)?;
-            // Manager+5c definition, upper-Y corner at+58 -> model+b4.
-            let height = f32::from_le_bytes(definition[88..92].try_into().unwrap());
-            let current = category_model_heights
-                .entry(building.block_id)
-                .or_insert(10.);
-            if height > *current {
-                *current = height;
             }
-            let value =
-                |i: usize| f32::from_le_bytes(definition[i * 4..i * 4 + 4].try_into().unwrap());
+            let current = category_model_heights.entry(mesh.block_id).or_insert(10.);
+            if mesh.model_height > *current {
+                *current = mesh.model_height;
+            }
             if ordinal < building_count {
                 inspection_buildings.push(InspectionBuilding {
-                    category: building.block_id,
+                    category: mesh.block_id,
                     category_position: ordinal,
                     saved_slot: saved_slots.get(ordinal).copied(),
                     runtime_slot: runtime_slots.get(ordinal).copied(),
-                    lot: building.spec.lot,
-                    height: building.spec.height,
-                    kind: building.spec.kind,
-                    quality: building.spec.quality,
+                    lot: mesh.lot,
+                    height: mesh.height,
+                    kind: mesh.kind,
+                    quality: mesh.quality,
                     saved_business: saved_businesses.get_mut(ordinal).and_then(Option::take),
                     initialized_business: None,
                     initialized_apartment: None,
                     saved_owner_character: saved_owner_characters.get(ordinal).copied().flatten(),
                     camera_entrance: camera_entrances[ordinal],
-                    bounds: std::array::from_fn(|i| std::array::from_fn(|j| value(i * 3 + j))),
-                    center: [value(24), value(25), value(26)],
-                    radius: value(28),
-                    translation: [building.center[0], 0.5, building.center[1]],
+                    bounds: mesh.bounds,
+                    center: mesh.model_center,
+                    radius: mesh.radius,
+                    translation: [mesh.center[0], 0.5, mesh.center[1]],
                 });
+            }
+        }
+    } else {
+        for (ordinal, (profile, variation, building)) in inputs.into_iter().enumerate() {
+            let kind = building.as_ref().map_or(0, |b| b.spec.kind);
+            let landscape = kind == 2;
+            let layers = geometry::prepare_building(&profile, kind);
+            if landscape && materials.is_some() && landscape_family.is_none() {
+                let archive = archive.unwrap();
+                if let (Some((digests, setup)), Some(cache)) =
+                    (&cached_context, static_cache.as_deref_mut())
+                {
+                    let textures =
+                        cache.landscape_textures(digests.directory, &setup.index, archive)?;
+                    landscape_family = Some(sets.len() + 1);
+                    sets.push(TextureFamily::Cached(Arc::clone(&textures)));
+                    landscape_roof_family = Some(sets.len() + 1);
+                    sets.push(TextureFamily::Cached(textures));
+                } else {
+                    let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
+                        .map_err(|error| error.to_string())?;
+                    let entry = index
+                        .find("gamedata2/landscapetextures/textures.gtd")
+                        .ok_or("missing landscape texture collection")?;
+                    let textures = TextureSet::parse(
+                        &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
+                    )
+                    .map_err(|error| error.to_string())?;
+                    // Separate facade and roof batches even when they share an image:
+                    // only the facade carries secondary UVs and its environment state.
+                    landscape_family = Some(sets.len() + 1);
+                    sets.push(TextureFamily::Borrowed(textures.clone()));
+                    landscape_roof_family = Some(sets.len() + 1);
+                    sets.push(TextureFamily::Borrowed(textures));
+                }
+            }
+            if materials.is_some()
+                && railing_family.is_none()
+                && layers.iter().any(|layer| {
+                    layer.flags == 1
+                        && layer.kind & 0x60 == 0
+                        && layer.points.windows(2).any(|edge| edge[0].edge > 0)
+                })
+            {
+                let archive = archive.unwrap();
+                if let (Some((digests, setup)), Some(cache)) =
+                    (&cached_context, static_cache.as_deref_mut())
+                {
+                    let textures =
+                        cache.railing_textures(digests.directory, &setup.index, archive)?;
+                    railing_family = Some(sets.len() + 1);
+                    sets.push(TextureFamily::Cached(textures));
+                } else {
+                    let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
+                        .map_err(|error| error.to_string())?;
+                    let entry = index
+                        .find("gamedata2/railingtextures/textures.gtd")
+                        .ok_or("missing lower-wall texture collection")?;
+                    railing_family = Some(sets.len() + 1);
+                    sets.push(TextureFamily::Borrowed(
+                        TextureSet::parse(
+                            &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
+                        )
+                        .map_err(|error| error.to_string())?,
+                    ));
+                }
+            }
+            let selection = materials.map(|m| {
+                if landscape {
+                    crate::material::MaterialSelection::landscape(variation)
+                } else {
+                    m.select(variation)
+                }
+            });
+            let base = selection.as_ref().and_then(|s| s.facade_base);
+            if selection.is_some() && base.is_none() && fallback_texture.is_none() {
+                if let (Some((digests, setup)), Some(cache)) =
+                    (&cached_context, static_cache.as_deref_mut())
+                {
+                    fallback_texture = Some(cache.fallback_texture(
+                        digests,
+                        executable.unwrap(),
+                        &setup.index,
+                        archive.unwrap(),
+                        1280,
+                        game_data,
+                    )?);
+                } else {
+                    let image = open_image(executable.unwrap(), game_data)?;
+                    let bytes = archive.unwrap();
+                    let index = ArchiveIndex::parse(directory.unwrap(), bytes.len() as u64)
+                        .map_err(|e| e.to_string())?;
+                    fallback_texture = Some(crate::scene_assets::initial_facade_fallback(
+                        &image, &index, bytes, 1280,
+                    )?);
+                }
+            }
+            let place = |position| -> Result<[f32; 3], String> {
+                if let Some(building) = &building {
+                    let [x, y, z] = building.local_position(position);
+                    if let Some(pose) = runtime_poses.get(ordinal) {
+                        return pose.position([x, y, z]);
+                    }
+                    // 00488fa2 assigns this translation to the scene object.
+                    // 00444ff0 forwards it to CPU matrix slots via 004e30a0.
+                    // The indirect GPU vertex path is still under review.
+                    // 00488faf clears object Y rotation after baking the mesh.
+                    // Normal draw 004f1ec0 applies the remaining local-Z flip.
+                    Ok([x + building.center[0], y + 0.5, building.center[1] - z])
+                } else {
+                    Ok(position)
+                }
+            };
+            let winding = |triangle| {
+                building
+                    .as_ref()
+                    .map_or(triangle, |b| b.local_triangle(triangle))
+            };
+            let mut emit = |positions: &[[f32; 3]],
+                            uvs: &[[f32; 2]],
+                            secondary_uvs: Option<&[[f32; 2]]>,
+                            triangles: &[[u32; 3]],
+                            key: (usize, usize),
+                            diagnostic: [f32; 3]|
+             -> Result<(), String> {
+                let part = crate::mesh::RegisteredPart::new(positions, triangles)?;
+                let runtime_slot = runtime_slots.get(ordinal).copied();
+                let start = batches.get(&key).map_or(0, Vec::len);
+                let mut source_positions = Vec::new();
+                let mut source_normals = Vec::new();
+                let colors = if let (Some(palette), Some(light)) = (&palette, &light) {
+                    Some(
+                        part.normals
+                            .iter()
+                            .map(|&normal| {
+                                let normal =
+                                    building.as_ref().map_or(normal, |b| b.local_normal(normal));
+                                palette.shade_static(
+                                    normal,
+                                    runtime_poses.get(ordinal).map_or(light.direction, |pose| {
+                                        pose.sunlight(light.direction)
+                                    }),
+                                )
+                            })
+                            .collect::<Result<Vec<_>, _>>()?,
+                    )
+                } else {
+                    None
+                };
+                for triangle in &part.triangles {
+                    for index in winding(*triangle) {
+                        let index = index as usize;
+                        let source = part.source_vertices[index];
+                        if runtime_slot.is_some() {
+                            let building =
+                                building.as_ref().ok_or("runtime span has no building")?;
+                            source_positions.push(building.local_position(positions[source]));
+                        }
+                        if colors.is_some() && (runtime_slot.is_some() || request.animated) {
+                            source_normals.push(
+                                building.as_ref().map_or(part.normals[index], |b| {
+                                    b.local_normal(part.normals[index])
+                                }),
+                            );
+                        }
+                        if let Some(uvs) = secondary_uvs {
+                            let position = building
+                                .as_ref()
+                                .map_or(positions[source], |b| b.local_position(positions[source]));
+                            facade_inputs
+                                .entry(key)
+                                .or_default()
+                                .push((position, uvs[source]));
+                        }
+                        let [x, y, z] = place(positions[source])?;
+                        let [u, v] = uvs[source];
+                        let rgb = |color: u32| {
+                            [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.)
+                        };
+                        let [r, g, b] = if let Some(colors) = &colors {
+                            specular_batches
+                                .entry(key)
+                                .or_default()
+                                .push(rgb(colors[index][1]));
+                            rgb(colors[index][0])
+                        } else {
+                            diagnostic
+                        };
+                        batches
+                            .entry(key)
+                            .or_default()
+                            .push([x, y, z, r, g, b, u, v]);
+                    }
+                }
+                if request.animated && !source_normals.is_empty() {
+                    lighting_spans.push(CityLightingSpan {
+                        key,
+                        draw: usize::MAX,
+                        start,
+                        inputs: CityLightingInputs::Normals(Arc::from(source_normals.as_slice())),
+                        runtime: runtime_slot.map(|slot| (slot, runtime_poses[ordinal])),
+                    });
+                }
+                if let Some(slot) = runtime_slot
+                    && !source_positions.is_empty()
+                {
+                    runtime_spans.push(RuntimeSpan {
+                        slot,
+                        key,
+                        draw: usize::MAX,
+                        start,
+                        positions: source_positions,
+                        normals: source_normals,
+                    });
+                }
+                Ok(())
+            };
+            let facade = geometry::facade_vertices_with_seed(
+                &layers,
+                selection.as_ref().map_or(0, |s| s.random_state),
+            );
+            let positions: Vec<_> = facade.iter().map(|v| v.position).collect();
+            let uvs: Vec<_> = facade.iter().map(|v| v.uv).collect();
+            let secondary_uvs: Vec<_> = facade.iter().map(|v| v.secondary_uv).collect();
+            let mut facade_parts = BTreeMap::<usize, Vec<[u32; 3]>>::new();
+            for (quad, vertices) in facade.as_chunks::<4>().0.iter().enumerate() {
+                let triangles = facade_parts
+                    .entry(vertices[0].material_offset as usize)
+                    .or_default();
+                triangles.extend([[0, 1, 3], [0, 3, 2]].map(|t| t.map(|i| i + quad as u32 * 4)));
+            }
+            for (material, triangles) in facade_parts {
+                let key = if landscape && let Some(family) = landscape_family {
+                    (family, base.unwrap() + material % 16)
+                } else if let Some(base) = base {
+                    (1, base + material)
+                } else if selection.is_some() {
+                    (1, fallback_texture.unwrap())
+                } else {
+                    (0, 0)
+                };
+                emit(
+                    &positions,
+                    &uvs,
+                    Some(&secondary_uvs),
+                    &triangles,
+                    key,
+                    if selection.is_some() {
+                        [1.; 3]
+                    } else {
+                        [0.66, 0.53, 0.36]
+                    },
+                )?;
+            }
+            let roof = roof::mesh_with_split_materials(&layers, landscape);
+            for (triangles, pitched, secondary) in [
+                (
+                    &roof.triangles[..roof.secondary_triangle_count],
+                    false,
+                    true,
+                ),
+                (
+                    &roof.triangles[roof.secondary_triangle_count..roof.pitched_triangle_start],
+                    false,
+                    false,
+                ),
+                (&roof.triangles[roof.pitched_triangle_start..], true, false),
+            ] {
+                let key = selection.as_ref().map_or((0, 0), |s| {
+                    if landscape && !pitched {
+                        (
+                            landscape_roof_family.unwrap(),
+                            if secondary {
+                                crate::gameplay_values::render::LANDSCAPE_SECOND_ROOF
+                            } else {
+                                s.flat_roof
+                            },
+                        )
+                    } else {
+                        (2, if pitched { s.pitched_roof } else { s.flat_roof })
+                    }
+                });
+                emit(
+                    &roof.positions,
+                    &roof.uvs,
+                    None,
+                    triangles,
+                    key,
+                    if selection.is_some() {
+                        [1.; 3]
+                    } else {
+                        [0.38, 0.32, 0.29]
+                    },
+                )?;
+            }
+            let lower = geometry::lower_wall_mesh(
+                &layers,
+                railing_family.map_or(usize::MAX, |family| sets[family - 1].len()),
+            );
+            for (&material, triangles) in &lower.parts {
+                emit(
+                    &lower.positions,
+                    &lower.uvs,
+                    None,
+                    triangles,
+                    railing_family.map_or((0, 0), |family| (family, material)),
+                    [1.; 3],
+                )?;
+            }
+            if let Some(building) = &building {
+                let ground = building.ground_mesh();
+                emit(
+                    &ground.positions,
+                    &ground.uvs,
+                    None,
+                    &ground.triangles,
+                    selection.as_ref().map_or((0, 0), |s| (2, s.ground)),
+                    [0.7; 3],
+                )?;
+                let samples = positions
+                    .iter()
+                    .chain(&roof.positions)
+                    .chain(&ground.positions)
+                    .chain(&lower.positions)
+                    .flat_map(|p| {
+                        building
+                            .local_position(*p)
+                            .into_iter()
+                            .flat_map(f32::to_le_bytes)
+                    })
+                    .collect::<Vec<_>>();
+                let definition = crate::mesh::model_definition(&samples)?;
+                // Manager+5c definition, upper-Y corner at+58 -> model+b4.
+                let height = f32::from_le_bytes(definition[88..92].try_into().unwrap());
+                let current = category_model_heights
+                    .entry(building.block_id)
+                    .or_insert(10.);
+                if height > *current {
+                    *current = height;
+                }
+                let value =
+                    |i: usize| f32::from_le_bytes(definition[i * 4..i * 4 + 4].try_into().unwrap());
+                if ordinal < building_count {
+                    inspection_buildings.push(InspectionBuilding {
+                        category: building.block_id,
+                        category_position: ordinal,
+                        saved_slot: saved_slots.get(ordinal).copied(),
+                        runtime_slot: runtime_slots.get(ordinal).copied(),
+                        lot: building.spec.lot,
+                        height: building.spec.height,
+                        kind: building.spec.kind,
+                        quality: building.spec.quality,
+                        saved_business: saved_businesses.get_mut(ordinal).and_then(Option::take),
+                        initialized_business: None,
+                        initialized_apartment: None,
+                        saved_owner_character: saved_owner_characters
+                            .get(ordinal)
+                            .copied()
+                            .flatten(),
+                        camera_entrance: camera_entrances[ordinal],
+                        bounds: std::array::from_fn(|i| std::array::from_fn(|j| value(i * 3 + j))),
+                        center: [value(24), value(25), value(26)],
+                        radius: value(28),
+                        translation: [building.center[0], 0.5, building.center[1]],
+                    });
+                }
             }
         }
     }
@@ -3880,6 +4403,34 @@ impl Scene {
         if let Some(state) = &mut self.animation {
             state.lighting.retain(|span| !range.contains(&span.draw));
             state.light_table.synced_spans = state.lighting.len();
+        }
+    }
+
+    /// Snapshot counts right after base city assembly (before building
+    /// appearance/detail passes are appended), so owner/business-only refreshes
+    /// can truncate back to the base city without re-assembling buildings or
+    /// scenery.
+    pub fn base_watermark(&self) -> BaseCityWatermark {
+        BaseCityWatermark {
+            draws: self.draws.len(),
+            vertex_count: self.vertex_count,
+            diagnostics: self.diagnostics.len(),
+            lighting: self
+                .animation
+                .as_ref()
+                .map_or(0, |state| state.lighting.len()),
+        }
+    }
+
+    /// Truncate trailing appearance/detail draws back to `watermark` while
+    /// keeping every base city draw and its retained `light_keys` untouched.
+    pub fn truncate_to_base(&mut self, watermark: BaseCityWatermark) {
+        self.draws.truncate(watermark.draws);
+        self.vertex_count = watermark.vertex_count;
+        self.diagnostics.truncate(watermark.diagnostics);
+        if let Some(state) = &mut self.animation {
+            state.lighting.truncate(watermark.lighting);
+            state.light_table.synced_spans = state.light_table.synced_spans.min(watermark.lighting);
         }
     }
     /// Shade newly appended generated details at the current scene time and

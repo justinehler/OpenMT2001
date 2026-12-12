@@ -206,11 +206,41 @@ impl Intro {
                         scene.draws.push(crate::chimney_smoke_scene::empty(&self.assets.dust));
                         index
                     });
+                    // Apply camera reframes and per-view actor/detail visibility
+                    // BEFORE GPU preparation so `prepare_retaining` matches the
+                    // final draw contents directly and uploads every changed
+                    // draw at most once.
+                    if world_size_changed || trees.is_some() || people.is_some() || vehicles.is_some() || transport.is_some() {
+                        let changed = scene.reframe(inspection_camera)?;
+                        let _ = normal_city_scene_updates(
+                            &mut scene, inspection_camera, star_detail, changed,
+                        )?;
+                    }
+                    let gameplay_levels = self.inspection.as_ref().map_or(self.gameplay_levels,
+                        |view| view.settings_menu.gameplay);
+                    let draw_distance = u32::from(graphics_levels.distance);
+                    let _ = detail_visibility.reframe(&mut scene, inspection_camera,
+                        draw_distance as u8)?;
+                    if let Some(trees) = &mut trees {
+                        let _ = trees.reframe(&mut scene, inspection_camera, graphics_levels.detail)?;
+                    }
+                    if let Some(people) = &people {
+                        let _ = people.reframe(&mut scene, inspection_camera, draw_distance)?;
+                    }
+                    if let Some(vehicles) = &vehicles {
+                        let _ = vehicles.reframe(&mut scene, inspection_camera, draw_distance)?;
+                        // The loaded road tick's crossing masks (0x44dbe0 glows).
+                        let _ = scene.set_signal_lanes(vehicles.signal_lanes())?;
+                    }
+                    if let Some(transport) = &transport {
+                        let _ = transport.reframe(&mut scene, inspection_camera, draw_distance)?;
+                    }
+                    let _ = environment_changed;
                     let draws = scene.draws.iter().map(|d| d.borrowed()).collect::<Vec<_>>();
                     let profile_prepare = std::env::var_os("OPENMT2001_PROFILE_SNAPSHOTS")
                         .map(|_| Instant::now());
                     let (mut prepared, shared) = self.prepare_snapshot(
-                        refreshing && loaded.reuse_city,
+                        refreshing,
                         &draws,
                         &scene,
                     )?;
@@ -224,94 +254,8 @@ impl Intro {
                         eprintln!(
                             "Snapshot frontend tick{:?} refreshing{refreshing} reuse_city{} full_prepare{} draws{} detached_prepare host elapsed {:?}; includes waits, excludes subsequent updates and GPU execution",
                             loaded.logic_tick, loaded.reuse_city,
-                            true, draws.len(), started.elapsed(),
+                            !shared, draws.len(), started.elapsed(),
                         );
-                    }
-                    if refreshing && loaded.reuse_city {
-                        for index in environment_changed {
-                            let draw = &scene.draws[index];
-                            self.renderer.update_dynamic_surface(
-                                &mut prepared, index, &draw.borrowed(),
-                                draw.view_projection.unwrap_or(scene.camera), scene.fog,
-                            )?;
-                        }
-                    }
-                    // A cached scene may have been created from another view.
-                    // Reapply normal admission before this second upload seam.
-                    if world_size_changed || trees.is_some() || people.is_some() || vehicles.is_some() || transport.is_some() {
-                        let changed = scene.reframe(inspection_camera)?;
-                        let changed = normal_city_scene_updates(
-                            &mut scene, inspection_camera, star_detail, changed,
-                        )?;
-                        for i in changed {
-                            self.renderer.update_dynamic_surface(
-                                &mut prepared,
-                                i,
-                                &scene.draws[i].borrowed(),
-                                scene.camera,
-                                scene.fog,
-                            )?;
-                        }
-                        let cameras = scene.draws.iter().map(|draw|
-                            draw.view_projection.unwrap_or(scene.camera)).collect::<Vec<_>>();
-                        self.renderer.update_cameras(&prepared, &cameras, scene.fog)?;
-                        self.renderer.sync_light_table(
-                            &mut prepared,
-                            scene.light_table(),
-                            scene.light_table_generation(),
-                        )?;
-                    }
-                    let gameplay_levels = self.inspection.as_ref().map_or(self.gameplay_levels,
-                        |view| view.settings_menu.gameplay);
-                    let draw_distance = u32::from(graphics_levels.distance);
-                    for i in detail_visibility.reframe(&mut scene, inspection_camera,
-                        draw_distance as u8)? {
-                        self.renderer.update_dynamic_vertices(&mut prepared, i,
-                            &scene.draws[i].borrowed())?;
-                    }
-                    if let Some(trees) = &mut trees {
-                        for i in trees.reframe(&mut scene, inspection_camera, graphics_levels.detail)? {
-                            let draw = &scene.draws[i];
-                            self.renderer.update_dynamic_surface(
-                                &mut prepared, i, &draw.borrowed(),
-                                draw.view_projection.unwrap_or(scene.camera), scene.fog,
-                            )?;
-                        }
-                    }
-                    if let Some(people) = &people {
-                        for i in people.reframe(&mut scene, inspection_camera, draw_distance)? {
-                            self.renderer.update_dynamic_surface(
-                                &mut prepared,
-                                i,
-                                &scene.draws[i].borrowed(),
-                                scene.camera,
-                                scene.fog,
-                            )?;
-                        }
-                    }
-                    if let Some(vehicles) = &vehicles {
-                        for i in vehicles.reframe(&mut scene, inspection_camera, draw_distance)? {
-                            self.renderer.update_dynamic_surface(
-                                &mut prepared, i, &scene.draws[i].borrowed(),
-                                scene.camera, scene.fog,
-                            )?;
-                        }
-                        // The loaded road tick's crossing masks (0x44dbe0 glows).
-                        for i in scene.set_signal_lanes(vehicles.signal_lanes())? {
-                            let draw = &scene.draws[i];
-                            self.renderer.update_dynamic_surface(
-                                &mut prepared, i, &draw.borrowed(),
-                                draw.view_projection.unwrap_or(scene.camera), scene.fog,
-                            )?;
-                        }
-                    }
-                    if let Some(transport) = &transport {
-                        for i in transport.reframe(&mut scene, inspection_camera, draw_distance)? {
-                            self.renderer.update_dynamic_surface(
-                                &mut prepared, i, &scene.draws[i].borrowed(),
-                                scene.camera, scene.fog,
-                            )?;
-                        }
                     }
                     let capacity = self.assets.selection.marker_surface(
                         Some(crate::selection::Hit {

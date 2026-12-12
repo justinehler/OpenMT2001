@@ -153,6 +153,7 @@ impl Assets {
 }
 
 ///485520 uses owner metadata for10000 and BusinessInfo+4 for20000.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RefreshLabels {
     pub owner: Vec<u8>,
     pub business: Vec<u8>,
@@ -161,7 +162,7 @@ pub struct RefreshLabels {
 }
 
 /// Original4846f0 banner selectors are distinct from the ordinary texture class.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BannerSelection {
     owner_style: u32,
     business_page: Option<usize>,
@@ -1390,6 +1391,192 @@ pub fn restored_draws_with_lighting(
             }
         }
     }
+    Ok((draws, replacements, spans, lighting))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct SlotAppearanceKey {
+    center_bits: [u32; 2],
+    canonical_size: [u8; 2],
+    angle_bits: u32,
+    mirror: bool,
+    transposed: bool,
+    templates: Vec<(u8, u32, [u8; 52])>,
+    callback_count: usize,
+    class: u32,
+    labels: Option<RefreshLabels>,
+    business_state: Option<u32>,
+}
+
+struct CachedSlotAppearance {
+    draws: Vec<OwnedDraw>,
+    spans: Vec<(std::ops::Range<usize>, f32)>,
+    lighting: Vec<DetailLighting>,
+    replacements: usize,
+}
+
+/// Per-building-slot cache of generated signs, awnings, and banners across city
+/// snapshot rebuilds. Unchanged buildings skip geometry construction and font
+/// rasterization completely while keeping identical `Arc<[u8]>` texture slices.
+#[derive(Default)]
+pub struct AppearanceCache {
+    slots: std::collections::HashMap<SlotAppearanceKey, Arc<CachedSlotAppearance>>,
+}
+
+impl AppearanceCache {
+    pub fn clear(&mut self) {
+        self.slots.clear();
+    }
+}
+
+/// Cached variant of `restored_draws_with_lighting`: builds each building slot
+/// independently on cache miss and reuses unchanged slots bit-for-bit.
+pub fn restored_draws_with_lighting_cached(
+    buildings: &BTreeMap<usize, (SceneBuilding, ModelIdentity, u32)>,
+    callbacks: &[usize],
+    image: &PeImage<'_>,
+    assets: &Assets,
+    labels: &BTreeMap<usize, RefreshLabels>,
+    business_states: &BTreeMap<usize, u32>,
+    cache: &mut AppearanceCache,
+) -> Result<RestoredDrawsWithLighting, String> {
+    let mut callback_counts = BTreeMap::<usize, usize>::new();
+    for &slot in callbacks {
+        if !buildings.contains_key(&slot) {
+            return Err(format!(
+                "saved appearance callback slot {slot} has no prepared model"
+            ));
+        }
+        if !labels.contains_key(&slot) {
+            return Err("appearance refresh text payload missing".into());
+        }
+        *callback_counts.entry(slot).or_default() += 1;
+    }
+
+    let mut draws = Vec::new();
+    let mut spans = Vec::new();
+    let mut lighting = Vec::new();
+    let mut replacements = 0usize;
+
+    for (&slot, (building, identity, class)) in buildings {
+        let cb_count = callback_counts.get(&slot).copied().unwrap_or(0);
+        let slot_labels = (cb_count > 0).then(|| labels.get(&slot).unwrap().clone());
+        let biz_state = business_states.get(&slot).copied();
+        let key = SlotAppearanceKey {
+            center_bits: [building.center[0].to_bits(), building.center[1].to_bits()],
+            canonical_size: building.canonical_size,
+            angle_bits: building.angle.to_bits(),
+            mirror: building.mirror,
+            transposed: building.selected.transposed,
+            templates: identity
+                .renderer_templates
+                .iter()
+                .map(|t| (t.detail_slot, t.descriptor, t.row))
+                .collect(),
+            callback_count: cb_count,
+            class: if cb_count > 0 { *class } else { 10 },
+            labels: slot_labels.clone(),
+            business_state: biz_state,
+        };
+
+        let cached = if let Some(hit) = cache.slots.get(&key) {
+            Arc::clone(hit)
+        } else {
+            let adapter = std::cell::RefCell::new(Adapter::default());
+            let mut registry = RendererRegistry::prepare(identity, |row| {
+                let pose = saved_detail_pose(building, row)?;
+                adapter.borrow_mut().construct(row, 10, pose, image, assets)
+            })?;
+            let mut slot_replacements = 0usize;
+            if cb_count > 0 {
+                let text = slot_labels.as_ref().unwrap();
+                for _ in 0..cb_count {
+                    registry.refresh(
+                        |handle| adapter.borrow_mut().release(handle),
+                        |row| {
+                            slot_replacements += 1;
+                            let pose = saved_detail_pose(building, row)?;
+                            adapter.borrow_mut().construct_with_labels(
+                                row,
+                                *class,
+                                pose,
+                                image,
+                                assets,
+                                Some(text),
+                            )
+                        },
+                    )?;
+                }
+            }
+            let adapter = adapter.into_inner();
+            let mut slot_draws = Vec::new();
+            let mut slot_spans = Vec::new();
+            let mut slot_lighting = Vec::new();
+            for row in &registry.rows {
+                if u32::from_le_bytes(row.row[..4].try_into().unwrap()) != 1 {
+                    continue;
+                }
+                let handle = u32::from_le_bytes(row.row[0x28..0x2c].try_into().unwrap());
+                let owned = adapter
+                    .draws(handle)
+                    .ok_or_else(|| format!("saved appearance row lost V2 handle {handle}"))?;
+                let start = slot_draws.len();
+                slot_draws.extend_from_slice(owned);
+                if slot_draws.len() > start {
+                    let tint = detail_tint(row.row[9] != 0, biz_state);
+                    if tint == [1.; 3]
+                        && let Some(normals) = adapter.normals.get(&handle)
+                    {
+                        let pose = openmt2001::street_furniture::Pose {
+                            position: saved_detail_origin(building, row)?,
+                            yaw: saved_detail_rotation_degrees(building, row)?,
+                        };
+                        for (local, normals) in normals.iter().enumerate() {
+                            slot_lighting.push(DetailLighting {
+                                draw: start + local,
+                                normals: normals.clone(),
+                                pose,
+                            });
+                        }
+                    }
+                    for draw in &mut slot_draws[start..] {
+                        for vertex in &mut draw.vertices {
+                            vertex[1] += crate::category_distance::PASS3_Y_OFFSET;
+                            for (channel, factor) in vertex[3..6].iter_mut().zip(tint) {
+                                *channel *= factor;
+                            }
+                        }
+                    }
+                    let pivot_y = saved_detail_origin(building, row)?[1]
+                        + crate::category_distance::PASS3_Y_OFFSET;
+                    slot_spans.push((start..slot_draws.len(), pivot_y));
+                }
+            }
+            let built = Arc::new(CachedSlotAppearance {
+                draws: slot_draws,
+                spans: slot_spans,
+                lighting: slot_lighting,
+                replacements: slot_replacements,
+            });
+            cache.slots.insert(key, Arc::clone(&built));
+            built
+        };
+
+        let base = draws.len();
+        draws.extend_from_slice(&cached.draws);
+        replacements += cached.replacements;
+        for (range, pivot_y) in &cached.spans {
+            spans.push((slot, (base + range.start)..(base + range.end), *pivot_y));
+        }
+        for item in &cached.lighting {
+            lighting.push(DetailLighting {
+                draw: base + item.draw,
+                normals: item.normals.clone(),
+                pose: item.pose,
+            });
+        }
+    }
+
     Ok((draws, replacements, spans, lighting))
 }
 

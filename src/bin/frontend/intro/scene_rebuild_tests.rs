@@ -1372,3 +1372,378 @@ fn seeded_shared_city_assets_match_cold_across_transitions() {
         .join()
         .unwrap();
 }
+
+#[test]
+#[ignore = "requires original developed save and graphics assets"]
+fn dev2010_incremental_and_culling_profile() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("DEV2010_PROFILE");
+            let inputs = camera_producer_live_tests::inputs(scratch.0.join("profiles"));
+            let camera = CameraSample {
+                eye: [0., 180., 220.],
+                target: [0.; 3],
+                up: [0., 1., 0.],
+                vertical_fov: 45.,
+            };
+            let path = scratch.0.join("developed.sav");
+            fs::copy(openmt2001::fixtures::path("DEVELOPED_2010_SAVE"), &path).unwrap();
+            let mut cache = SnapshotCache::default();
+            let (initial, mut session) = inputs.saved_preview(&path, camera, &mut cache).unwrap();
+
+            let descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+            let renderer = pollster::block_on(openmt2001::render::Renderer::new(descriptor)).unwrap();
+            let target_tex = renderer.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("profile target"),
+                size: wgpu::Extent3d { width: 1024, height: 768, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let depth_tex = renderer.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("profile depth"),
+                size: wgpu::Extent3d { width: 1024, height: 768, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let target_view = target_tex.create_view(&Default::default());
+            let depth_view = depth_tex.create_view(&Default::default());
+            let readback_rgba = |tex: &wgpu::Texture| -> Vec<u8> {
+                let stride = (1024 * 4u32).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+                    * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+                let buf = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("profile readback"),
+                    size: u64::from(stride) * 768,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                let mut enc = renderer.device.create_command_encoder(&Default::default());
+                enc.copy_texture_to_buffer(
+                    tex.as_image_copy(),
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &buf,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(stride),
+                            rows_per_image: Some(768),
+                        },
+                    },
+                    tex.size(),
+                );
+                renderer.queue.submit([enc.finish()]);
+                let (tx, rx) = mpsc::channel();
+                buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                    tx.send(r).unwrap();
+                });
+                renderer.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                rx.recv().unwrap().unwrap();
+                let out = buf
+                    .slice(..)
+                    .get_mapped_range()
+                    .unwrap()
+                    .chunks_exact(stride as usize)
+                    .flat_map(|row| row[..1024 * 4].iter().copied())
+                    .collect();
+                buf.unmap();
+                out
+            };
+
+            let initial_scene = initial.full_scene();
+            let initial_draws: Vec<_> = initial_scene.draws.iter().map(|d| d.borrowed()).collect();
+            let t0 = Instant::now();
+            let mut prepared = renderer
+                .prepare_city(&initial_draws, initial_scene.camera, initial_scene.fog)
+                .unwrap();
+            let prepare_cold = t0.elapsed();
+            renderer
+                .sync_light_table(
+                    &mut prepared,
+                    initial_scene.light_table(),
+                    initial_scene.light_table_generation(),
+                )
+                .unwrap();
+            let total_verts: usize = initial_scene.draws.iter().map(|d| d.vertices.len()).sum();
+            eprintln!(
+                "PROFILE cold prepare_city: {:?} ({} draws, {} verts)",
+                prepare_cold,
+                initial_scene.draws.len(),
+                total_verts
+            );
+
+            // Check draw stats across overview, block, tilt poses.
+            let block_center = initial_scene
+                .inspection_buildings
+                .get(initial_scene.inspection_buildings.len() / 2)
+                .map_or([0.; 3], |b| b.center);
+            let poses = [
+                ("overview", camera),
+                (
+                    "block",
+                    CameraSample {
+                        eye: [block_center[0] + 22., block_center[1] + 24., block_center[2] + 28.],
+                        target: block_center,
+                        up: [0., 1., 0.],
+                        vertical_fov: 53.,
+                    },
+                ),
+                (
+                    "tilt",
+                    CameraSample {
+                        eye: [block_center[0] + 18., block_center[1] + 7., block_center[2] + 34.],
+                        target: [block_center[0], block_center[1] + 8., block_center[2]],
+                        up: [0., 1., 0.],
+                        vertical_fov: 53.,
+                    },
+                ),
+            ];
+            let mut pose_scene = initial_scene.clone();
+            for (name, pose) in poses {
+                let t_ref = Instant::now();
+                let changed = pose_scene.reframe(pose).unwrap();
+                let t_reframe = t_ref.elapsed();
+                for idx in &changed {
+                    renderer
+                        .update_dynamic_vertices(&mut prepared, *idx, &pose_scene.draws[*idx].borrowed())
+                        .unwrap();
+                }
+                let cams: Vec<_> = pose_scene
+                    .draws
+                    .iter()
+                    .map(|d| d.view_projection.unwrap_or(pose_scene.camera))
+                    .collect();
+                renderer.update_cameras(&prepared, &cams, pose_scene.fog).unwrap();
+                renderer.set_frustum_cull(false);
+                renderer.draw_prepared(&target_view, &depth_view, &prepared);
+                let unculled_stats = renderer.last_submit_stats();
+                let unculled_rgba = readback_rgba(&target_tex);
+                renderer.set_frustum_cull(true);
+                let t_sub = Instant::now();
+                renderer.draw_prepared(&target_view, &depth_view, &prepared);
+                let submit_dt = t_sub.elapsed();
+                let stats = renderer.last_submit_stats();
+                let culled_rgba = readback_rgba(&target_tex);
+                assert_eq!(
+                    culled_rgba, unculled_rgba,
+                    "dev2010 pose={name} frustum culling must be bit-identical to unculled"
+                );
+                eprintln!(
+                    "PROFILE pose={name}: reframe={t_reframe:?} (changed={}) submit={submit_dt:?} draws={}->{} calls={}->{} verts={}->{} culled={} bg={}->{}",
+                    changed.len(),
+                    unculled_stats.input_draws,
+                    stats.input_draws,
+                    unculled_stats.draw_calls,
+                    stats.draw_calls,
+                    unculled_stats.submitted_vertices,
+                    stats.submitted_vertices,
+                    stats.culled_draws,
+                    unculled_stats.bind_group_binds,
+                    stats.bind_group_binds,
+                );
+            }
+
+            // Now measure 1-building-changed rebuild: worker + prepare_city vs prepare_retaining.
+            let b_slot = session
+                .world
+                .buildings
+                .iter()
+                .position(|r| r[0x3f] != 0 && u32::from_le_bytes(r[0x1c..0x20].try_into().unwrap()) != u32::MAX)
+                .unwrap();
+            let linked = u32::from_le_bytes(session.world.buildings[b_slot][0x1c..0x20].try_into().unwrap()) as usize;
+
+            // Warm assembly breakdown
+            let t_asm = Instant::now();
+            let _asm_only = session
+                .scene_with_style_cached(
+                    &inputs.build_file,
+                    OriginalAssets {
+                        executable: &inputs.executable,
+                        directory: &inputs.directory,
+                        archive: &inputs.archive,
+                    },
+                    &inputs.suncols,
+                    Some(camera),
+                    true,
+                    Some(&inputs.style),
+                    Some(&inputs.game_data),
+                    Some(&mut cache.static_assembly),
+                )
+                .unwrap();
+            eprintln!(
+                "PROFILE warm scene_with_style_cached only: {:?} (mesh_hits={}, mesh_misses={})",
+                t_asm.elapsed(),
+                cache.static_assembly.stats().building_mesh_hits,
+                cache.static_assembly.stats().building_mesh_misses,
+            );
+
+            // Trigger 1: owner change (building record[0x2d])
+            let prev_scene = initial_scene.clone();
+            let prev_draws: Vec<_> = prev_scene.draws.iter().map(|d| d.borrowed()).collect();
+            let prev_prepared = renderer
+                .prepare_city(&prev_draws, prev_scene.camera, prev_scene.fog)
+                .unwrap();
+            session.world.buildings[b_slot][0x2d] ^= 1;
+            let t_w = Instant::now();
+            let loaded_owner = inputs.inspect_fresh(&mut session, camera, &mut cache).unwrap();
+            let worker_owner = t_w.elapsed();
+            let next_scene = loaded_owner.full_scene();
+            let next_draws: Vec<_> = next_scene.draws.iter().map(|d| d.borrowed()).collect();
+            let t_pc = Instant::now();
+            let fresh_owner = renderer
+                .prepare_city(&next_draws, next_scene.camera, next_scene.fog)
+                .unwrap();
+            let pc_owner = t_pc.elapsed();
+            let t_pr = Instant::now();
+            let retained_owner = renderer
+                .prepare_retaining(&next_draws, next_scene.camera, next_scene.fog, &prev_prepared, &prev_draws, &[])
+                .unwrap();
+            let pr_owner = t_pr.elapsed();
+            let ret_ok = retained_owner.is_some();
+            if let Some(ref ret) = retained_owner {
+                assert_eq!(
+                    renderer.fingerprint(ret).unwrap(),
+                    renderer.fingerprint(&fresh_owner).unwrap(),
+                    "owner_change retain fingerprint must match fresh prepare_city"
+                );
+                renderer.draw_prepared(&target_view, &depth_view, ret);
+                let ret_px = readback_rgba(&target_tex);
+                renderer.draw_prepared(&target_view, &depth_view, &fresh_owner);
+                let fresh_px = readback_rgba(&target_tex);
+                assert_eq!(ret_px, fresh_px, "owner_change retained pixels must equal fresh");
+            }
+            let reframed_fp = |s: &Scene| {
+                let mut cloned = s.clone();
+                cloned.reframe(camera).unwrap();
+                fingerprint(&cloned)
+            };
+            let mut cold_owner_cache = SnapshotCache {
+                cold_extraction: true,
+                cold_static_assembly: true,
+                ..SnapshotCache::default()
+            };
+            let cold_owner = inputs.inspect_fresh(&mut session, camera, &mut cold_owner_cache).unwrap();
+            assert_eq!(
+                reframed_fp(next_scene),
+                reframed_fp(cold_owner.full_scene()),
+                "owner_change warm cached scene must be bit-identical to cold rebuild"
+            );
+            eprintln!(
+                "PROFILE owner_change: worker={worker_owner:?} prepare_city={pc_owner:?} prepare_retaining={pr_owner:?} retained_some={ret_ok} draws={}->{}",
+                prev_draws.len(),
+                next_draws.len(),
+            );
+            session.world.buildings[b_slot][0x2d] ^= 1;
+
+            // Trigger 2: business state change
+            let prev_biz_prepared = renderer
+                .prepare_city(&prev_draws, prev_scene.camera, prev_scene.fog)
+                .unwrap();
+            session.world.ledgers.businesses[linked][0x6c] ^= 1;
+            let t_w = Instant::now();
+            let loaded_biz = inputs.inspect_fresh(&mut session, camera, &mut cache).unwrap();
+            let worker_biz = t_w.elapsed();
+            let biz_scene = loaded_biz.full_scene();
+            let biz_draws: Vec<_> = biz_scene.draws.iter().map(|d| d.borrowed()).collect();
+            let t_pc = Instant::now();
+            let fresh_biz = renderer
+                .prepare_city(&biz_draws, biz_scene.camera, biz_scene.fog)
+                .unwrap();
+            let pc_biz = t_pc.elapsed();
+            let t_pr = Instant::now();
+            let retained_biz = renderer
+                .prepare_retaining(&biz_draws, biz_scene.camera, biz_scene.fog, &prev_biz_prepared, &prev_draws, &[])
+                .unwrap();
+            let pr_biz = t_pr.elapsed();
+            if let Some(ref ret) = retained_biz {
+                assert_eq!(
+                    renderer.fingerprint(ret).unwrap(),
+                    renderer.fingerprint(&fresh_biz).unwrap(),
+                    "biz_change retain fingerprint must match fresh prepare_city"
+                );
+                renderer.draw_prepared(&target_view, &depth_view, ret);
+                let ret_px = readback_rgba(&target_tex);
+                renderer.draw_prepared(&target_view, &depth_view, &fresh_biz);
+                let fresh_px = readback_rgba(&target_tex);
+                assert_eq!(ret_px, fresh_px, "biz_change retained pixels must equal fresh");
+            }
+            let mut cold_biz_cache = SnapshotCache {
+                cold_extraction: true,
+                cold_static_assembly: true,
+                ..SnapshotCache::default()
+            };
+            let cold_biz = inputs.inspect_fresh(&mut session, camera, &mut cold_biz_cache).unwrap();
+            assert_eq!(
+                reframed_fp(biz_scene),
+                reframed_fp(cold_biz.full_scene()),
+                "biz_change warm cached scene must be bit-identical to cold rebuild"
+            );
+            eprintln!(
+                "PROFILE biz_change: worker={worker_biz:?} prepare_city={pc_biz:?} prepare_retaining={pr_biz:?} retained_some={} draws={}",
+                retained_biz.is_some(),
+                biz_draws.len(),
+            );
+            session.world.ledgers.businesses[linked][0x6c] ^= 1;
+
+            // Trigger 3: building status/construction change (4661 -> 4654 draws, different draw count!)
+            let prev_h_prepared = renderer
+                .prepare_city(&prev_draws, prev_scene.camera, prev_scene.fog)
+                .unwrap();
+            let orig_h = session.world.buildings[b_slot][0x14];
+            session.world.buildings[b_slot][0x14] = orig_h.wrapping_add(1).max(1);
+            let t_w = Instant::now();
+            let loaded_h = inputs.inspect_fresh(&mut session, camera, &mut cache).unwrap();
+            let worker_h = t_w.elapsed();
+            let h_scene = loaded_h.full_scene();
+            let h_draws: Vec<_> = h_scene.draws.iter().map(|d| d.borrowed()).collect();
+            let t_pc = Instant::now();
+            let fresh_h = renderer
+                .prepare_city(&h_draws, h_scene.camera, h_scene.fog)
+                .unwrap();
+            let pc_h = t_pc.elapsed();
+            let t_pr = Instant::now();
+            let retained_h = renderer
+                .prepare_retaining(&h_draws, h_scene.camera, h_scene.fog, &prev_h_prepared, &prev_draws, &[])
+                .unwrap();
+            let pr_h = t_pr.elapsed();
+            if let Some(ref ret) = retained_h {
+                assert_eq!(
+                    renderer.fingerprint(ret).unwrap(),
+                    renderer.fingerprint(&fresh_h).unwrap(),
+                    "status_change retain fingerprint must match fresh prepare_city"
+                );
+                renderer.draw_prepared(&target_view, &depth_view, ret);
+                let ret_px = readback_rgba(&target_tex);
+                renderer.draw_prepared(&target_view, &depth_view, &fresh_h);
+                let fresh_px = readback_rgba(&target_tex);
+                assert_eq!(ret_px, fresh_px, "status_change retained pixels must equal fresh");
+            }
+            let mut cold_h_cache = SnapshotCache {
+                cold_extraction: true,
+                cold_static_assembly: true,
+                ..SnapshotCache::default()
+            };
+            let cold_h = inputs.inspect_fresh(&mut session, camera, &mut cold_h_cache).unwrap();
+            assert_eq!(
+                reframed_fp(h_scene),
+                reframed_fp(cold_h.full_scene()),
+                "status_change warm cached scene must be bit-identical to cold rebuild"
+            );
+            eprintln!(
+                "PROFILE status_change: worker={worker_h:?} prepare_city={pc_h:?} prepare_retaining={pr_h:?} retained_some={} draws={}->{}",
+                retained_h.is_some(),
+                prev_draws.len(),
+                h_draws.len(),
+            );
+            session.world.buildings[b_slot][0x14] = orig_h;
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

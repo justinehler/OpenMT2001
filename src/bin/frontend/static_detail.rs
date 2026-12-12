@@ -457,6 +457,221 @@ impl Resources {
             lighting,
         ))
     }
+
+    /// Cached variant of `draws_with_lighting`: caches each transformed and
+    /// shaded `(building, row)` static detail instance for the current hour so
+    /// 1-building rebuilds reuse unchanged building & fixed-structure details.
+    pub fn draws_with_lighting_cached(
+        &self,
+        instances: &[(&SceneBuilding, &RendererTemplate)],
+        suncols: &[u8],
+        hour: u32,
+        cache: &mut StaticDetailCache,
+    ) -> Result<LitDraws, String> {
+        if instances.is_empty() {
+            return Ok((Vec::new(), Vec::new(), Vec::new()));
+        }
+        if cache.hour != Some(hour) {
+            cache.instances.clear();
+            cache.hour = Some(hour);
+        }
+        let light = SunColors::parse(suncols)?.sample(hour, 0)?;
+        let palette = Palette::new(light.diffuse, light.ambient, light.diffuse, 0, light.scale);
+        let rgb = |value: u32| [16, 8, 0].map(|shift| ((value >> shift) & 255) as f32 / 255.);
+        let mut draws = self.surfaces.clone();
+        let category_base = draws.len();
+        draws.extend(self.surfaces.iter().cloned().map(|mut draw| {
+            draw.mode = SurfaceMode::StaticCutout;
+            draw
+        }));
+        let mut spans = Vec::new();
+        let mut lighting = Vec::new();
+        for &(building, row) in instances {
+            let fixed = building.spec.kind == openmt2001::city_structures::FIXED_KIND;
+            let key = StaticDetailInstanceKey {
+                center_bits: [building.center[0].to_bits(), building.center[1].to_bits()],
+                canonical_size: building.canonical_size,
+                angle_bits: building.angle.to_bits(),
+                mirror: building.mirror,
+                transposed: building.selected.transposed,
+                fixed,
+                descriptor: row.descriptor,
+                row: row.row,
+            };
+            let entry = if let Some(hit) = cache.instances.get(&key) {
+                std::sync::Arc::clone(hit)
+            } else {
+                let model = self
+                    .descriptor_models
+                    .get(&row.descriptor)
+                    .and_then(|&index| self.models.get(index))
+                    .ok_or("static draw received an unsupported descriptor")?;
+                if u32::from_le_bytes(row.row[..4].try_into().unwrap()) != 0 {
+                    return Err("static draw received an active row".into());
+                }
+                let pose = save_appearance::saved_detail_pose(building, row)?;
+                let scale: [f32; 3] = std::array::from_fn(|axis| {
+                    f32::from_le_bytes(row.row[24 + axis * 4..28 + axis * 4].try_into().unwrap())
+                });
+                if !scale
+                    .into_iter()
+                    .all(|component| component.is_finite() && component > 0.)
+                {
+                    return Err("static row has invalid native scale".into());
+                }
+                let native_matrix = [
+                    (pose.x_axis * scale[0]).truncate().to_array(),
+                    (pose.y_axis * scale[1]).truncate().to_array(),
+                    ((-pose.z_axis) * scale[2]).truncate().to_array(),
+                    pose.w_axis.truncate().to_array(),
+                ];
+                let transform = crate::people_scene::transform_from_matrix(native_matrix);
+                let sunlight = crate::people_scene::sunlight(native_matrix, light.direction);
+                let y_offset = if fixed {
+                    0.
+                } else {
+                    crate::category_distance::PASS3_Y_OFFSET
+                };
+                let mut parts = Vec::with_capacity(model.parts.len());
+                for part in &model.parts {
+                    let page = part.page + if fixed { 0 } else { category_base };
+                    if page >= draws.len() {
+                        return Err("static part page leaves original atlas".into());
+                    }
+                    let mut vertices = Vec::with_capacity(part.vertices.len());
+                    let mut specular = Vec::with_capacity(part.vertices.len());
+                    for (vertex, &normal) in part.vertices.iter().zip(&part.normals) {
+                        let position = transform.position([vertex[0], vertex[1], vertex[2]]);
+                        let shades = palette.shade_static_detail(normal, sunlight)?;
+                        let diffuse = rgb(shades[0]);
+                        vertices.push([
+                            position[0],
+                            position[1] + y_offset,
+                            position[2],
+                            diffuse[0],
+                            diffuse[1],
+                            diffuse[2],
+                            vertex[6],
+                            vertex[7],
+                        ]);
+                        specular.push(rgb(shades[1]));
+                    }
+                    if !vertices.is_empty() {
+                        parts.push(CachedStaticDetailPart {
+                            page,
+                            vertices,
+                            specular,
+                            normals: part.normals.clone(),
+                            matrix: native_matrix,
+                            view_specular: fixed,
+                            pivot_y: pose.w_axis.y + y_offset,
+                        });
+                    }
+                }
+                let built = std::sync::Arc::new(parts);
+                cache.instances.insert(key, std::sync::Arc::clone(&built));
+                built
+            };
+
+            for part in entry.iter() {
+                let draw = draws
+                    .get_mut(part.page)
+                    .ok_or("static part page leaves original atlas")?;
+                let start = draw.vertices.len();
+                draw.vertices.extend_from_slice(&part.vertices);
+                draw.specular
+                    .as_mut()
+                    .unwrap()
+                    .extend_from_slice(&part.specular);
+                lighting.push(ModelDetailLighting {
+                    draw: part.page,
+                    start,
+                    normals: part.normals.clone(),
+                    matrix: part.matrix,
+                    view_specular: part.view_specular,
+                });
+                spans.push((
+                    building.block_id,
+                    part.page,
+                    start..draw.vertices.len(),
+                    part.pivot_y,
+                ));
+            }
+        }
+        let mut indexed = draws
+            .into_iter()
+            .enumerate()
+            .filter(|(_, draw)| !draw.vertices.is_empty())
+            .collect::<Vec<_>>();
+        indexed.sort_by_key(|(_, draw)| u8::from(draw.mode != SurfaceMode::StaticOpaque));
+        let page_to_draw = indexed
+            .iter()
+            .enumerate()
+            .map(|(draw, (page, _))| (*page, draw))
+            .collect::<BTreeMap<_, _>>();
+        for inputs in &mut lighting {
+            inputs.draw = *page_to_draw
+                .get(&inputs.draw)
+                .ok_or("static lighting page has no draw")?;
+        }
+        let spans = spans
+            .into_iter()
+            .map(|(category, page, vertices, pivot_y)| {
+                Ok(DrawSpan {
+                    category,
+                    draw: *page_to_draw
+                        .get(&page)
+                        .ok_or("static detail page has no draw")?,
+                    vertices,
+                    pivot_y,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok((
+            indexed.into_iter().map(|(_, draw)| draw).collect(),
+            spans,
+            lighting,
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct StaticDetailInstanceKey {
+    center_bits: [u32; 2],
+    canonical_size: [u8; 2],
+    angle_bits: u32,
+    mirror: bool,
+    transposed: bool,
+    fixed: bool,
+    descriptor: u32,
+    row: [u8; 52],
+}
+
+struct CachedStaticDetailPart {
+    page: usize,
+    vertices: Vec<[f32; 8]>,
+    specular: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    matrix: [[f32; 3]; 4],
+    view_specular: bool,
+    pivot_y: f32,
+}
+
+/// Per-instance cache of transformed and shaded static TM details for one hour.
+#[derive(Default)]
+pub struct StaticDetailCache {
+    hour: Option<u32>,
+    instances: std::collections::HashMap<
+        StaticDetailInstanceKey,
+        std::sync::Arc<Vec<CachedStaticDetailPart>>,
+    >,
+}
+
+impl StaticDetailCache {
+    pub fn clear(&mut self) {
+        self.hour = None;
+        self.instances.clear();
+    }
 }
 
 #[cfg(test)]
