@@ -1779,6 +1779,8 @@ pub struct Intro {
     loading_skirmish: bool,
     refreshing_fresh: bool,
     refresh_retry: refresh::Retry,
+    /// Actor layers replaced this frame whose scene draws still await a rebuild.
+    actor_reframes: draw::world_sessions::ActorReframes,
     inspection: Option<Inspection>,
     audio_levels: crate::settings_menu::Levels,
     graphics_levels: crate::settings_menu::GraphicsLevels,
@@ -2303,6 +2305,7 @@ impl Intro {
             loading_skirmish: false,
             refreshing_fresh: false,
             refresh_retry: refresh::Retry::default(),
+            actor_reframes: Default::default(),
             inspection: None,
             camera_physical: camera_live::PhysicalInput::default(),
             pause_keys: pause_keys::Input::default(),
