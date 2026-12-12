@@ -239,6 +239,7 @@ impl Performance {
 struct ProcessRuntime {
     start_seed8fca84: Option<u32>,
     last_seed940834: u32,
+    live_player_rng_nodes: usize,
     performance: Performance,
     options: Options,
     network: Network,
@@ -334,6 +335,7 @@ pub(crate) fn startup_products(
     let mut runtime = ProcessRuntime {
         start_seed8fca84: None,
         last_seed940834: 0,
+        live_player_rng_nodes: 0,
         performance: Performance::constructor4b9140(),
         options,
         network: Network::constructor4e1290(),
@@ -522,6 +524,18 @@ impl Handle {
     pub fn last_city_seed(&self) -> Result<u32> {
         self.with(|r| Ok(r.last_seed940834))
     }
+    /// 0x4b9fa0 reseeds the global RNG registry before 0x4b9d40 -> 0x48ce00
+    /// destroys players left alive by an earlier city in this process (#1537).
+    /// Consuming the retained player-node count models that destroy step; the
+    /// new city records its own roster's nodes once constructed or restored.
+    pub fn reseed_city(&self, seed: u32) -> Result<crate::startup_rng::Snapshot> {
+        self.with(|r| {
+            let leftover = std::mem::take(&mut r.live_player_rng_nodes);
+            let startup = crate::startup_rng::Snapshot::from_seed_with_extra_nodes(seed, leftover);
+            r.last_seed940834 = startup.last_seed;
+            Ok(startup)
+        })
+    }
     /// 0x4b9fa0 reads the process seed before 0x4e5580 traverses the registry.
     /// The returned states are transferred to live owners by the constructor.
     pub fn reseed_connected_city(&self) -> Result<crate::startup_rng::Snapshot> {
@@ -530,9 +544,19 @@ impl Handle {
                 .start_seed8fca84
                 .take()
                 .ok_or(Error::SourceLoadOrderUnavailable)?;
-            let startup = crate::startup_rng::Snapshot::from_seed(seed);
+            let leftover = std::mem::take(&mut r.live_player_rng_nodes);
+            let startup = crate::startup_rng::Snapshot::from_seed_with_extra_nodes(seed, leftover);
             r.last_seed940834 = startup.last_seed;
             Ok(startup)
+        })
+    }
+    /// Record how many dynamic player RNG nodes the active city registered in
+    /// the global RNG list; 0x4ba1d0 leaves them linked until the next city's
+    /// 0x4b9d40 -> 0x48ce00 world reset (#1537).
+    pub fn set_live_player_rng_nodes(&self, count: usize) -> Result<()> {
+        self.with(|r| {
+            r.live_player_rng_nodes = count;
+            Ok(())
         })
     }
     pub fn source_fresh_world(&self) -> Result<()> {

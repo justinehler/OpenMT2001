@@ -1991,6 +1991,10 @@ impl<'data> Session<'data> {
                 .ok_or("Connected startup has no process seed owner")?
                 .reseed_connected_city()
                 .map_err(|e| e.to_string())?
+        } else if let Some(process) = &process {
+            process
+                .reseed_city(policy.seed)
+                .map_err(|e| e.to_string())?
         } else {
             crate::startup_rng::Snapshot::from_seed(policy.seed)
         };
@@ -2546,6 +2550,11 @@ impl<'data> Session<'data> {
         )?;
         let train_routes = input.transport_models.routes()?;
         if !load_mode {
+            if let Some(process) = &hooks.process {
+                process
+                    .set_live_player_rng_nodes(roster.manager.registered_rng_count())
+                    .map_err(|e| e.to_string())?;
+            }
             let accounts = roster.account_prefixes(&world.city)?;
             for _ in 0..=world.clock.hour() {
                 population.sample_history(&mut history, &world.city, &accounts, input.image)?;
