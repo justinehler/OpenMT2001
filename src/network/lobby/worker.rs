@@ -132,8 +132,8 @@ impl Cancellation {
         retire(self.owner, self.attempt);
     }
 }
-/// A peer the transport dropped because it stopped answering, as opposed to one
-/// that left or whose link closed.
+/// A peer that stopped answering: either still connected and waited on, or
+/// dropped once the transport's silence limit elapsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SilentPeer {
     pub name: Vec<u8>,
@@ -152,6 +152,7 @@ pub struct Handle {
     synchronization: ingress::Receiver<network::synchronization::Ingress>,
     host_lost: std::sync::Arc<AtomicBool>,
     silent: std::sync::Arc<std::sync::Mutex<Option<SilentPeer>>>,
+    waiting: std::sync::Arc<std::sync::Mutex<Option<SilentPeer>>>,
     failure: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 impl Handle {
@@ -217,6 +218,8 @@ impl Handle {
         let worker_host_lost = host_lost.clone();
         let silent = std::sync::Arc::new(std::sync::Mutex::new(None));
         let worker_silent = silent.clone();
+        let waiting = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let worker_waiting = waiting.clone();
         let failure = std::sync::Arc::new(std::sync::Mutex::new(None));
         let worker_failure = failure.clone();
         let (commands, actions) = mpsc::sync_channel(32);
@@ -240,6 +243,7 @@ impl Handle {
                         chat: &worker_chat,
                         host_lost: &worker_host_lost,
                         silent: &worker_silent,
+                        waiting: &worker_waiting,
                     },
                     &stopped,
                     Local {
@@ -276,16 +280,22 @@ impl Handle {
             synchronization,
             host_lost,
             silent,
+            waiting,
             failure,
         })
     }
-    /// The playing transport ended through an explicit leave or unrecoverable
-    /// authority loss. A successful promotion or resume keeps the city connected.
     /// The latest peer dropped for silence, if any: the player was not told by
     /// the game itself why they are gone.
     pub fn silent_peer(&self) -> Option<SilentPeer> {
         self.silent.lock().ok().and_then(|silent| silent.clone())
     }
+    /// A currently connected peer that has gone unanswered past the waiting
+    /// notice delay, cleared as soon as it answers again or disconnects.
+    pub fn waiting_peer(&self) -> Option<SilentPeer> {
+        self.waiting.lock().ok().and_then(|waiting| waiting.clone())
+    }
+    /// The playing transport ended through an explicit leave or unrecoverable
+    /// authority loss. A successful promotion or resume keeps the city connected.
     pub fn host_lost(&self) -> bool {
         self.host_lost.load(Ordering::Relaxed)
     }
@@ -599,6 +609,14 @@ fn session(owner: &Owner, attempt: Attempt) -> Result<[u8; 16], String> {
     state.attempt(attempt).map_err(|e| e.to_string())?;
     state.session.ok_or_else(|| "Session has closed.".into())
 }
+struct ClearWaiting<'a>(&'a std::sync::Mutex<Option<SilentPeer>>);
+impl Drop for ClearWaiting<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut waiting) = self.0.lock() {
+            *waiting = None;
+        }
+    }
+}
 struct Publications<'a> {
     lobby: &'a SyncSender<Update>,
     gameplay: &'a ingress::Sender<network::commands::Gameplay>,
@@ -606,6 +624,7 @@ struct Publications<'a> {
     chat: &'a std::sync::Mutex<network::chat::Display>,
     host_lost: &'a AtomicBool,
     silent: &'a std::sync::Mutex<Option<SilentPeer>>,
+    waiting: &'a std::sync::Mutex<Option<SilentPeer>>,
 }
 /// This peer's own limits and files.
 struct Local<'a> {
@@ -645,7 +664,10 @@ fn run(
         chat,
         host_lost,
         silent,
+        waiting,
     } = publications;
+    let _clear_waiting = ClearWaiting(waiting);
+    let mut published_waiting: Option<SilentPeer> = None;
     let Local {
         network_timeout,
         scripts,
@@ -1253,6 +1275,9 @@ fn run(
                             // NetworkFinalize drops the Handle at its due tick.
                             // Returning now would retire the owner before the
                             // simulation can consume the removal and its grant.
+                            if let Ok(mut waiting) = waiting.lock() {
+                                *waiting = None;
+                            }
                             wait_for_drop(cancel);
                             return Ok(());
                         }
@@ -1284,6 +1309,9 @@ fn run(
                                  responding while the host was replaced."
                             );
                             host_lost.store(true, Ordering::Relaxed);
+                            if let Ok(mut waiting) = waiting.lock() {
+                                *waiting = None;
+                            }
                             // The city still plays out its granted ticks and
                             // their state samples before it drops the Handle.
                             wait_for_drop(cancel);
@@ -1332,6 +1360,29 @@ fn run(
                     }
                 }
             }
+        }
+        let next_waiting = if committed && !promoting {
+            owner
+                .waiting_peer(attempt)
+                .filter(|&slot| peers[usize::from(slot)].is_some())
+                .map(|slot| SilentPeer {
+                    name: snapshot
+                        .as_ref()
+                        .and_then(|roster| {
+                            let row = roster.local_row(slot)?;
+                            Some(roster.rows[row].player.name.clone())
+                        })
+                        .unwrap_or_default(),
+                    was_host: slot == authority,
+                })
+        } else {
+            None
+        };
+        if next_waiting != published_waiting {
+            if let Ok(mut slot) = waiting.lock() {
+                *slot = next_waiting.clone();
+            }
+            published_waiting = next_waiting;
         }
         if removed {
             owner.retire(attempt).map_err(|e| e.to_string())?;

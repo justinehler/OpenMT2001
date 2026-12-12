@@ -66,8 +66,8 @@ pub struct Status {
     pub end_presentation: Vec<camera_bridge::EndEffect>,
     pub direct_end_pending: bool,
     pub autosave: Option<openmt2001::save_menu::AutosaveStatus>,
-    /// The banner for a peer the network dropped for silence: who, that the
-    /// shared game ended, and what happens next.
+    /// Connection-status banner: either waiting on an unanswered peer after a
+    /// few seconds of silence, or the notice once the peer is dropped.
     pub connection_lost: Option<[String; 3]>,
     pub time_display: openmt2001::time_panel::DisplayState,
     pub cash_arrow: openmt2001::cash_arrow::State,
@@ -1822,17 +1822,24 @@ impl Host {
             direct_end_pending: self.direct_end_pending(),
             end_presentation: self.direct_end.take_presentation(),
             autosave: self.autosave_status.clone(),
-            connection_lost: session
-                .connected
-                .as_ref()
-                .and_then(|link| link.worker.silent_peer())
-                .map(|peer| {
-                    openmt2001::engine_wording::silent_peer_lines(
+            connection_lost: session.connected.as_ref().and_then(|link| {
+                let limit = openmt2001::network::transport::SILENCE_LIMIT.as_secs();
+                if let Some(peer) = link.worker.waiting_peer() {
+                    Some(openmt2001::engine_wording::waiting_for_peer_lines(
                         &peer.name,
                         peer.was_host,
-                        openmt2001::network::transport::SILENCE_LIMIT.as_secs(),
-                    )
-                }),
+                        limit,
+                    ))
+                } else {
+                    link.worker.silent_peer().map(|peer| {
+                        openmt2001::engine_wording::silent_peer_lines(
+                            &peer.name,
+                            peer.was_host,
+                            limit,
+                        )
+                    })
+                }
+            }),
             time_display,
             cash_arrow: self.cash_arrow,
             window_texture: session.window_texture.pending(),
