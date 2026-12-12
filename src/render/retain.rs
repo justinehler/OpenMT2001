@@ -49,14 +49,26 @@ fn same_structure(before: &TexturedDraw<'_>, after: &TexturedDraw<'_>) -> bool {
         }
 }
 
+fn slice_eq<T: PartialEq>(a: &[T], b: &[T]) -> bool {
+    a.len() == b.len() && (std::ptr::eq(a.as_ptr(), b.as_ptr()) || a == b)
+}
+
+fn opt_slice_eq<T: PartialEq>(a: Option<&[T]>, b: Option<&[T]>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => slice_eq(a, b),
+        _ => false,
+    }
+}
+
 /// Every per-vertex input of `expand_vertices` is equal.
 fn same_vertices(before: &TexturedDraw<'_>, after: &TexturedDraw<'_>) -> bool {
-    before.vertices == after.vertices
-        && before.specular == after.specular
-        && before.diffuse_alpha == after.diffuse_alpha
-        && before.light_keys == after.light_keys
+    slice_eq(before.vertices, after.vertices)
+        && opt_slice_eq(before.specular, after.specular)
+        && opt_slice_eq(before.diffuse_alpha, after.diffuse_alpha)
+        && opt_slice_eq(before.light_keys, after.light_keys)
         && match (&before.secondary, &after.secondary) {
-            (Some(a), Some(b)) => a.uv == b.uv && a.diffuse_alpha == b.diffuse_alpha,
+            (Some(a), Some(b)) => slice_eq(a.uv, b.uv) && a.diffuse_alpha == b.diffuse_alpha,
             _ => true,
         }
 }
@@ -111,16 +123,28 @@ impl Renderer {
         }
         // Draws sharing a camera slot (`prepare_city`) must agree on the bytes
         // written to that slot; otherwise fall back to a fresh prepare.
-        let mut wanted: HashMap<u64, [f32; 24]> = HashMap::new();
+        let mut wanted: Vec<(u64, [f32; 24])> = Vec::new();
+        let mut last_cam: Option<(SurfaceMode, [f32; 16], [f32; 24])> = None;
         for (old, after) in previous.draws.iter().zip(draws) {
             if old.shared_camera {
-                let values =
-                    camera_uniform(after.mode, after.view_projection.unwrap_or(camera), fog)?;
-                if wanted
-                    .insert(old.camera_offset, values)
-                    .is_some_and(|other| other != values)
+                let cam = after.view_projection.unwrap_or(camera);
+                let values = match last_cam {
+                    Some((mode, prev_cam, vals)) if mode == after.mode && prev_cam == cam => vals,
+                    _ => {
+                        let vals = camera_uniform(after.mode, cam, fog)?;
+                        last_cam = Some((after.mode, cam, vals));
+                        vals
+                    }
+                };
+                if let Some((_, existing)) = wanted
+                    .iter()
+                    .find(|(offset, _)| *offset == old.camera_offset)
                 {
-                    return Ok(None);
+                    if *existing != values {
+                        return Ok(None);
+                    }
+                } else {
+                    wanted.push((old.camera_offset, values));
                 }
             }
         }
@@ -130,7 +154,7 @@ impl Renderer {
                 *flag = true;
             }
         }
-        let mut bind_cache = previous.bind_cache.clone();
+        let mut bind_cache = Arc::clone(&previous.bind_cache);
         let mut kept = Vec::with_capacity(count);
         let mut updates = Vec::new();
         for (index, (old, (before, after))) in previous

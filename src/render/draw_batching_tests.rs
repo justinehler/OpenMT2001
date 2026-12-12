@@ -154,7 +154,7 @@ fn layout_order_groups_disjoint_triangles_and_preserves_close_and_barrier_order(
             vertices: &tri_c,
         },
     ];
-    let order = layout_order(&keys, STATE_SORT_MARGIN, STATE_SORT_CELL);
+    let order = layout_order(&keys, STATE_SORT_MARGIN);
     assert_eq!(
         order,
         vec![0, 2, 1],
@@ -188,7 +188,7 @@ fn layout_order_groups_disjoint_triangles_and_preserves_close_and_barrier_order(
         },
     ];
     assert_eq!(
-        layout_order(&coplanar, STATE_SORT_MARGIN, STATE_SORT_CELL),
+        layout_order(&coplanar, STATE_SORT_MARGIN),
         vec![0, 1, 2],
         "coplanar draws must keep exact scene order"
     );
@@ -215,7 +215,7 @@ fn layout_order_groups_disjoint_triangles_and_preserves_close_and_barrier_order(
         },
     ];
     assert_eq!(
-        layout_order(&barrier, STATE_SORT_MARGIN, STATE_SORT_CELL),
+        layout_order(&barrier, STATE_SORT_MARGIN),
         vec![0, 1, 2],
         "opaque draw must never cross a blended barrier"
     );
@@ -558,4 +558,165 @@ fn degenerate_and_identity_scaled_detail_updates_keep_coalescing() {
         )
         .unwrap();
     assert!(!city.draws[2].state_sorted);
+}
+
+#[test]
+fn close_cross_state_pairs_matches_bruteforce_bvh_and_huge_triangles() {
+    let mut state: u64 = 0x517c_c1b7_2722_0a95;
+    let mut next_f32 = || -> f32 {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((state >> 40) as f32) / ((1u32 << 24) as f32)
+    };
+    let make_tri = |x: f32, y: f32, z: f32, dx: f32, dy: f32, dz: f32| -> [[f32; 8]; 3] {
+        [
+            [x, y, z, 1., 1., 1., 0., 0.],
+            [x + dx, y, z + dz, 1., 1., 1., 1., 0.],
+            [x, y + dy, z, 1., 1., 1., 0., 1.],
+        ]
+    };
+
+    // Build 28 draws across 5 states with:
+    // - multi-level BVH meshes (up to 40 triangles each),
+    // - huge triangles spanning the scene,
+    // - single-triangle draws (fast-path),
+    // - degenerate triangles mixed in and an all-degenerate draw.
+    let mut meshes: Vec<Vec<[f32; 8]>> = Vec::new();
+    let mut groups: Vec<usize> = Vec::new();
+    for d in 0..28usize {
+        let mut verts = Vec::new();
+        if d == 3 {
+            // All-degenerate draw.
+            verts.extend_from_slice(&[
+                [1., 1., 1., 1., 1., 1., 0., 0.],
+                [1., 1., 1., 1., 1., 1., 0., 0.],
+                [2., 2., 2., 1., 1., 1., 0., 0.],
+            ]);
+        } else if d == 7 || d == 19 {
+            // Single non-degenerate triangle draw.
+            let x = (d as f32) * 1.5;
+            verts.extend_from_slice(&make_tri(x, 0., 0., 1.2, 1.2, 0.5));
+        } else {
+            let tri_count = if d % 4 == 0 { 36 } else { 14 };
+            let ox = next_f32() * 30.0;
+            let oy = next_f32() * 8.0;
+            let oz = next_f32() * 30.0;
+            for t in 0..tri_count {
+                if t % 7 == 0 {
+                    // Interleaved degenerate triangle.
+                    verts.extend_from_slice(&[
+                        [ox, oy, oz, 1., 1., 1., 0., 0.],
+                        [ox, oy, oz, 1., 1., 1., 0., 0.],
+                        [ox + 5., oy, oz, 1., 1., 1., 0., 0.],
+                    ]);
+                } else {
+                    let x = ox + next_f32() * 12.0;
+                    let y = oy + next_f32() * 4.0;
+                    let z = oz + next_f32() * 12.0;
+                    verts.extend_from_slice(&make_tri(x, y, z, 1.5, 1.0, 1.5));
+                }
+            }
+            if d == 0 || d == 12 {
+                // Huge ground triangle spanning the whole test volume.
+                verts.extend_from_slice(&make_tri(-20., 0.1, -20., 80., 0.1, 80.));
+            }
+        }
+        meshes.push(verts);
+        groups.push(d % 5);
+    }
+
+    let keys: Vec<LayoutKey<'_>> = meshes
+        .iter()
+        .enumerate()
+        .map(|(i, verts)| LayoutKey {
+            opaque: true,
+            mode: if i % 2 == 0 {
+                SurfaceMode::StaticOpaque
+            } else {
+                SurfaceMode::FacadeOpaque
+            },
+            bind_id: (groups[i] + 1) as u64,
+            vertices: verts,
+        })
+        .collect();
+    let run: Vec<usize> = (0..keys.len()).collect();
+    let actual = close_cross_state_pairs(&keys, &run, &groups, STATE_SORT_MARGIN);
+
+    // Brute-force O(T^2) reference.
+    let tri_boxes: Vec<Vec<[[f32; 3]; 2]>> = meshes
+        .iter()
+        .map(|verts| {
+            verts
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|tri| {
+                    tri[0][..3] != tri[1][..3]
+                        && tri[1][..3] != tri[2][..3]
+                        && tri[0][..3] != tri[2][..3]
+                })
+                .map(|tri| {
+                    [
+                        [
+                            tri[0][0].min(tri[1][0]).min(tri[2][0]) - STATE_SORT_MARGIN,
+                            tri[0][1].min(tri[1][1]).min(tri[2][1]) - STATE_SORT_MARGIN,
+                            tri[0][2].min(tri[1][2]).min(tri[2][2]) - STATE_SORT_MARGIN,
+                        ],
+                        [
+                            tri[0][0].max(tri[1][0]).max(tri[2][0]) + STATE_SORT_MARGIN,
+                            tri[0][1].max(tri[1][1]).max(tri[2][1]) + STATE_SORT_MARGIN,
+                            tri[0][2].max(tri[1][2]).max(tri[2][2]) + STATE_SORT_MARGIN,
+                        ],
+                    ]
+                })
+                .collect()
+        })
+        .collect();
+    let mut expected = Vec::new();
+    for a in 0..meshes.len() {
+        for b in (a + 1)..meshes.len() {
+            if groups[a] == groups[b] {
+                continue;
+            }
+            if tri_boxes[a]
+                .iter()
+                .any(|ba| tri_boxes[b].iter().any(|bb| boxes_overlap(ba, bb)))
+            {
+                expected.push((a as u32, b as u32));
+            }
+        }
+    }
+    assert_eq!(
+        actual, expected,
+        "BVH cross-state conflict detection must match brute-force exactly"
+    );
+
+    // Conflict-free fast path in schedule_opaque_run chains matching modes
+    // and preserves per-state scene order.
+    let far: Vec<Vec<[f32; 8]>> = (0..6)
+        .map(|i| make_tri((i as f32) * 20.0, 0., 0., 1., 1., 1.).to_vec())
+        .collect();
+    let modes = [
+        SurfaceMode::StaticOpaque,
+        SurfaceMode::FacadeOpaque,
+        SurfaceMode::StaticOpaque,
+        SurfaceMode::FacadeOpaque,
+        SurfaceMode::StaticOpaque,
+        SurfaceMode::FacadeOpaque,
+    ];
+    let binds = [1u64, 2, 3, 2, 1, 4];
+    let disjoint: Vec<LayoutKey<'_>> = (0..6)
+        .map(|i| LayoutKey {
+            opaque: true,
+            mode: modes[i],
+            bind_id: binds[i],
+            vertices: &far[i],
+        })
+        .collect();
+    assert_eq!(
+        layout_order(&disjoint, STATE_SORT_MARGIN),
+        vec![0, 4, 2, 1, 3, 5],
+        "conflict-free run must group states and chain matching pipeline modes"
+    );
 }

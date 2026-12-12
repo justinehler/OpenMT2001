@@ -48,11 +48,26 @@ fn content_hash(bytes: &[u8]) -> u64 {
 }
 struct CachedTexture {
     key: (u32, u32, bool, bool, u64),
-    source_hint: usize,
+    source_hints: [usize; 8],
+    source_hint_next: u8,
     rgba: Arc<[u8]>,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     resident_bytes: usize,
+}
+
+impl CachedTexture {
+    fn has_hint(&self, ptr: usize) -> bool {
+        self.source_hints.contains(&ptr)
+    }
+
+    fn record_hint(&mut self, ptr: usize) {
+        if !self.has_hint(ptr) {
+            let slot = (self.source_hint_next as usize) & 7;
+            self.source_hints[slot] = ptr;
+            self.source_hint_next = self.source_hint_next.wrapping_add(1);
+        }
+    }
 }
 #[derive(Default)]
 struct TextureCache {
@@ -403,6 +418,12 @@ type Bound = (wgpu::BindGroup, u64);
 #[allow(clippy::mutable_key_type)]
 struct BindCache(HashMap<BindKey, Bound>);
 
+/// Per-`prepare_with` memoization key for immutably borrowed texture slices:
+/// `(rgba_ptr, rgba_len, width, height, mipmaps, mmpx, is_facade_window)`.
+/// Valid only within one `prepare_with` call while all `&[u8]` slices remain borrowed.
+type TextureSliceKey = (usize, usize, u32, u32, bool, bool, bool);
+type TextureSliceMemo = HashMap<TextureSliceKey, (wgpu::Texture, wgpu::TextureView)>;
+
 static NEXT_BIND_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 fn new_bind_id() -> u64 {
@@ -419,8 +440,9 @@ pub struct PreparedScene {
     light_table: Option<GpuLightTable>,
     /// Shared bind-group cache for `prepare_city` scenes (keyed on this
     /// scene's shared camera buffer), reused across dynamic facade rebinds and
-    /// newly populated empty draws.
-    bind_cache: BindCache,
+    /// newly populated empty draws. Copy-on-write via `Arc` so unchanged
+    /// `prepare_retaining` snapshots avoid cloning the map.
+    bind_cache: Arc<BindCache>,
 }
 
 impl PreparedScene {
@@ -708,11 +730,71 @@ fn refresh_layout_state(surface: &mut GpuDraw, mode: SurfaceMode, vertices: &[[f
         && (sum - surface.original_y_sum).abs() <= sum_tol;
 }
 
+/// Precomputed vertex geometry metadata collected in one pass during `prepare_with`.
+#[derive(Clone, Copy, Default)]
+struct DrawGeometryMeta {
+    all_finite: bool,
+    degenerate: bool,
+    xz_hash: u64,
+    y_bounds: [f32; 2],
+    y_sum: f64,
+}
+
+fn analyze_draw_geometry(
+    mode: SurfaceMode,
+    vertices: &[[f32; 8]],
+    need_layout_sig: bool,
+) -> DrawGeometryMeta {
+    if vertices.is_empty() {
+        return DrawGeometryMeta {
+            all_finite: true,
+            degenerate: false,
+            xz_hash: 0,
+            y_bounds: [0., 0.],
+            y_sum: 0.0,
+        };
+    }
+    let degenerate = all_degenerate_triangles(mode, vertices);
+    if !need_layout_sig {
+        return DrawGeometryMeta {
+            all_finite: false,
+            degenerate,
+            xz_hash: 0,
+            y_bounds: [0., 0.],
+            y_sum: 0.0,
+        };
+    }
+    const MUL: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut state = (vertices.len() as u64).wrapping_mul(MUL);
+    let mut low = f32::MAX;
+    let mut high = f32::MIN;
+    let mut sum = 0.0f64;
+    let mut all_finite = true;
+    for v in vertices {
+        let (x, y, z) = (v[0], v[1], v[2]);
+        all_finite &= x.is_finite() && y.is_finite() && z.is_finite();
+        let xz = u64::from(x.to_bits()) | (u64::from(z.to_bits()) << 32);
+        state = (state.rotate_left(19) ^ xz).wrapping_mul(MUL);
+        low = low.min(y);
+        high = high.max(y);
+        sum += f64::from(y);
+    }
+    let y_bounds = if low <= high { [low, high] } else { [0., 0.] };
+    DrawGeometryMeta {
+        all_finite,
+        degenerate,
+        xz_hash: state ^ (state >> 31),
+        y_bounds,
+        y_sum: sum,
+    }
+}
+
 /// Half-margin added around each triangle's 3D bounding box when checking
 /// whether two opaque draws could have coplanar or touching surfaces.
 const STATE_SORT_MARGIN: f32 = 0.25;
-const STATE_SORT_CELL: f32 = 8.0;
-const STATE_SORT_CELLS_PER_TRIANGLE: i64 = 256;
+const BVH_LEAF_SIZE: usize = 4;
+
+type Aabb = [[f32; 3]; 2];
 
 struct LayoutKey<'a> {
     opaque: bool,
@@ -721,13 +803,226 @@ struct LayoutKey<'a> {
     vertices: &'a [[f32; 8]],
 }
 
-fn boxes_overlap(a: &[[f32; 3]; 2], b: &[[f32; 3]; 2]) -> bool {
+#[inline]
+fn boxes_overlap(a: &Aabb, b: &Aabb) -> bool {
     a[0][0] <= b[1][0]
         && b[0][0] <= a[1][0]
         && a[0][1] <= b[1][1]
         && b[0][1] <= a[1][1]
         && a[0][2] <= b[1][2]
         && b[0][2] <= a[1][2]
+}
+
+#[inline]
+fn box_extent_sum(b: &Aabb) -> f32 {
+    (b[1][0] - b[0][0]) + (b[1][1] - b[0][1]) + (b[1][2] - b[0][2])
+}
+
+#[derive(Clone, Copy)]
+struct BvhNode {
+    bbox: Aabb,
+    /// When `count > 0`, leaf covering `all_tris[first..first + count]`.
+    /// When `count == 0`, internal node with left child `node_idx + 1` and right child `first`.
+    first: u32,
+    count: u32,
+}
+
+fn build_bvh_node(tris: &mut [Aabb], first: u32, depth: u32, nodes: &mut Vec<BvhNode>) {
+    let first_box = tris[0];
+    let mut bmin = first_box[0];
+    let mut bmax = first_box[1];
+    let count = tris.len();
+    if count <= BVH_LEAF_SIZE {
+        for b in &tris[1..] {
+            bmin[0] = bmin[0].min(b[0][0]);
+            bmin[1] = bmin[1].min(b[0][1]);
+            bmin[2] = bmin[2].min(b[0][2]);
+            bmax[0] = bmax[0].max(b[1][0]);
+            bmax[1] = bmax[1].max(b[1][1]);
+            bmax[2] = bmax[2].max(b[1][2]);
+        }
+        nodes.push(BvhNode {
+            bbox: [bmin, bmax],
+            first,
+            count: count as u32,
+        });
+        return;
+    }
+    let mut cmin = [bmin[0] + bmax[0], bmin[1] + bmax[1], bmin[2] + bmax[2]];
+    let mut cmax = cmin;
+    for b in &tris[1..] {
+        bmin[0] = bmin[0].min(b[0][0]);
+        bmin[1] = bmin[1].min(b[0][1]);
+        bmin[2] = bmin[2].min(b[0][2]);
+        bmax[0] = bmax[0].max(b[1][0]);
+        bmax[1] = bmax[1].max(b[1][1]);
+        bmax[2] = bmax[2].max(b[1][2]);
+        let cx = b[0][0] + b[1][0];
+        let cy = b[0][1] + b[1][1];
+        let cz = b[0][2] + b[1][2];
+        cmin[0] = cmin[0].min(cx);
+        cmin[1] = cmin[1].min(cy);
+        cmin[2] = cmin[2].min(cz);
+        cmax[0] = cmax[0].max(cx);
+        cmax[1] = cmax[1].max(cy);
+        cmax[2] = cmax[2].max(cz);
+    }
+    let bbox = [bmin, bmax];
+    let mid = if depth >= 40 {
+        count / 2
+    } else {
+        let ext = [cmax[0] - cmin[0], cmax[1] - cmin[1], cmax[2] - cmin[2]];
+        let axis = if ext[0] >= ext[1] && ext[0] >= ext[2] {
+            0
+        } else if ext[1] >= ext[2] {
+            1
+        } else {
+            2
+        };
+        if ext[axis] > 0.0 {
+            let split_val = 0.5 * (cmin[axis] + cmax[axis]);
+            let mut i = 0;
+            let mut j = count;
+            while i < j {
+                if tris[i][0][axis] + tris[i][1][axis] < split_val {
+                    i += 1;
+                } else {
+                    j -= 1;
+                    tris.swap(i, j);
+                }
+            }
+            if i == 0 || i == count { count / 2 } else { i }
+        } else {
+            count / 2
+        }
+    };
+    let node_idx = nodes.len();
+    nodes.push(BvhNode {
+        bbox,
+        first: 0,
+        count: 0,
+    });
+    let (left, right) = tris.split_at_mut(mid);
+    build_bvh_node(left, first, depth + 1, nodes);
+    let right_idx = nodes.len() as u32;
+    nodes[node_idx].first = right_idx;
+    build_bvh_node(right, first + mid as u32, depth + 1, nodes);
+}
+
+fn bvhs_overlap(
+    tris: &[Aabb],
+    nodes: &[BvhNode],
+    root_a: u32,
+    root_b: u32,
+    overflow_stack: &mut Vec<(u32, u32)>,
+) -> bool {
+    let na0 = &nodes[root_a as usize];
+    let nb0 = &nodes[root_b as usize];
+    if na0.count > 0 && nb0.count > 0 {
+        let ta = &tris[na0.first as usize..(na0.first + na0.count) as usize];
+        let tb = &tris[nb0.first as usize..(nb0.first + nb0.count) as usize];
+        for ba in ta {
+            if !boxes_overlap(ba, &nb0.bbox) {
+                continue;
+            }
+            for bb in tb {
+                if boxes_overlap(ba, bb) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    let mut local = [(0u32, 0u32); 64];
+    let mut top = 1usize;
+    local[0] = (root_a, root_b);
+    overflow_stack.clear();
+
+    #[inline]
+    fn push_pair(
+        local: &mut [(u32, u32); 64],
+        top: &mut usize,
+        overflow: &mut Vec<(u32, u32)>,
+        pair: (u32, u32),
+    ) {
+        if *top < local.len() {
+            local[*top] = pair;
+            *top += 1;
+        } else {
+            overflow.push(pair);
+        }
+    }
+
+    loop {
+        let (ia, ib) = if let Some(pair) = overflow_stack.pop() {
+            pair
+        } else if top > 0 {
+            top -= 1;
+            local[top]
+        } else {
+            return false;
+        };
+        let na = &nodes[ia as usize];
+        let nb = &nodes[ib as usize];
+        match (na.count > 0, nb.count > 0) {
+            (true, true) => {
+                let ta = &tris[na.first as usize..(na.first + na.count) as usize];
+                let tb = &tris[nb.first as usize..(nb.first + nb.count) as usize];
+                for ba in ta {
+                    if !boxes_overlap(ba, &nb.bbox) {
+                        continue;
+                    }
+                    for bb in tb {
+                        if boxes_overlap(ba, bb) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            (true, false) => {
+                let right = nb.first;
+                if boxes_overlap(&na.bbox, &nodes[right as usize].bbox) {
+                    push_pair(&mut local, &mut top, overflow_stack, (ia, right));
+                }
+                let left = ib + 1;
+                if boxes_overlap(&na.bbox, &nodes[left as usize].bbox) {
+                    push_pair(&mut local, &mut top, overflow_stack, (ia, left));
+                }
+            }
+            (false, true) => {
+                let right = na.first;
+                if boxes_overlap(&nodes[right as usize].bbox, &nb.bbox) {
+                    push_pair(&mut local, &mut top, overflow_stack, (right, ib));
+                }
+                let left = ia + 1;
+                if boxes_overlap(&nodes[left as usize].bbox, &nb.bbox) {
+                    push_pair(&mut local, &mut top, overflow_stack, (left, ib));
+                }
+            }
+            (false, false) => {
+                if box_extent_sum(&na.bbox) >= box_extent_sum(&nb.bbox) {
+                    let right = na.first;
+                    if boxes_overlap(&nodes[right as usize].bbox, &nb.bbox) {
+                        push_pair(&mut local, &mut top, overflow_stack, (right, ib));
+                    }
+                    let left = ia + 1;
+                    if boxes_overlap(&nodes[left as usize].bbox, &nb.bbox) {
+                        push_pair(&mut local, &mut top, overflow_stack, (left, ib));
+                    }
+                } else {
+                    let right = nb.first;
+                    if boxes_overlap(&na.bbox, &nodes[right as usize].bbox) {
+                        push_pair(&mut local, &mut top, overflow_stack, (ia, right));
+                    }
+                    let left = ib + 1;
+                    if boxes_overlap(&na.bbox, &nodes[left as usize].bbox) {
+                        push_pair(&mut local, &mut top, overflow_stack, (ia, left));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Coplanar-safe draw order for a scene's non-empty draws.
@@ -738,41 +1033,58 @@ fn boxes_overlap(a: &[[f32; 3]; 2], b: &[[f32; 3]; 2]) -> bool {
 /// - any two draws of the same state, and
 /// - any two draws of different states that have a pair of non-degenerate
 ///   triangles whose 3D bounding boxes overlap within `2 * margin`.
-fn layout_order(keys: &[LayoutKey<'_>], margin: f32, cell: f32) -> Vec<usize> {
+fn layout_order(keys: &[LayoutKey<'_>], margin: f32) -> Vec<usize> {
     let mut out = Vec::with_capacity(keys.len());
     let mut run = Vec::new();
     for (position, key) in keys.iter().enumerate() {
         if key.opaque {
             run.push(position);
         } else {
-            out.extend(schedule_opaque_run(keys, &run, margin, cell));
+            out.extend(schedule_opaque_run(keys, &run, margin));
             run.clear();
             out.push(position);
         }
     }
-    out.extend(schedule_opaque_run(keys, &run, margin, cell));
+    out.extend(schedule_opaque_run(keys, &run, margin));
     out
 }
 
 /// Find every cross-state draw pair `(a, b)` (`a < b`) in `run` that has at
 /// least one pair of non-degenerate triangles whose expanded 3D AABBs overlap.
+///
+/// Extracts expanded triangle AABBs into one flat array while computing draw
+/// bounds, runs draw-level sweep-and-prune on `min_x` to emit each overlapping
+/// cross-state draw pair once, then lazily builds compact per-draw BVHs inside
+/// one flat node array only for draws with at least one overlapping neighbour
+/// and runs exact dual-tree overlap tests.
 fn close_cross_state_pairs(
     keys: &[LayoutKey<'_>],
     run: &[usize],
     group: &[usize],
     margin: f32,
-    cell: f32,
 ) -> Vec<(u32, u32)> {
-    let cell_of = |v: f32| (v / cell).floor() as i64;
-    let mut tri_boxes: Vec<Vec<[[f32; 3]; 2]>> = Vec::with_capacity(run.len());
-    let mut draw_boxes: Vec<Option<[[f32; 3]; 2]>> = Vec::with_capacity(run.len());
-    let mut filed: Vec<(u64, u32, u32)> = Vec::new();
-    let mut huge: Vec<(u32, [[f32; 3]; 2])> = Vec::new();
+    #[derive(Clone, Copy)]
+    struct SweepBox {
+        min_x: f32,
+        max_x: f32,
+        min_y: f32,
+        max_y: f32,
+        min_z: f32,
+        max_z: f32,
+        idx: u32,
+        group: u32,
+    }
+
+    let total_tri_cap: usize = run.iter().map(|&p| keys[p].vertices.len() / 3).sum();
+    let mut all_tris: Vec<Aabb> = Vec::with_capacity(total_tri_cap);
+    let mut tri_ranges: Vec<(u32, u32)> = Vec::with_capacity(run.len());
+    let mut active: Vec<SweepBox> = Vec::with_capacity(run.len());
 
     for (i, &p) in run.iter().enumerate() {
         let verts = keys[p].vertices;
-        let mut tris = Vec::with_capacity(verts.len() / 3);
-        let mut whole: Option<[[f32; 3]; 2]> = None;
+        let start = all_tris.len() as u32;
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
         for tri in verts.as_chunks::<3>().0 {
             if tri[0][..3] == tri[1][..3]
                 || tri[1][..3] == tri[2][..3]
@@ -780,136 +1092,102 @@ fn close_cross_state_pairs(
             {
                 continue;
             }
-            let low = [
+            let tlo = [
                 tri[0][0].min(tri[1][0]).min(tri[2][0]) - margin,
                 tri[0][1].min(tri[1][1]).min(tri[2][1]) - margin,
                 tri[0][2].min(tri[1][2]).min(tri[2][2]) - margin,
             ];
-            let high = [
+            let thi = [
                 tri[0][0].max(tri[1][0]).max(tri[2][0]) + margin,
                 tri[0][1].max(tri[1][1]).max(tri[2][1]) + margin,
                 tri[0][2].max(tri[1][2]).max(tri[2][2]) + margin,
             ];
-            let tbox = [low, high];
-            whole = Some(match whole {
-                None => tbox,
-                Some([wlow, whigh]) => [
-                    [
-                        wlow[0].min(low[0]),
-                        wlow[1].min(low[1]),
-                        wlow[2].min(low[2]),
-                    ],
-                    [
-                        whigh[0].max(high[0]),
-                        whigh[1].max(high[1]),
-                        whigh[2].max(high[2]),
-                    ],
-                ],
+            lo[0] = lo[0].min(tlo[0]);
+            lo[1] = lo[1].min(tlo[1]);
+            lo[2] = lo[2].min(tlo[2]);
+            hi[0] = hi[0].max(thi[0]);
+            hi[1] = hi[1].max(thi[1]);
+            hi[2] = hi[2].max(thi[2]);
+            all_tris.push([tlo, thi]);
+        }
+        let count = all_tris.len() as u32 - start;
+        tri_ranges.push((start, count));
+        if count > 0 {
+            active.push(SweepBox {
+                min_x: lo[0],
+                max_x: hi[0],
+                min_y: lo[1],
+                max_y: hi[1],
+                min_z: lo[2],
+                max_z: hi[2],
+                idx: i as u32,
+                group: group[i] as u32,
             });
-            let tri_idx = tris.len() as u32;
-            tris.push(tbox);
-            let rx = (cell_of(low[0]), cell_of(high[0]));
-            let ry = (cell_of(low[1]), cell_of(high[1]));
-            let rz = (cell_of(low[2]), cell_of(high[2]));
-            let span = (rx.1 - rx.0 + 1)
-                .saturating_mul(ry.1 - ry.0 + 1)
-                .saturating_mul(rz.1 - rz.0 + 1);
-            if span > STATE_SORT_CELLS_PER_TRIANGLE {
-                huge.push((i as u32, tbox));
-                continue;
-            }
-            for x in rx.0..=rx.1 {
-                for y in ry.0..=ry.1 {
-                    for z in rz.0..=rz.1 {
-                        let key = (((x + (1 << 20)) as u64 & 0x1f_ffff) << 42)
-                            | (((y + (1 << 20)) as u64 & 0x1f_ffff) << 21)
-                            | ((z + (1 << 20)) as u64 & 0x1f_ffff);
-                        filed.push((key, i as u32, tri_idx));
-                    }
-                }
-            }
         }
-        tri_boxes.push(tris);
-        draw_boxes.push(whole);
     }
-
-    filed.sort_unstable();
-    let mut seen: HashSet<(u32, u32)> = HashSet::new();
-    let mut cell_draws: Vec<(u32, usize, usize)> = Vec::new();
-    let mut start = 0;
-    while start < filed.len() {
-        let cell_key = filed[start].0;
-        let mut end = start + 1;
-        while end < filed.len() && filed[end].0 == cell_key {
-            end += 1;
-        }
-        cell_draws.clear();
-        let mut cursor = start;
-        while cursor < end {
-            let draw_idx = filed[cursor].1;
-            let mut next = cursor + 1;
-            while next < end && filed[next].1 == draw_idx {
-                next += 1;
-            }
-            cell_draws.push((draw_idx, cursor, next));
-            cursor = next;
-        }
-        if cell_draws.len() >= 2 {
-            for b_pos in 1..cell_draws.len() {
-                let (db, bs, be) = cell_draws[b_pos];
-                for &(da, as_, ae) in &cell_draws[..b_pos] {
-                    if group[da as usize] == group[db as usize] || seen.contains(&(da, db)) {
-                        continue;
-                    }
-                    let tris_a = &tri_boxes[da as usize];
-                    let tris_b = &tri_boxes[db as usize];
-                    'pair: for &(_, _, ta) in &filed[as_..ae] {
-                        let ba = &tris_a[ta as usize];
-                        for &(_, _, tb) in &filed[bs..be] {
-                            if boxes_overlap(ba, &tris_b[tb as usize]) {
-                                seen.insert((da, db));
-                                break 'pair;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        start = end;
+    if active.len() <= 1 {
+        return Vec::new();
     }
-
-    for &(dh, hbox) in &huge {
-        for (other, obox) in draw_boxes.iter().enumerate() {
-            let other = other as u32;
-            if other == dh || group[dh as usize] == group[other as usize] {
+    active.sort_unstable_by(|a, b| a.min_x.total_cmp(&b.min_x));
+    let mut candidates: Vec<(u32, u32)> = Vec::new();
+    let mut needs_bvh = vec![false; run.len()];
+    let mut pairs: Vec<(u32, u32)> = Vec::new();
+    for i in 0..active.len() {
+        let a = active[i];
+        for &b in &active[i + 1..] {
+            if b.min_x > a.max_x {
+                break;
+            }
+            if a.group == b.group {
                 continue;
             }
-            let pair = if dh < other { (dh, other) } else { (other, dh) };
-            if seen.contains(&pair) {
-                continue;
-            }
-            if let Some(obox) = obox
-                && boxes_overlap(&hbox, obox)
-                && tri_boxes[other as usize]
-                    .iter()
-                    .any(|tb| boxes_overlap(&hbox, tb))
+            if a.min_z <= b.max_z && b.min_z <= a.max_z && a.min_y <= b.max_y && b.min_y <= a.max_y
             {
-                seen.insert(pair);
+                let (da, db) = if a.idx < b.idx {
+                    (a.idx, b.idx)
+                } else {
+                    (b.idx, a.idx)
+                };
+                if tri_ranges[da as usize].1 == 1 && tri_ranges[db as usize].1 == 1 {
+                    pairs.push((da, db));
+                } else {
+                    needs_bvh[da as usize] = true;
+                    needs_bvh[db as usize] = true;
+                    candidates.push((da, db));
+                }
             }
         }
     }
-
-    let mut pairs: Vec<(u32, u32)> = seen.into_iter().collect();
+    if !candidates.is_empty() {
+        let mut nodes: Vec<BvhNode> = Vec::with_capacity(all_tris.len() / 2 + run.len());
+        let mut roots = vec![u32::MAX; run.len()];
+        for i in 0..run.len() {
+            if needs_bvh[i] {
+                let (start, count) = tri_ranges[i];
+                roots[i] = nodes.len() as u32;
+                let s = start as usize;
+                let e = s + count as usize;
+                build_bvh_node(&mut all_tris[s..e], start, 0, &mut nodes);
+            }
+        }
+        let mut overflow = Vec::new();
+        for &(da, db) in &candidates {
+            if bvhs_overlap(
+                &all_tris,
+                &nodes,
+                roots[da as usize],
+                roots[db as usize],
+                &mut overflow,
+            ) {
+                pairs.push((da, db));
+            }
+        }
+    }
     pairs.sort_unstable();
     pairs
 }
 
-fn schedule_opaque_run(
-    keys: &[LayoutKey<'_>],
-    run: &[usize],
-    margin: f32,
-    cell: f32,
-) -> Vec<usize> {
+fn schedule_opaque_run(keys: &[LayoutKey<'_>], run: &[usize], margin: f32) -> Vec<usize> {
     let n = run.len();
     if n <= 1 {
         return run.to_vec();
@@ -930,6 +1208,42 @@ fn schedule_opaque_run(
     if groups <= 1 {
         return run.to_vec();
     }
+    let pairs = close_cross_state_pairs(keys, run, &group, margin);
+    if pairs.is_empty() {
+        // No cross-state conflicts: every group is unblocked, so emit each
+        // group intact, chaining matching pipeline modes then earliest scene index.
+        let mut by_group: Vec<Vec<usize>> = vec![Vec::new(); groups];
+        for (i, &g) in group.iter().enumerate() {
+            by_group[g].push(run[i]);
+        }
+        let mut emitted = vec![false; groups];
+        let mut out = Vec::with_capacity(n);
+        let mut last_mode: Option<SurfaceMode> = None;
+        for _ in 0..groups {
+            let mut best: Option<usize> = None;
+            for g in 0..groups {
+                if emitted[g] {
+                    continue;
+                }
+                let matches_mode = last_mode == Some(group_mode[g]);
+                let take = match best {
+                    None => true,
+                    Some(prev) => matches_mode && last_mode != Some(group_mode[prev]),
+                };
+                if take {
+                    best = Some(g);
+                    if matches_mode {
+                        break;
+                    }
+                }
+            }
+            let g = best.expect("remaining group exists");
+            emitted[g] = true;
+            last_mode = Some(group_mode[g]);
+            out.extend_from_slice(&by_group[g]);
+        }
+        return out;
+    }
     let mut successors: Vec<Vec<u32>> = vec![Vec::new(); n];
     let mut waiting = vec![0u32; n];
     let mut cross_waiting = vec![0u32; n];
@@ -942,7 +1256,6 @@ fn schedule_opaque_run(
         }
         last_in_group[g] = Some(i as u32);
     }
-    let pairs = close_cross_state_pairs(keys, run, &group, margin, cell);
     for &(first, second) in &pairs {
         let second_idx = second as usize;
         successors[first as usize].push(second);
@@ -953,12 +1266,13 @@ fn schedule_opaque_run(
         cross_waiting[second_idx] += 1;
     }
 
+    // Because nodes within each group form a strict linear chain in scene order,
+    // at most one node per group can have `waiting == 0` at any instant.
     use std::cmp::Reverse;
-    use std::collections::BinaryHeap;
-    let mut ready: Vec<BinaryHeap<Reverse<usize>>> = vec![BinaryHeap::new(); groups];
+    let mut ready: Vec<Option<usize>> = vec![None; groups];
     for i in 0..n {
         if waiting[i] == 0 {
-            ready[group[i]].push(Reverse(i));
+            ready[group[i]] = Some(i);
         }
     }
 
@@ -967,14 +1281,14 @@ fn schedule_opaque_run(
     let mut last_mode: Option<SurfaceMode> = None;
     while out.len() < n {
         let g = match active {
-            Some(g) if !ready[g].is_empty() => g,
+            Some(g) if ready[g].is_some() => g,
             _ => {
                 // Pick the next ready state: prefer states with zero remaining
                 // cross-state blockers (so the entire state emits in one call),
                 // then matching pipeline mode, then earliest scene position.
                 let mut best = None;
                 for g in 0..groups {
-                    if let Some(&Reverse(first)) = ready[g].peek() {
+                    if let Some(first) = ready[g] {
                         let key = (
                             cross_blocked[g] == 0,
                             last_mode == Some(group_mode[g]),
@@ -991,7 +1305,7 @@ fn schedule_opaque_run(
         };
         active = Some(g);
         last_mode = Some(group_mode[g]);
-        let Reverse(node) = ready[g].pop().unwrap();
+        let node = ready[g].take().unwrap();
         out.push(run[node]);
         for &next in &successors[node] {
             let next = next as usize;
@@ -1003,7 +1317,7 @@ fn schedule_opaque_run(
             }
             waiting[next] -= 1;
             if waiting[next] == 0 {
-                ready[group[next]].push(Reverse(next));
+                ready[group[next]] = Some(next);
             }
         }
     }
@@ -1128,7 +1442,6 @@ pub struct Renderer {
     /// `OPENMT2001_STATE_SORT=0` or `set_state_sort`).
     state_sort: Cell<bool>,
     state_sort_margin: Cell<f32>,
-    state_sort_cell: Cell<f32>,
     submit_stats: Cell<SubmitStats>,
     /// Overlay passes are recorded into `batch` instead of being submitted one by one.
     batching: Cell<bool>,
@@ -1176,6 +1489,17 @@ impl Renderer {
     /// Whether world-anchored screen markers need a canvas matching the world.
     pub fn aspect_ui_enabled(&self) -> bool {
         self.aspect_ui
+    }
+
+    fn texture_cache_bypassed(&self) -> bool {
+        #[cfg(any(test, feature = "capture"))]
+        {
+            self.bypass_texture_cache.get()
+        }
+        #[cfg(not(any(test, feature = "capture")))]
+        {
+            false
+        }
     }
 
     fn upload_primary(
@@ -1738,13 +2062,6 @@ impl Renderer {
                     .filter(|margin: &f32| margin.is_finite() && *margin >= 0.)
                     .unwrap_or(STATE_SORT_MARGIN),
             ),
-            state_sort_cell: Cell::new(
-                std::env::var("OPENMT2001_STATE_SORT_CELL")
-                    .ok()
-                    .and_then(|value| value.parse().ok())
-                    .filter(|cell: &f32| cell.is_finite() && *cell > 0.)
-                    .unwrap_or(STATE_SORT_CELL),
-            ),
             submit_stats: Cell::default(),
             batching: Cell::new(false),
             batch: RefCell::new(None),
@@ -2008,22 +2325,35 @@ impl Renderer {
             }
         }
 
-        // Create GPU resources only for non-empty draws. For `prepare_city`,
-        // build them ahead of vertex layout so draws sharing a bind group are
-        // placed consecutively in the shared buffers.
-        let mut bind_cache = BindCache::default();
+        // Create GPU resources only for non-empty draws. Keep a per-call memo
+        // keyed by borrowed slice pointer so repeated textures within this
+        // snapshot skip TextureCache scanning and byte comparisons.
+        let mut bind_cache = Arc::new(BindCache::default());
+        let mut tex_memo: Option<TextureSliceMemo> =
+            (!self.texture_cache_bypassed()).then(HashMap::new);
         let mut resources: Vec<Option<DrawResources>> = vec![None; draws.len()];
-        if share_state {
-            for (index, draw) in draws.iter().enumerate() {
-                if !draw.vertices.is_empty() {
-                    resources[index] = Some(self.create_draw_resources(
-                        draw,
-                        &uniform,
-                        (slot_of[index] * stride) as u64,
-                        Some(&mut bind_cache),
-                    )?);
-                }
+        for (index, draw) in draws.iter().enumerate() {
+            if !draw.vertices.is_empty() {
+                resources[index] = Some(self.create_draw_resources_in(
+                    draw,
+                    &uniform,
+                    (slot_of[index] * stride) as u64,
+                    share_state.then_some(&mut bind_cache),
+                    tex_memo.as_mut(),
+                )?);
             }
+        }
+
+        // Single-pass vertex geometry analysis (finiteness, degeneracy, and
+        // layout-invalidation signature) reused by both `layout_order` and
+        // `GpuDraw` construction.
+        let mut geom_meta: Vec<DrawGeometryMeta> = Vec::with_capacity(draws.len());
+        for draw in draws {
+            let need_sig = share_state
+                && !draw.vertices.is_empty()
+                && opaque_depth_tested(draw.mode)
+                && draw.view_projection.is_none();
+            geom_meta.push(analyze_draw_geometry(draw.mode, draw.vertices, need_sig));
         }
 
         // Compute buffer layout order: in `prepare_city`, non-empty opaque
@@ -2038,23 +2368,16 @@ impl Renderer {
                 .map(|&index| LayoutKey {
                     opaque: opaque_depth_tested(draws[index].mode)
                         && draws[index].view_projection.is_none()
-                        && draws[index]
-                            .vertices
-                            .iter()
-                            .all(|vertex| vertex[..3].iter().all(|v| v.is_finite())),
+                        && geom_meta[index].all_finite,
                     mode: draws[index].mode,
                     bind_id: resources[index].as_ref().map_or(0, |r| r.bind_id),
                     vertices: draws[index].vertices,
                 })
                 .collect();
-            layout_order(
-                &keys,
-                self.state_sort_margin.get(),
-                self.state_sort_cell.get(),
-            )
-            .into_iter()
-            .map(|position| present[position])
-            .collect()
+            layout_order(&keys, self.state_sort_margin.get())
+                .into_iter()
+                .map(|position| present[position])
+                .collect()
         } else {
             (0..draws.len())
                 .filter(|&index| !draws[index].vertices.is_empty())
@@ -2075,41 +2398,93 @@ impl Renderer {
         }
 
         let limit = self.device.limits().max_buffer_size;
-        let shared_vertices = if vertex_bytes > 0 && vertex_bytes <= limit {
-            Some(
-                self.stream_buffer("retained scene vertices", vertex_bytes, |bytes| {
-                    let mut bytes = bytes;
-                    for &index in &order {
-                        let (offset, size, _, _) = slots[index];
-                        if size != 0 {
-                            write_static(
-                                &draws[index],
-                                bytes.slice(offset as usize..(offset + size) as usize),
-                            );
-                        }
+        let (shared_vertices, shared_colours) = if vertex_bytes > 0
+            && vertex_bytes <= limit
+            && colour_bytes > 0
+            && colour_bytes <= limit
+        {
+            // Map both buffers together and write each draw's static and
+            // colour streams back-to-back so `draw.vertices` stays hot in L1.
+            let vbuf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("retained scene vertices"),
+                size: vertex_bytes,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: true,
+            });
+            let cbuf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("retained scene colours"),
+                size: colour_bytes,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: true,
+            });
+            {
+                let mut vrange = vbuf
+                    .get_mapped_range_mut(..)
+                    .map_err(|error| format!("map new vertex buffer: {error:?}"))?;
+                let mut crange = cbuf
+                    .get_mapped_range_mut(..)
+                    .map_err(|error| format!("map new vertex buffer: {error:?}"))?;
+                let mut vbytes = vrange.slice(..);
+                let mut cbytes = crange.slice(..);
+                for &index in &order {
+                    let (v_off, v_size, c_off, c_size) = slots[index];
+                    if v_size != 0 {
+                        write_static(
+                            &draws[index],
+                            vbytes.slice(v_off as usize..(v_off + v_size) as usize),
+                        );
+                        write_colours(
+                            &draws[index],
+                            cbytes.slice(c_off as usize..(c_off + c_size) as usize),
+                        );
                     }
-                })?,
-            )
+                }
+            }
+            vbuf.unmap();
+            cbuf.unmap();
+            (Some(vbuf), Some(cbuf))
         } else {
-            None
-        };
-        let shared_colours = if colour_bytes > 0 && colour_bytes <= limit {
-            Some(
-                self.stream_buffer("retained scene colours", colour_bytes, |bytes| {
-                    let mut bytes = bytes;
-                    for &index in &order {
-                        let (_, _, offset, size) = slots[index];
-                        if size != 0 {
-                            write_colours(
-                                &draws[index],
-                                bytes.slice(offset as usize..(offset + size) as usize),
-                            );
+            let sv = if vertex_bytes > 0 && vertex_bytes <= limit {
+                Some(
+                    self.stream_buffer("retained scene vertices", vertex_bytes, |bytes| {
+                        let mut bytes = bytes;
+                        for &index in &order {
+                            let (offset, size, _, _) = slots[index];
+                            if size != 0 {
+                                write_static(
+                                    &draws[index],
+                                    bytes.slice(offset as usize..(offset + size) as usize),
+                                );
+                            }
                         }
-                    }
-                })?,
-            )
-        } else {
-            None
+                    })?,
+                )
+            } else {
+                None
+            };
+            let sc = if colour_bytes > 0 && colour_bytes <= limit {
+                Some(
+                    self.stream_buffer("retained scene colours", colour_bytes, |bytes| {
+                        let mut bytes = bytes;
+                        for &index in &order {
+                            let (_, _, offset, size) = slots[index];
+                            if size != 0 {
+                                write_colours(
+                                    &draws[index],
+                                    bytes.slice(offset as usize..(offset + size) as usize),
+                                );
+                            }
+                        }
+                    })?,
+                )
+            } else {
+                None
+            };
+            (sv, sc)
         };
 
         let mut prepared = Vec::with_capacity(draws.len());
@@ -2117,73 +2492,77 @@ impl Renderer {
             let camera_offset = (slot_of[index] * stride) as u64;
             let shared_camera = slot_shared[slot_of[index]];
             let (v_off, v_size, c_off, c_size) = slots[index];
-            let stream_slots = if draw.vertices.is_empty() {
-                Some(StreamSlots {
-                    vertices: None,
-                    vertex_offset: 0,
-                    vertex_capacity: 0,
-                    colours: None,
-                    colour_offset: 0,
-                    colour_capacity: 0,
-                })
-            } else {
-                let (vertices, vertex_offset, vertex_capacity) = match &shared_vertices {
-                    Some(buf) => (Some(buf.clone()), v_off, v_size),
-                    None => {
-                        let buf =
-                            self.stream_buffer("textured scene vertices", v_size, |bytes| {
-                                write_static(draw, bytes);
-                            })?;
-                        (Some(buf), 0, v_size)
-                    }
+            let (vertices, vertex_offset, vertex_capacity, colours, colour_offset, colour_capacity) =
+                if draw.vertices.is_empty() {
+                    (None, 0, 0, None, 0, 0)
+                } else {
+                    let (vertices, vertex_offset, vertex_capacity) = match &shared_vertices {
+                        Some(buf) => (Some(buf.clone()), v_off, v_size),
+                        None => {
+                            let buf =
+                                self.stream_buffer("textured scene vertices", v_size, |bytes| {
+                                    write_static(draw, bytes);
+                                })?;
+                            (Some(buf), 0, v_size)
+                        }
+                    };
+                    let (colours, colour_offset, colour_capacity) = match &shared_colours {
+                        Some(buf) => (Some(buf.clone()), c_off, c_size),
+                        None => {
+                            let buf =
+                                self.stream_buffer("textured scene colours", c_size, |bytes| {
+                                    write_colours(draw, bytes);
+                                })?;
+                            (Some(buf), 0, c_size)
+                        }
+                    };
+                    (
+                        vertices,
+                        vertex_offset,
+                        vertex_capacity,
+                        colours,
+                        colour_offset,
+                        colour_capacity,
+                    )
                 };
-                let (colours, colour_offset, colour_capacity) = match &shared_colours {
-                    Some(buf) => (Some(buf.clone()), c_off, c_size),
-                    None => {
-                        let buf =
-                            self.stream_buffer("textured scene colours", c_size, |bytes| {
-                                write_colours(draw, bytes);
-                            })?;
-                        (Some(buf), 0, c_size)
-                    }
-                };
-                Some(StreamSlots {
-                    vertices,
-                    vertex_offset,
-                    vertex_capacity,
-                    colours,
-                    colour_offset,
-                    colour_capacity,
-                })
-            };
+            let meta = geom_meta[index];
             let state_sorted = share_state
                 && !draw.vertices.is_empty()
                 && opaque_depth_tested(draw.mode)
                 && draw.view_projection.is_none()
-                && draw
-                    .vertices
-                    .iter()
-                    .all(|vertex| vertex[..3].iter().all(|v| v.is_finite()));
-            let mut gpu = self.upload_draw_in(
-                draw,
-                uniform.clone(),
+                && meta.all_finite;
+            let gpu = GpuDraw {
+                camera: uniform.clone(),
                 camera_offset,
-                stream_slots,
-                resources[index].take(),
-                None,
-            )?;
-            gpu.shared_camera = shared_camera;
-            gpu.layout_eligible = state_sorted;
-            gpu.state_sorted = state_sorted;
-            gpu.degenerate = all_degenerate_triangles(draw.mode, draw.vertices);
-            gpu.layout_rank = layout_rank[index];
-            if state_sorted {
-                gpu.original_count = draw.vertices.len() as u32;
-                gpu.xz_hash = xz_position_hash(draw.vertices);
-                let (yb, ys) = y_stats(draw.vertices);
-                gpu.original_y_bounds = yb;
-                gpu.original_y_sum = ys;
-            }
+                shared_camera,
+                pixel_centre: std::sync::atomic::AtomicU64::new(NO_PIXEL_CENTRE),
+                mode: draw.mode,
+                world_overlay: false,
+                vertices,
+                vertex_offset,
+                vertex_capacity,
+                colours,
+                colour_offset,
+                colour_capacity,
+                count: draw.vertices.len() as u32,
+                resources: resources[index].take(),
+                layout_eligible: state_sorted,
+                state_sorted,
+                degenerate: meta.degenerate,
+                layout_rank: layout_rank[index],
+                original_count: if state_sorted {
+                    draw.vertices.len() as u32
+                } else {
+                    0
+                },
+                xz_hash: if state_sorted { meta.xz_hash } else { 0 },
+                original_y_bounds: if state_sorted {
+                    meta.y_bounds
+                } else {
+                    [0., 0.]
+                },
+                original_y_sum: if state_sorted { meta.y_sum } else { 0.0 },
+            };
             prepared.push(gpu);
         }
         Ok(PreparedScene {
@@ -2956,7 +3335,7 @@ impl Renderer {
         let mut materialized: Vec<(usize, DrawResources)> = Vec::new();
         let mut materialized_indices: HashSet<usize> = HashSet::new();
         let mut facades = Vec::new();
-        let mut batch_cache = BindCache::default();
+        let mut batch_cache = Arc::new(BindCache::default());
         for (index, draw) in updates {
             let surface = scene.draws.get(*index).ok_or("missing retained surface")?;
             if !retained_material_compatible(surface.mode, draw.mode) {
@@ -3011,7 +3390,9 @@ impl Renderer {
             scene.draws[index].resources = Some(res);
         }
         if !batch_cache.0.is_empty() {
-            scene.bind_cache.0.extend(batch_cache.0);
+            Arc::make_mut(&mut scene.bind_cache)
+                .0
+                .extend(batch_cache.0.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
         {
             let PreparedScene {
@@ -3109,8 +3490,16 @@ impl Renderer {
             return Ok(());
         }
         let mut bytes = vec![0u8; first.camera.size() as usize];
+        let mut last: Option<(SurfaceMode, [f32; 16], [f32; 24])> = None;
         for (draw, &camera) in scene.draws.iter().zip(cameras) {
-            let values = camera_uniform(draw.mode, camera, fog)?;
+            let values = match last {
+                Some((mode, cam, vals)) if mode == draw.mode && cam == camera => vals,
+                _ => {
+                    let vals = camera_uniform(draw.mode, camera, fog)?;
+                    last = Some((draw.mode, camera, vals));
+                    vals
+                }
+            };
             let offset = draw.camera_offset as usize;
             bytes[offset..offset + 96].copy_from_slice(bytemuck::cast_slice(&values));
         }
@@ -3178,7 +3567,7 @@ impl Renderer {
         &self,
         surface: &mut GpuDraw,
         secondary: (wgpu::Texture, wgpu::TextureView),
-        cache: Option<&mut BindCache>,
+        cache: Option<&mut Arc<BindCache>>,
     ) {
         let Some(res) = surface.resources.as_mut() else {
             return;
@@ -3234,7 +3623,7 @@ impl Renderer {
                 ],
             });
             let id = new_bind_id();
-            cache.0.insert(key, (group.clone(), id));
+            Arc::make_mut(cache).0.insert(key, (group.clone(), id));
             res.bind_group = group;
             res.bind_id = id;
             res.secondary = Some(secondary);
@@ -3284,14 +3673,69 @@ impl Renderer {
         draw: &TexturedDraw<'_>,
         camera: &wgpu::Buffer,
         camera_offset: u64,
-        cache: Option<&mut BindCache>,
+        cache: Option<&mut Arc<BindCache>>,
     ) -> Result<DrawResources, String> {
-        let (texture, texture_view) = self.upload_primary(draw)?;
-        let secondary = draw
-            .secondary
-            .as_ref()
-            .map(|image| self.upload_secondary(draw.mode, image))
-            .transpose()?;
+        self.create_draw_resources_in(draw, camera, camera_offset, cache, None)
+    }
+
+    #[allow(clippy::mutable_key_type)]
+    fn create_draw_resources_in(
+        &self,
+        draw: &TexturedDraw<'_>,
+        camera: &wgpu::Buffer,
+        camera_offset: u64,
+        cache: Option<&mut Arc<BindCache>>,
+        mut tex_memo: Option<&mut TextureSliceMemo>,
+    ) -> Result<DrawResources, String> {
+        let (texture, texture_view) = if let Some(memo) = &mut tex_memo {
+            let mmpx =
+                self.ui_mmpx && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth);
+            let tkey = (
+                draw.rgba.as_ptr() as usize,
+                draw.rgba.len(),
+                draw.width,
+                draw.height,
+                draw.mipmaps,
+                mmpx,
+                false,
+            );
+            if let Some(hit) = memo.get(&tkey) {
+                hit.clone()
+            } else {
+                let uploaded = self.upload_primary(draw)?;
+                memo.insert(tkey, uploaded.clone());
+                uploaded
+            }
+        } else {
+            self.upload_primary(draw)?
+        };
+        let secondary = match &draw.secondary {
+            None => None,
+            Some(image) => Some(if let Some(memo) = tex_memo {
+                let window_candidate = draw.mode == SurfaceMode::FacadeBlend
+                    && image.width == 64
+                    && image.height == 64
+                    && image.mipmaps;
+                let tkey = (
+                    image.rgba.as_ptr() as usize,
+                    image.rgba.len(),
+                    image.width,
+                    image.height,
+                    image.mipmaps,
+                    false,
+                    window_candidate,
+                );
+                if let Some(hit) = memo.get(&tkey) {
+                    hit.clone()
+                } else {
+                    let uploaded = self.upload_secondary(draw.mode, image)?;
+                    memo.insert(tkey, uploaded.clone());
+                    uploaded
+                }
+            } else {
+                self.upload_secondary(draw.mode, image)?
+            }),
+        };
         let sampler = self
             .sampler_for_textures(
                 draw.mode,
@@ -3299,14 +3743,14 @@ impl Renderer {
                 secondary.as_ref().map(|image| &image.0),
             )
             .clone();
-        let key: BindKey = (
-            group0_layout(draw.mode),
-            camera_offset,
-            texture.clone(),
-            sampler.clone(),
-            secondary.as_ref().map(|(tex, _)| tex.clone()),
-        );
         let (bind_group, bind_id) = if let Some(cache) = cache {
+            let key: BindKey = (
+                group0_layout(draw.mode),
+                camera_offset,
+                texture.clone(),
+                sampler.clone(),
+                secondary.as_ref().map(|(tex, _)| tex.clone()),
+            );
             if let Some((group, id)) = cache.0.get(&key) {
                 (group.clone(), *id)
             } else {
@@ -3319,7 +3763,7 @@ impl Renderer {
                     secondary.as_ref().map(|(_, view)| view),
                 );
                 let id = new_bind_id();
-                cache.0.insert(key, (group.clone(), id));
+                Arc::make_mut(cache).0.insert(key, (group.clone(), id));
                 (group, id)
             }
         } else {
@@ -3409,7 +3853,7 @@ impl Renderer {
         camera_offset: u64,
         slots: Option<StreamSlots>,
         ready_resources: Option<DrawResources>,
-        cache: Option<&mut BindCache>,
+        cache: Option<&mut Arc<BindCache>>,
     ) -> Result<GpuDraw, String> {
         let slots = match slots {
             Some(slots) => {
@@ -3541,8 +3985,8 @@ impl Renderer {
         }
         let source_hint = rgba.as_ptr() as usize;
         let mut cache = self.texture_cache.borrow_mut();
-        if let Some(index) = cache.entries.iter().position(|entry| {
-            entry.source_hint == source_hint
+        if let Some(index) = cache.entries.iter().rposition(|entry| {
+            entry.has_hint(source_hint)
                 && (entry.key.0, entry.key.1, entry.key.2, entry.key.3)
                     == (width, height, mipmaps, mmpx)
                 && entry.rgba.as_ref() == rgba
@@ -3556,10 +4000,10 @@ impl Renderer {
         if let Some(index) = cache
             .entries
             .iter()
-            .position(|entry| entry.key == key && entry.rgba.as_ref() == rgba)
+            .rposition(|entry| entry.key == key && entry.rgba.as_ref() == rgba)
         {
             let mut entry = cache.entries.remove(index).unwrap();
-            entry.source_hint = source_hint;
+            entry.record_hint(source_hint);
             let result = (entry.texture.clone(), entry.view.clone());
             cache.entries.push_back(entry);
             return Ok(result);
@@ -3581,7 +4025,8 @@ impl Renderer {
             }
             cache.entries.push_back(CachedTexture {
                 key,
-                source_hint,
+                source_hints: [source_hint, 0, 0, 0, 0, 0, 0, 0],
+                source_hint_next: 1,
                 rgba: Arc::from(rgba),
                 texture: result.0.clone(),
                 view: result.1.clone(),
@@ -4453,32 +4898,116 @@ fn colour_half(e: &[f32; 14]) -> [f32; 6] {
     [e[3], e[4], e[5], e[8], e[9], e[10]]
 }
 
-fn bytes_of<const N: usize, const M: usize>(values: &[f32; N]) -> [u8; M] {
-    let mut out = [0u8; M];
-    out.copy_from_slice(bytemuck::cast_slice(values));
-    out
-}
-
 /// Write the draw's geometry stream (36 bytes a vertex) into mapped memory.
 fn write_static(draw: &TexturedDraw<'_>, bytes: wgpu::WriteOnly<'_, [u8]>) {
     let (vertices, _) = bytes.into_chunks::<36>();
-    vertices.write_iter(draw.vertices.iter().enumerate().map(|(i, vertex)| {
-        let words = static_vertex_words(draw, i, &expand_vertex(draw, i, vertex));
-        let mut out = [0u8; 36];
-        out.copy_from_slice(bytemuck::cast_slice(&words));
-        out
-    }));
+    let const_alpha_bits = match &draw.secondary {
+        Some(sec) if draw.mode != SurfaceMode::FacadeOpaque => {
+            (f32::from(sec.diffuse_alpha) / 255.).to_bits()
+        }
+        _ => 1.0f32.to_bits(),
+    };
+    match (&draw.secondary, draw.diffuse_alpha, draw.light_keys) {
+        (None, None, Some(keys)) => {
+            vertices.write_iter(draw.vertices.iter().zip(keys).map(|(v, &key)| {
+                bytemuck::cast::<[u32; 9], [u8; 36]>([
+                    v[0].to_bits(),
+                    v[1].to_bits(),
+                    v[2].to_bits(),
+                    v[6].to_bits(),
+                    v[7].to_bits(),
+                    0,
+                    0,
+                    const_alpha_bits,
+                    key,
+                ])
+            }));
+        }
+        (None, None, None) => {
+            vertices.write_iter(draw.vertices.iter().map(|v| {
+                bytemuck::cast::<[u32; 9], [u8; 36]>([
+                    v[0].to_bits(),
+                    v[1].to_bits(),
+                    v[2].to_bits(),
+                    v[6].to_bits(),
+                    v[7].to_bits(),
+                    0,
+                    0,
+                    const_alpha_bits,
+                    0,
+                ])
+            }));
+        }
+        (Some(sec), None, Some(keys)) => {
+            vertices.write_iter(draw.vertices.iter().zip(sec.uv).zip(keys).map(
+                |((v, suv), &key)| {
+                    bytemuck::cast::<[u32; 9], [u8; 36]>([
+                        v[0].to_bits(),
+                        v[1].to_bits(),
+                        v[2].to_bits(),
+                        v[6].to_bits(),
+                        v[7].to_bits(),
+                        suv[0].to_bits(),
+                        suv[1].to_bits(),
+                        const_alpha_bits,
+                        key,
+                    ])
+                },
+            ));
+        }
+        (Some(sec), None, None) => {
+            vertices.write_iter(draw.vertices.iter().zip(sec.uv).map(|(v, suv)| {
+                bytemuck::cast::<[u32; 9], [u8; 36]>([
+                    v[0].to_bits(),
+                    v[1].to_bits(),
+                    v[2].to_bits(),
+                    v[6].to_bits(),
+                    v[7].to_bits(),
+                    suv[0].to_bits(),
+                    suv[1].to_bits(),
+                    const_alpha_bits,
+                    0,
+                ])
+            }));
+        }
+        _ => {
+            let sec_uv = draw.secondary.as_ref().map(|s| s.uv);
+            let alphas = draw.diffuse_alpha;
+            let keys = draw.light_keys;
+            vertices.write_iter(draw.vertices.iter().enumerate().map(|(i, v)| {
+                let (su, sv) = sec_uv.map_or((0, 0), |uv| (uv[i][0].to_bits(), uv[i][1].to_bits()));
+                let alpha = alphas.map_or(const_alpha_bits, |a| (f32::from(a[i]) / 255.).to_bits());
+                let key = keys.map_or(0, |k| k[i]);
+                bytemuck::cast::<[u32; 9], [u8; 36]>([
+                    v[0].to_bits(),
+                    v[1].to_bits(),
+                    v[2].to_bits(),
+                    v[6].to_bits(),
+                    v[7].to_bits(),
+                    su,
+                    sv,
+                    alpha,
+                    key,
+                ])
+            }));
+        }
+    }
 }
 
 /// Write the draw's colour stream (24 bytes a vertex) into mapped memory.
 fn write_colours(draw: &TexturedDraw<'_>, bytes: wgpu::WriteOnly<'_, [u8]>) {
     let (vertices, _) = bytes.into_chunks::<24>();
-    vertices.write_iter(
-        draw.vertices
-            .iter()
-            .enumerate()
-            .map(|(i, vertex)| bytes_of::<6, 24>(&colour_half(&expand_vertex(draw, i, vertex)))),
-    );
+    if let Some(specular) = draw.specular {
+        vertices.write_iter(draw.vertices.iter().zip(specular).map(|(v, s)| {
+            bytemuck::cast::<[f32; 6], [u8; 24]>([v[3], v[4], v[5], s[0], s[1], s[2]])
+        }));
+    } else {
+        vertices.write_iter(
+            draw.vertices
+                .iter()
+                .map(|v| bytemuck::cast::<[f32; 6], [u8; 24]>([v[3], v[4], v[5], 0.0, 0.0, 0.0])),
+        );
+    }
 }
 
 /// The whole expanded vertex list of a draw, for tests of the byte layout.
