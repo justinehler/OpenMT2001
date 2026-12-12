@@ -25,5 +25,11 @@ fn main() {
     if openmt_headless::dedicated_server::is_dedicated_invocation(args.peek().map(String::as_str)) {
         std::process::exit(openmt_headless::dedicated_server::main(args));
     }
+    if openmt_headless::validate_map::is_validate_map_invocation(args.peek().map(String::as_str)) {
+        std::process::exit(openmt_headless::validate_map::main(args));
+    }
+    if openmt_headless::bench::is_bench_invocation(args.peek().map(String::as_str)) {
+        std::process::exit(openmt_headless::bench::main(args));
+    }
     std::process::exit(headless::main(args));
 }

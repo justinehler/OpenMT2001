@@ -28,6 +28,7 @@ use openmt_frontend::{
     city_rights, comparison, game_options, gameplay_sound, locator, navigation, people_scene,
     prompt, scenarios, selection, stats_panel, utility_report,
 };
+pub mod bench;
 pub mod dedicated_server;
 #[path = "../../../src/bin/frontend/fresh_city.rs"]
 pub mod fresh_city;
@@ -37,6 +38,8 @@ pub mod live_host;
 pub mod process_dispatch;
 #[path = "../../../src/bin/frontend/session_save.rs"]
 pub mod session_save;
+pub(crate) mod sim_support;
+pub mod validate_map;
 // Live-link checks the game binary's tests share.
 #[cfg(any(test, feature = "test-support"))]
 #[path = "../../../src/bin/frontend/session_validation.rs"]
