@@ -101,6 +101,7 @@ impl Intro {
                 .and_then(|s| s.auction.as_ref())
                 .filter(|a| !a.participants.is_empty())
             else {
+                self.renderer.flush_batch();
                 presenter
                     .present_binding(&self.frame_target.binding)
                     .map_err(|e| e.to_string())?;

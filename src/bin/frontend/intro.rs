@@ -2210,6 +2210,10 @@ impl Intro {
             texture_override_directory.map(openmt2001::texture_override::OverrideIndex::new),
         );
         renderer.set_surface_anisotropy(settings.anisotropy);
+        // One command encoder and queue submission for all of a frame's UI
+        // overlay passes. OPENMT2001_BATCH_OVERLAYS=0 restores one per pass.
+        renderer
+            .set_batching(std::env::var_os("OPENMT2001_BATCH_OVERLAYS").is_none_or(|v| v != "0"));
         if let Some(profile) = &presenter.frame_profile {
             renderer.submission_profile = Some(profile.renderer_hook());
         }
@@ -2476,6 +2480,8 @@ impl Intro {
             )?;
         }
 
+        // Recorded overlay passes must reach the queue before the presenter's own submit.
+        self.renderer.flush_batch();
         presenter
             .present_binding(&self.frame_target.binding)
             .map_err(|e| e.to_string())

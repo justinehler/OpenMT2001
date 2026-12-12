@@ -1,6 +1,10 @@
 //! Shared GPU drawing. Host window creation and capture live outside.
 //! Prepared lighting and material state are supplied by the scene caller.
-use std::{cell::RefCell, collections::VecDeque, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet, VecDeque},
+    sync::Arc,
+};
 use wgpu::util::DeviceExt;
 
 // A bounded content cache also serves transient GUI scenes: their geometry can
@@ -537,9 +541,25 @@ pub struct Renderer {
     ui_mmpx: bool,
     aspect_ui: bool,
     anisotropic_surface_sampler: Option<wgpu::Sampler>,
+    /// Overlay passes are recorded into `batch` instead of being submitted one by one.
+    batching: Cell<bool>,
+    batch: RefCell<Option<PendingBatch>>,
     #[cfg(any(test, feature = "capture"))]
     bypass_texture_cache: std::cell::Cell<bool>,
 }
+
+/// Overlay (UI) passes recorded but not yet submitted. Each pass keeps its own
+/// load/store operations, so the pixels equal those of one submit per pass;
+/// only the command encoders and queue submissions are shared.
+struct PendingBatch {
+    encoder: wgpu::CommandEncoder,
+    /// Camera slots (buffer, byte offset) read by a recorded pass.
+    camera_slots: HashMap<wgpu::Buffer, Vec<u64>>,
+    /// Vertex buffers read by a recorded pass.
+    vertex_buffers: HashSet<wgpu::Buffer>,
+    encode: std::time::Duration,
+}
+const CAMERA_SLOT_BYTES: u64 = 96;
 
 impl Renderer {
     /// Set before preparing scenes. Previously prepared scenes retain their GPU
@@ -1119,6 +1139,8 @@ impl Renderer {
             ui_mmpx: false,
             aspect_ui: false,
             anisotropic_surface_sampler: None,
+            batching: Cell::new(false),
+            batch: RefCell::new(None),
             #[cfg(any(test, feature = "capture"))]
             bypass_texture_cache: std::cell::Cell::new(false),
             overlay_pipeline,
@@ -1398,6 +1420,8 @@ impl Renderer {
             .as_mut()
             .filter(|table| table.entries == entries.len())
         {
+            // A recorded overlay pass may still read the old table.
+            self.flush_batch();
             self.queue.write_buffer(&table.buffer, 0, slice);
             table.generation = generation;
             return Ok(());
@@ -1693,12 +1717,12 @@ impl Renderer {
             self.bind_retained_facade(surface, secondary);
         }
         surface.mode = draw.mode;
-        surface.forget_pixel_centre();
-        self.queue.write_buffer(
+        self.write_checked(
             &surface.camera,
             surface.camera_offset,
             bytemuck::cast_slice(&values),
         );
+        surface.forget_pixel_centre();
         self.write_vertices(surface, draw);
         surface.count = draw.vertices.len() as u32;
         Ok(())
@@ -1769,6 +1793,7 @@ impl Renderer {
         let Some(size) = wgpu::BufferSize::new(draw.vertices.len() as u64 * COLOUR_STRIDE) else {
             return Ok(());
         };
+        self.flush_if_pending_reads(&surface.colours, surface.colour_offset, size.get());
         let mut view = self
             .queue
             .write_buffer_with(&surface.colours, surface.colour_offset, size)
@@ -1978,6 +2003,7 @@ impl Renderer {
             let Some(size) = wgpu::BufferSize::new(vertices * stride) else {
                 continue;
             };
+            self.flush_if_pending_reads(buffer, offset, size.get());
             let mut view = self
                 .queue
                 .write_buffer_with(buffer, offset, size)
@@ -2135,7 +2161,7 @@ impl Renderer {
             let offset = draw.camera_offset as usize;
             bytes[offset..offset + 96].copy_from_slice(bytemuck::cast_slice(&values));
         }
-        self.queue.write_buffer(&first.camera, 0, &bytes);
+        self.write_checked(&first.camera, 0, &bytes);
         for draw in &scene.draws {
             draw.forget_pixel_centre();
         }
@@ -2151,7 +2177,7 @@ impl Renderer {
     ) -> Result<(), String> {
         let surface = scene.draws.get(index).ok_or("missing retained surface")?;
         let values = camera_uniform(surface.mode, camera, fog)?;
-        self.queue.write_buffer(
+        self.write_checked(
             &surface.camera,
             surface.camera_offset,
             bytemuck::cast_slice(&values),
@@ -2658,6 +2684,12 @@ impl Renderer {
         overlay: bool,
         preserve_depth: bool,
     ) {
+        // Only UI overlay passes share an encoder. Anything else must see the
+        // queue in order, so it first submits whatever is pending.
+        let batched = overlay && self.batching.get();
+        if !batched {
+            self.flush_batch();
+        }
         let encode_started = self.profile_encode_started();
         // 0045552f/00455555 place glyph edges half a logical pixel before
         // their integer origins; 004f0930/004f0f60 project UI into the D3D8
@@ -2680,26 +2712,24 @@ impl Renderer {
             if target.texture().sample_count() == 1
                 && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
             {
-                // The shift only changes with the target (or layout), so skip
-                // the staging write when this slot already holds it.
-                let bits = (u64::from(pixel_center[0].to_bits()) << 32)
-                    | u64::from(pixel_center[1].to_bits());
-                if draw
-                    .pixel_centre
-                    .swap(bits, std::sync::atomic::Ordering::Relaxed)
-                    != bits
-                {
-                    self.queue.write_buffer(
-                        &draw.camera,
-                        draw.camera_offset + 88,
-                        bytemuck::cast_slice(&pixel_center),
-                    );
-                }
+                self.write_pixel_center(draw, pixel_center);
             }
         }
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let record_started = std::time::Instant::now();
+        let mut local = None;
+        let mut pending = self.batch.borrow_mut();
+        if batched && pending.is_none() {
+            *pending = Some(self.new_batch());
+        }
+        let encoder = if batched {
+            &mut pending.as_mut().expect("batch created above").encoder
+        } else {
+            local.insert(
+                self.device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor::default()),
+            )
+        };
+        let mut used = Vec::new();
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2744,6 +2774,9 @@ impl Renderer {
             for draw in draws {
                 if draw.count == 0 {
                     continue;
+                }
+                if batched {
+                    used.push(draw);
                 }
                 if self.aspect_ui && overlay && !preserve_depth {
                     let viewport = geometry(draw).0.unwrap_or([
@@ -2799,7 +2832,114 @@ impl Renderer {
                 }
             }
         }
-        self.submit_encoder(encoder, encode_started);
+        if batched {
+            let batch = pending.as_mut().expect("batch created above");
+            for draw in used {
+                batch
+                    .camera_slots
+                    .entry(draw.camera.clone())
+                    .or_default()
+                    .push(draw.camera_offset);
+                batch.vertex_buffers.insert(draw.vertices.clone());
+                batch.vertex_buffers.insert(draw.colours.clone());
+            }
+            batch.encode += record_started.elapsed();
+        } else {
+            drop(pending);
+            let encoder = local.take().expect("immediate encoder");
+            self.submit_encoder(encoder, encode_started);
+        }
+    }
+
+    /// Record UI overlay passes into one shared encoder and submit them together
+    /// at `flush_batch`. Pixels are unchanged; call `flush_batch` before anything
+    /// that reads the target (presentation, readback, screenshots).
+    pub fn set_batching(&self, enabled: bool) {
+        if !enabled {
+            self.flush_batch();
+        }
+        self.batching.set(enabled);
+    }
+
+    fn new_batch(&self) -> PendingBatch {
+        PendingBatch {
+            encoder: self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("batched overlay passes"),
+                }),
+            camera_slots: HashMap::new(),
+            vertex_buffers: HashSet::new(),
+            encode: std::time::Duration::ZERO,
+        }
+    }
+
+    /// Submit every recorded overlay pass in one queue submission.
+    pub fn flush_batch(&self) {
+        let Some(batch) = self.batch.borrow_mut().take() else {
+            return;
+        };
+        let finish_started = self.profile_encode_started();
+        let commands = batch.encoder.finish();
+        let submit_started = finish_started.map(|_| std::time::Instant::now());
+        {
+            let _stage = crate::stall_stage!("queue submit");
+            self.queue.submit([commands])
+        };
+        if let (Some(profile), Some(finish), Some(submit)) =
+            (&self.submission_profile, finish_started, submit_started)
+        {
+            profile(batch.encode + (submit - finish), submit.elapsed());
+        }
+    }
+
+    /// Whether a queued write to `[offset, offset + len)` of `buffer` would change
+    /// data that a recorded, still unsubmitted pass reads.
+    fn pending_reads(&self, buffer: &wgpu::Buffer, offset: u64, len: u64) -> bool {
+        let pending = self.batch.borrow();
+        let Some(batch) = pending.as_ref() else {
+            return false;
+        };
+        batch.vertex_buffers.contains(buffer)
+            || batch.camera_slots.get(buffer).is_some_and(|slots| {
+                slots
+                    .iter()
+                    .any(|&slot| offset < slot + CAMERA_SLOT_BYTES && slot < offset + len)
+            })
+    }
+
+    /// `queue.write_buffer` / `write_buffer_with` is applied before the NEXT
+    /// submit, so a write that lands while a recorded pass still needs the old
+    /// contents submits that pass first.
+    fn flush_if_pending_reads(&self, buffer: &wgpu::Buffer, offset: u64, len: u64) {
+        if self.pending_reads(buffer, offset, len) {
+            self.flush_batch();
+        }
+    }
+
+    fn write_checked(&self, buffer: &wgpu::Buffer, offset: u64, data: &[u8]) {
+        self.flush_if_pending_reads(buffer, offset, data.len() as u64);
+        self.queue.write_buffer(buffer, offset, data);
+    }
+
+    /// The shift only changes with the target (or layout), so skip the write
+    /// when this slot already holds it, in this frame or an earlier one. A
+    /// pass recorded in the pending batch that reads the slot is submitted
+    /// before a different value lands.
+    fn write_pixel_center(&self, draw: &GpuDraw, centre: [f32; 2]) {
+        let bits = (u64::from(centre[0].to_bits()) << 32) | u64::from(centre[1].to_bits());
+        if draw
+            .pixel_centre
+            .swap(bits, std::sync::atomic::Ordering::Relaxed)
+            == bits
+        {
+            return;
+        }
+        self.write_checked(
+            &draw.camera,
+            draw.camera_offset + 88,
+            bytemuck::cast_slice(&centre),
+        );
     }
 
     /// Read a clock only when CPU submission profiling is explicitly enabled.
@@ -2815,6 +2955,8 @@ impl Renderer {
         encoder: wgpu::CommandEncoder,
         encode_started: Option<std::time::Instant>,
     ) {
+        // Later submissions must not overtake recorded overlay passes.
+        self.flush_batch();
         let commands = encoder.finish();
         let submit_started = encode_started.map(|_| std::time::Instant::now());
         {
@@ -2943,6 +3085,9 @@ mod aspect_ui_viewport_tests {
 
 #[cfg(all(test, feature = "capture"))]
 mod ui_pixel_center_tests;
+
+#[cfg(test)]
+mod batching_tests;
 
 fn camera_uniform(
     mode: SurfaceMode,

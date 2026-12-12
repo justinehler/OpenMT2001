@@ -1027,6 +1027,11 @@ impl Menu {
         let mut posted = self.user_notices.borrow_mut();
         (!posted.is_empty()).then(|| posted.remove(0))
     }
+    /// Queue a plain-words network notice (title and text) to show once the
+    /// menu is visible.
+    pub(crate) fn post_network_notice(&mut self, notice: (&'static str, String)) {
+        self.multiplayer.notices.push(notice);
+    }
     /// The next plain-words notice from the network game screens (title and
     /// text) that the window has not shown.
     pub(crate) fn take_network_notice(&mut self) -> Option<(&'static str, String)> {

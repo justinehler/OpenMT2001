@@ -105,6 +105,7 @@ fn panel(renderer: &Renderer, mode: SurfaceMode) -> PreparedScene {
                 rgba: &[255; 4],
                 mipmaps: false,
                 secondary: None,
+                light_keys: None,
             }],
             identity,
             None,

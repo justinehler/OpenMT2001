@@ -115,6 +115,8 @@ struct Link {
     listened: Instant,
     /// When the last keepalive was queued.
     kept_alive: Instant,
+    /// A received ping waiting until the current buffered ingress drains.
+    pong_pending: bool,
     /// A construction-time flush failure, reported after ingress on the next pump.
     write_failure: Option<Error>,
     /// Reliable application frames waiting behind the bounded write window.
@@ -131,6 +133,7 @@ impl Link {
             silence: Duration::ZERO,
             listened: now,
             kept_alive: now,
+            pong_pending: false,
             next_out: 0,
             write_failure: None,
             pending: VecDeque::new(),
@@ -226,7 +229,7 @@ pub(super) struct Transport {
     standby: Option<TcpListener>,
     advertisement: Option<super::lobby::Snapshot>,
     links: [Option<Link>; SLOTS],
-    silence_limit: Duration,
+    pub(in crate::network) silence_limit: Duration,
     silence_notice_delay: Duration,
 }
 impl Transport {
@@ -292,6 +295,7 @@ impl Transport {
                 }
             });
             let mut pinged = false;
+            let input_saturated = batch.frames.len() == super::stream::MAX_INPUT_FRAMES;
             for bytes in batch.frames {
                 match self.receive(state, &mut link, slot as u8, binding, &bytes, &mut events) {
                     Ok(ping) => pinged |= ping,
@@ -301,6 +305,7 @@ impl Transport {
                     }
                 }
             }
+            link.pong_pending |= pinged;
             // Received complete frames are admitted before EOF/read/write errors.
             failure = failure.or(batch.terminal);
             if failure.is_none()
@@ -309,9 +314,22 @@ impl Transport {
             {
                 // Count the silence only after this pass has read any answer.
                 if link.silent(now, self.silence_limit) {
+                    // Tell a silent client it was dropped before closing the
+                    // socket, so it does not promote itself if it wakes or is
+                    // still running. Only the authority sends this.
+                    if state.peers[slot]
+                        .as_ref()
+                        .is_some_and(|peer| !peer.authority)
+                    {
+                        let _ = link.queue(session, Message::Dropped, true);
+                        let _ = link.flush();
+                    }
                     failure = Some(Error::Timeout);
-                } else {
-                    if pinged {
+                } else if !input_saturated {
+                    // Wait until buffered ingress drains before writing
+                    // keepalives, so a write into an already-closed peer cannot
+                    // trigger a TCP RST that discards a trailing Dropped frame.
+                    if std::mem::take(&mut link.pong_pending) {
                         failure = link.queue(session, Message::Pong, true).err();
                     }
                     if failure.is_none() && link.keepalive_due(now) {

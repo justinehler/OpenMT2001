@@ -290,32 +290,128 @@ pub fn prepare_with_precision(
         for point_index in 0..prepared[layer_index].points.len().saturating_sub(1) {
             let point = prepared[layer_index].points[point_index].clone();
             let end = prepared[layer_index].points[point_index + 1].position;
-            let mut repetitions = f64::from(prepared[layer_index].repetitions);
-            let unit_height = f64::from(prepared[layer_index].height) / repetitions;
-            let mut top = unit_height * repetitions + f64::from(prepared[layer_index].base);
-            for later in prepared.iter_mut().skip(layer_index + 1) {
-                if later.flags != 0
-                    || top != f64::from(later.base)
-                    || f64::from(later.height) / f64::from(later.repetitions) != unit_height
-                {
-                    continue;
-                }
-                for j in 0..later.points.len().saturating_sub(1) {
-                    if point.edge != -1
-                        && point.position == later.points[j].position
-                        && point.edge == later.points[j].edge
-                        && end == later.points[j + 1].position
-                    {
-                        later.points[j].edge = -1;
-                        top = f64::from(later.height) + f64::from(later.base);
-                        repetitions += f64::from(later.repetitions);
-                    }
-                }
-            }
-            prepared[layer_index].points[point_index].repetitions = repetitions as f32;
+            let base = prepared[layer_index].base;
+            let height = prepared[layer_index].height;
+            let initial_repetitions = prepared[layer_index].repetitions;
+            // 484571..48464a retains repetitions and top in caller precision,
+            // spills unit_height to f32 once, and compares each later layer's
+            // retained height/repetitions against that spilled f32.
+            let merged_repetitions = merge_layer_edge(
+                &point,
+                end,
+                (base, height, initial_repetitions),
+                &mut prepared[layer_index + 1..],
+                precision,
+            );
+            prepared[layer_index].points[point_index].repetitions = merged_repetitions;
         }
     }
     prepared
+}
+
+fn merge_layer_edge(
+    point: &FacadePoint,
+    end: [f32; 2],
+    (base, height, initial_repetitions): (f32, f32, u8),
+    later_layers: &mut [PreparedLayer],
+    precision: Precision,
+) -> f32 {
+    let finite_equal = |left: Sum, right: f32| match Sum::from_f32(right) {
+        Ok(rhs) => left.compare(rhs).is_eq(),
+        Err(_) => right.is_nan(),
+    };
+    let finite = (|| -> Result<(Sum, Sum, f32), &'static str> {
+        let repetitions = Sum::from_i32(i32::from(initial_repetitions));
+        let unit = precision.div(Sum::from_f32(height)?, repetitions)?;
+        let spilled_unit = unit.to_f32();
+        let top = precision.add(precision.mul(unit, repetitions), Sum::from_f32(base)?);
+        Ok((repetitions, top, spilled_unit))
+    })();
+    if let Ok((mut repetitions, mut top, spilled_unit)) = finite {
+        let mut fallback: Option<(f64, f64)> = None;
+        for later in later_layers.iter_mut() {
+            if later.flags != 0 {
+                continue;
+            }
+            let matches = if let Some((_, top_f64)) = fallback {
+                let top_ok =
+                    top_f64 == f64::from(later.base) || top_f64.is_nan() || later.base.is_nan();
+                let later_unit = f64::from(later.height) / f64::from(later.repetitions);
+                let unit_ok = later_unit == f64::from(spilled_unit)
+                    || later_unit.is_nan()
+                    || spilled_unit.is_nan();
+                top_ok && unit_ok
+            } else {
+                if !finite_equal(top, later.base) {
+                    continue;
+                }
+                match Sum::from_f32(later.height)
+                    .and_then(|h| precision.div(h, Sum::from_i32(i32::from(later.repetitions))))
+                {
+                    Ok(later_unit) => finite_equal(later_unit, spilled_unit),
+                    Err(_) => {
+                        let later_unit = f64::from(later.height) / f64::from(later.repetitions);
+                        later_unit == f64::from(spilled_unit)
+                            || later_unit.is_nan()
+                            || spilled_unit.is_nan()
+                    }
+                }
+            };
+            if !matches {
+                continue;
+            }
+            for j in 0..later.points.len().saturating_sub(1) {
+                if point.edge != -1
+                    && point.position == later.points[j].position
+                    && point.edge == later.points[j].edge
+                    && end == later.points[j + 1].position
+                {
+                    later.points[j].edge = -1;
+                    if let Some((reps_f64, top_f64)) = &mut fallback {
+                        *top_f64 = f64::from(later.height) + f64::from(later.base);
+                        *reps_f64 += f64::from(later.repetitions);
+                    } else if let (Ok(h), Ok(b)) =
+                        (Sum::from_f32(later.height), Sum::from_f32(later.base))
+                    {
+                        top = precision.add(h, b);
+                        repetitions =
+                            precision.add(repetitions, Sum::from_i32(i32::from(later.repetitions)));
+                    } else {
+                        let reps_f64 = repetitions.to_f64() + f64::from(later.repetitions);
+                        let top_f64 = f64::from(later.height) + f64::from(later.base);
+                        fallback = Some((reps_f64, top_f64));
+                    }
+                }
+            }
+        }
+        return fallback.map_or_else(|| repetitions.to_f32(), |(r, _)| r as f32);
+    }
+    let mut repetitions = f64::from(initial_repetitions);
+    let unit_height = f64::from(height) / repetitions;
+    let spilled_unit = f64::from(unit_height as f32);
+    let mut top = unit_height * repetitions + f64::from(base);
+    let equal_or_unordered = |a: f64, b: f64| a == b || a.is_nan() || b.is_nan();
+    for later in later_layers.iter_mut() {
+        let later_unit = f64::from(later.height) / f64::from(later.repetitions);
+        if later.flags != 0
+            || !equal_or_unordered(top, f64::from(later.base))
+            || !equal_or_unordered(later_unit, spilled_unit)
+        {
+            continue;
+        }
+        for j in 0..later.points.len().saturating_sub(1) {
+            if point.edge != -1
+                && point.position == later.points[j].position
+                && point.edge == later.points[j].edge
+                && end == later.points[j + 1].position
+            {
+                later.points[j].edge = -1;
+                top = f64::from(later.height) + f64::from(later.base);
+                repetitions += f64::from(later.repetitions);
+            }
+        }
+    }
+    repetitions as f32
 }
 
 fn redundant(

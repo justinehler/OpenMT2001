@@ -39,6 +39,8 @@ struct Window {
     draws: Vec<Duration>,
     intervals: Vec<Duration>,
     phases: [Vec<Duration>; PHASES],
+    /// Queue submissions per draw (one encoder each).
+    submits: Vec<u32>,
     presents: usize,
 }
 impl Window {
@@ -46,6 +48,7 @@ impl Window {
         let other: Duration = frame.phases.iter().flatten().copied().sum();
         frame.phases[Phase::Scene as usize] = Some(elapsed.saturating_sub(other));
         self.draws.push(elapsed);
+        self.submits.push(frame.submits);
         self.presents += usize::from(frame.presented);
         if let Some(interval) = frame.interval {
             self.intervals.push(interval);
@@ -61,6 +64,7 @@ impl Window {
 struct Frame {
     started: Instant,
     phases: [Option<Duration>; PHASES],
+    submits: u32,
     presented: bool,
     interval: Option<Duration>,
 }
@@ -110,6 +114,7 @@ impl Profile {
         state.frame = Some(Frame {
             started: now,
             phases: [None; PHASES],
+            submits: 0,
             presented: false,
             interval: None,
         });
@@ -159,6 +164,7 @@ impl Profile {
             {
                 *frame.phases[Phase::Encode as usize].get_or_insert(Duration::ZERO) += encode;
                 *frame.phases[Phase::Submit as usize].get_or_insert(Duration::ZERO) += submit;
+                frame.submits += 1;
             }
         })
     }
@@ -202,6 +208,19 @@ impl Profile {
                     }
                 })
                 .collect();
+            let submits = &window.submits;
+            if !submits.is_empty() {
+                eprintln!(
+                    "SUBMITS {label} per_draw mean={:.2} p95={} max={}",
+                    submits.iter().map(|&n| f64::from(n)).sum::<f64>() / submits.len() as f64,
+                    {
+                        let mut sorted = submits.clone();
+                        sorted.sort_unstable();
+                        sorted[(sorted.len() * 95).div_ceil(100) - 1]
+                    },
+                    submits.iter().max().copied().unwrap_or(0),
+                );
+            }
             eprintln!(
                 "PHASES {label} host={} scene={} encode={} submit={} acquire={} present={} host_n={}",
                 phases[0],
@@ -367,6 +386,7 @@ mod tests {
                 Some(Duration::from_millis(4)),
                 Some(Duration::from_millis(1)),
             ],
+            submits: 0,
             presented,
             interval: None,
         }
@@ -498,6 +518,7 @@ mod tests {
                 Some(ms(4)),
                 Some(ms(1)),
             ],
+            submits: 0,
             presented,
             interval,
         };
