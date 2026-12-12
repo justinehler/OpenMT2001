@@ -291,105 +291,114 @@ impl Load {
         self.entries.clear();
         self.first = 0;
         self.description_first = 0;
-        let result = (|| -> Result<(), String> {
-            let mut seen = std::collections::BTreeSet::new();
-            let writable_directory = self.profile_root.join("saves");
-            let legacy_directory = self.app_root.join("saves");
-            let legacy_paths = self
-                .campaign_filename
-                .as_deref()
-                .map(|filename| crate::save_menu::matching_legacy_paths(&self.app_root, filename))
-                .transpose()?
-                .unwrap_or_default()
-                .into_iter()
-                .collect::<std::collections::BTreeSet<_>>();
-            let writable_ids = match crate::save_menu::list_slots(&self.profile_root) {
-                Ok(slots) => slots.into_iter().map(|slot| slot.id).collect(),
-                Err(error) => {
+        let mut seen = std::collections::BTreeSet::new();
+        let writable_directory = self.profile_root.join("saves");
+        let legacy_directory = self.app_root.join("saves");
+        let (legacy_paths, legacy_failed) = match self
+            .campaign_filename
+            .as_deref()
+            .map(|filename| crate::save_menu::matching_legacy_paths(&self.app_root, filename))
+        {
+            Some(Ok(paths)) => (
+                paths.into_iter().collect::<std::collections::BTreeSet<_>>(),
+                false,
+            ),
+            Some(Err(error)) => {
+                eprintln!("Load Game: {error}");
+                self.notices
+                    .push(openmt2001::user_files::saves_cannot_be_listed(
+                        &legacy_directory,
+                        &error,
+                    ));
+                (std::collections::BTreeSet::new(), true)
+            }
+            None => (std::collections::BTreeSet::new(), false),
+        };
+        let writable_ids = match crate::save_menu::list_slots(&self.profile_root) {
+            Ok(slots) => slots.into_iter().map(|slot| slot.id).collect(),
+            Err(error) => {
+                self.notices
+                    .push(openmt2001::user_files::saves_cannot_be_listed(
+                        &writable_directory,
+                        &error,
+                    ));
+                std::collections::BTreeSet::new()
+            }
+        };
+        for directory in &self.directories {
+            if legacy_failed && directory == &legacy_directory && directory != &writable_directory {
+                continue;
+            }
+            if !self.directory_visible(directory) {
+                continue;
+            }
+            let files = match fs::read_dir(directory) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    eprintln!("Load Game: {}: {e}", directory.display());
                     self.notices
                         .push(openmt2001::user_files::saves_cannot_be_listed(
-                            &writable_directory,
-                            &error,
+                            directory,
+                            &e.to_string(),
                         ));
-                    std::collections::BTreeSet::new()
-                }
-            };
-            for directory in &self.directories {
-                if !self.directory_visible(directory) {
                     continue;
                 }
-                let files = match fs::read_dir(directory) {
-                    Ok(f) => f,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(e) => {
-                        eprintln!("Load Game: {}: {e}", directory.display());
-                        self.notices
-                            .push(openmt2001::user_files::saves_cannot_be_listed(
-                                directory,
-                                &e.to_string(),
-                            ));
-                        continue;
-                    }
-                };
-                for file in files {
-                    // One entry the system will not describe never hides the
-                    // others.
-                    let Ok(file) = file else { continue };
-                    let Ok(kind) = file.file_type() else { continue };
-                    let regular = kind.is_file();
-                    let path = file.path();
-                    if directory == &legacy_directory
-                        && directory != &writable_directory
-                        && !legacy_paths.contains(&path)
-                    {
-                        continue;
-                    }
-                    if !path
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("sav"))
-                        || !regular
-                    {
-                        continue;
-                    }
-                    let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                    if !seen.insert(canonical) {
-                        continue;
-                    }
-                    // 494ac0 lists each file's stem, like the Save list (497660).
-                    let name = path
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    let modified = file
-                        .metadata()
-                        .ok()
-                        .and_then(|metadata| metadata.modified().ok());
-                    let writable_id = (directory == &writable_directory)
-                        .then(|| file.file_name().to_str().map(str::to_owned))
-                        .flatten()
-                        .filter(|id| writable_ids.contains(id));
-                    self.entries
-                        .push(Entry::read(path, name, modified, writable_id));
+            };
+            for file in files {
+                // One entry the system will not describe never hides the
+                // others.
+                let Ok(file) = file else { continue };
+                let Ok(kind) = file.file_type() else { continue };
+                let regular = kind.is_file();
+                let path = file.path();
+                if directory == &legacy_directory
+                    && directory != &writable_directory
+                    && !legacy_paths.contains(&path)
+                {
+                    continue;
                 }
+                if !path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("sav"))
+                    || !regular
+                {
+                    continue;
+                }
+                let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                if !seen.insert(canonical) {
+                    continue;
+                }
+                // 494ac0 lists each file's stem, like the Save list (497660).
+                let name = path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let modified = file
+                    .metadata()
+                    .ok()
+                    .and_then(|metadata| metadata.modified().ok());
+                let writable_id = (directory == &writable_directory)
+                    .then(|| file.file_name().to_str().map(str::to_owned))
+                    .flatten()
+                    .filter(|id| writable_ids.contains(id));
+                self.entries
+                    .push(Entry::read(path, name, modified, writable_id));
             }
-            self.entries.sort_by(|a, b| {
-                crate::save_menu::compare_save_names(
-                    &a.path.file_name().unwrap_or_default().to_string_lossy(),
-                    &b.path.file_name().unwrap_or_default().to_string_lossy(),
-                )
-                // Different import/profile directories may contain the same
-                // name; retain a deterministic target for each displayed row.
-                .then_with(|| a.path.cmp(&b.path))
-            });
-            Ok(())
-        })();
+        }
+        self.entries.sort_by(|a, b| {
+            crate::save_menu::compare_save_names(
+                &a.path.file_name().unwrap_or_default().to_string_lossy(),
+                &b.path.file_name().unwrap_or_default().to_string_lossy(),
+            )
+            // Different import/profile directories may contain the same
+            // name; retain a deterministic target for each displayed row.
+            .then_with(|| a.path.cmp(&b.path))
+        });
         // Original 494ac0 clears the list selection at +0x388 after the
         // enumeration, including when a saved game already occupies row 0.
         self.chosen = None;
-        if let Err(e) = result {
-            self.fail(e);
-        }
     }
     pub fn count(&self) -> usize {
         if self.refusal_prompt.is_some() {
@@ -922,14 +931,15 @@ impl Load {
                     .get(2243)
                     .ok_or("Load currency symbol missing")?;
                 let suffix = self.strings.get(2244).and_then(|row| row.first()) != Some(&0x4c);
-                let money_text = ui::formatted_float_money(money, symbol, suffix)?;
-                information_text(
-                    &mut fonts,
-                    &self.tab,
-                    &money_text,
-                    self.bounds[19],
-                    0xffffffff,
-                )?;
+                if let Ok(money_text) = ui::formatted_float_money(money, symbol, suffix) {
+                    information_text(
+                        &mut fonts,
+                        &self.tab,
+                        &money_text,
+                        self.bounds[19],
+                        0xffffffff,
+                    )?;
+                }
                 if let Some(description) = self.level_text.description(words[0], &self.strings) {
                     let info = self.bounds[21];
                     let (offsets, wrapped) = openmt2001::prompt_queue::wrap_with_gap(
@@ -1710,6 +1720,89 @@ impl Load {
             refusal_messages: Default::default(),
             refusal_prompt: Default::default(),
             prompt_keys: Default::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod runtime_hardening_tests {
+    use super::*;
+
+    fn synthetic_save(cash_bits: u32) -> Vec<u8> {
+        [0x2000u32, 16, 7, 2001, cash_bits, 1, u32::MAX, 0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect()
+    }
+
+    #[test]
+    fn unreadable_legacy_saves_folder_posts_notice_and_still_lists_profile_saves() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("LOAD_BROKEN_LEGACY_SAVES");
+        let app_root = scratch.0.clone();
+        // Put a regular file where the legacy saves folder belongs so reading it fails.
+        fs::write(app_root.join("saves"), b"not a folder").unwrap();
+        let selected = crate::save_menu::selected_profile_root(&app_root, b"Ann");
+        crate::save_menu::write_target(
+            &selected,
+            &crate::save_menu::Target::NewName("Keep".into()),
+            &synthetic_save(1000.0_f32.to_bits()),
+        )
+        .unwrap();
+        let mut load = Load::routing_test_fixture();
+        load.app_root = app_root.clone();
+        load.import_directory = app_root.join("imports");
+        load.select_profile(Some(b"Ann"));
+        load.open();
+        assert_eq!(
+            load.entries
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Keep"],
+            "a broken legacy saves folder must never hide the profile's own saves"
+        );
+        assert_eq!(
+            load.notices.len(),
+            1,
+            "broken legacy saves folder should produce one plain notice: {:?}",
+            load.notices
+        );
+    }
+
+    #[test]
+    fn selecting_save_with_non_finite_cash_draws_without_failing() {
+        let mut load = Load::routing_test_fixture();
+        let tab = ui::synthetic_text_font(8, 11);
+        load.bounds = vec![[0., 0., 100., 20.]; 25];
+        load.fonts = vec![Surface::solid(); 2];
+        load.list_fonts = vec![Surface::solid(); 2];
+        load.description_fonts = vec![Surface::solid(); 2];
+        load.title_fonts = vec![Surface::solid(); 2];
+        load.slider_textures = vec![Surface::solid(); 109];
+        load.tab = tab.clone();
+        load.list_tab = tab.clone();
+        load.description_tab = tab.clone();
+        load.title_tab = tab;
+        load.strings = vec![(0..96).collect::<Vec<_>>(); 2245];
+        load.strings[2243] = vec![b'$' - 32];
+        for bits in [
+            f32::NAN.to_bits(),
+            f32::INFINITY.to_bits(),
+            f32::NEG_INFINITY.to_bits(),
+            u32::MAX,
+        ] {
+            load.entries = vec![Entry {
+                path: PathBuf::from("corrupt.sav"),
+                name: "corrupt".into(),
+                metadata: Ok([0, 2001, bits, 0]),
+                modified: None,
+                writable_id: Some("corrupt.sav".into()),
+            }];
+            load.chosen = Some(0);
+            assert!(
+                load.surfaces(None, false, None, 255).is_ok(),
+                "non-finite cash bits {bits:#010x} must not fail Load drawing"
+            );
         }
     }
 }

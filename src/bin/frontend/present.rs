@@ -93,6 +93,14 @@ pub(crate) fn surface_size(window: [u32; 2]) -> Option<[u32; 2]> {
     (window[0] != 0 && window[1] != 0).then_some(window)
 }
 
+/// Initial surface dimensions clamped to `[1, limit]`, plus whether the
+/// window exceeded the graphics device's texture limit and had to be clamped.
+pub(crate) fn initial_surface_size(window: [u32; 2], limit: u32) -> ([u32; 2], bool) {
+    let limit = limit.max(1);
+    let clamped = [window[0].clamp(1, limit), window[1].clamp(1, limit)];
+    (clamped, window[0] > limit || window[1] > limit)
+}
+
 /// Set by the device-lost callback, which wgpu may call from any thread.
 #[derive(Default)]
 pub(crate) struct DeviceLoss(Mutex<Option<String>>);
@@ -246,8 +254,16 @@ impl Presenter {
             );
         }
         let size = window.inner_size();
+        let limit = device.limits().max_texture_dimension_2d;
+        let ([width, height], clamped) = initial_surface_size([size.width, size.height], limit);
+        if clamped {
+            eprintln!(
+                "Graphics: initial window {}x{} exceeds the graphics device's limit of {limit} pixels; clamping surface to {width}x{height}",
+                size.width, size.height
+            );
+        }
         let mut config = surface
-            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .get_default_config(&adapter, width, height)
             .ok_or("No surface configuration")?;
         // Original image values are already display encoded; avoid a second sRGB transfer.
         config.format = surface
@@ -285,7 +301,7 @@ impl Presenter {
             config: RefCell::new(config),
             device_loss,
             idle: Cell::new(false),
-            oversize: Cell::new(None),
+            oversize: Cell::new(clamped.then_some([size.width, size.height])),
             blit,
             cached: None,
             frame_profile: Profile::from_env(),
@@ -1435,6 +1451,26 @@ mod surface_recovery_tests {
         assert_eq!(surface_size([800, 0]), None);
         assert_eq!(surface_size([0, 0]), None);
         assert_eq!(surface_size([1, 1]), Some([1, 1]));
+    }
+
+    #[test]
+    fn initial_surface_size_clamps_zero_and_oversize_windows_to_device_limit() {
+        assert_eq!(initial_surface_size([800, 600], 8192), ([800, 600], false));
+        assert_eq!(initial_surface_size([0, 0], 8192), ([1, 1], false));
+        assert_eq!(initial_surface_size([0, 600], 8192), ([1, 600], false));
+        assert_eq!(
+            initial_surface_size([12000, 600], 8192),
+            ([8192, 600], true)
+        );
+        assert_eq!(
+            initial_surface_size([600, 20000], 8192),
+            ([600, 8192], true)
+        );
+        assert_eq!(
+            initial_surface_size([20000, 20000], 8192),
+            ([8192, 8192], true)
+        );
+        assert_eq!(initial_surface_size([4, 4], 0), ([1, 1], true));
     }
 
     #[test]
