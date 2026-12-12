@@ -27,8 +27,7 @@ All four versions play by the 1.4 rules. Choosing an older source does **not** g
 
 ## Multiplayer
 
-- **Multiplayer is experimental.** Players using the same OpenMT2001 build can find games on the local network, join by IP address, chat and start a game. It cannot connect to the original game. The connection is neither authenticated nor encrypted, so use it on a private network only. Not every kind of game action is supported yet. Issue [#30](https://github.com/justinehler/OpenMT2001/issues/30).
-- **The host and join screens are the engine's own layout, not the original's,** with English labels, and the difficulty of computer players is shown as chat lines. Issue [#190](https://github.com/justinehler/OpenMT2001/issues/190).
+- **Multiplayer is experimental.** Players using the same OpenMT2001 build can find games on the local network, join by IP address, download missing maps, chat and start a game. It uses an OpenMT2001 protocol and cannot connect to the original game. The connection is neither authenticated nor encrypted, so use it on a private network only. Full multiplayer equivalence remains under verification. Issue [#30](https://github.com/justinehler/OpenMT2001/issues/30).
 
 ## Platform specific
 

@@ -892,12 +892,14 @@ impl RosterPanel {
                         self.bounds(&format!("3DPIC_P{row}"))?,
                     )?;
                     for id in [2 * i, 2 * i + 1] {
-                        // 49f3a0 clears visibility for remote humans and a
-                        // ready local client. The host keeps its selectors.
-                        if view.network_host.is_some()
-                            && p.kind == Kind::Human
-                            && (i != view.local_row || view.network_host == Some(false) && p.ready)
-                        {
+                        // 49f3a0 clears all arrow visibility first, re-enables
+                        // AI rows only under offline/host authority, and hides
+                        // a ready client's own arrows.
+                        if match view.network_host {
+                            None => false,
+                            Some(true) => p.kind == Kind::Human && i != view.local_row,
+                            Some(false) => i != view.local_row || p.ready,
+                        } {
                             continue;
                         }
                         self.image(
@@ -933,11 +935,14 @@ impl RosterPanel {
                     },
                     self.action_bounds(12 + i)?,
                 )?;
-                self.image(
-                    &mut images,
-                    if p.ready { 262 } else { 261 },
-                    self.action_bounds(18 + i)?,
-                )?;
+                // 4a15e0 skips the ready checkbox when a row is locked/closed.
+                if !view.closed[i] {
+                    self.image(
+                        &mut images,
+                        if p.ready { 262 } else { 261 },
+                        self.action_bounds(18 + i)?,
+                    )?;
+                }
             }
             for (id, label, color) in [(24, 1439, [175, 6, 6]), (25, 1440, [80, 148, 34])] {
                 let b = self.action_bounds(id)?;
@@ -1510,6 +1515,205 @@ mod tests {
                 out[1..out.len() - 6]
                     .iter()
                     .any(|s| s.vertices[0][..2] == b[..2])
+            );
+        }
+    }
+    #[test]
+    fn network_client_hides_ai_character_arrows_while_host_and_offline_keep_them() {
+        let mut panel = synthetic_panel();
+        for id in [97, 101] {
+            panel.generic[id].pixels = vec![0, 100, 255, 255];
+            panel.generic[id + 3].pixels = vec![100, 100, 100, 255];
+        }
+        let empty = Participant {
+            kind: Kind::Empty,
+            token: None,
+            name: Vec::new(),
+            ready: false,
+            difficulty: 0,
+        };
+        let has_image = |images: &[Surface], bounds: [f32; 4]| {
+            images.iter().any(|surface| {
+                surface
+                    .vertices
+                    .first()
+                    .is_some_and(|v| v[..2] == bounds[..2])
+                    && surface
+                        .vertices
+                        .get(2)
+                        .is_some_and(|v| v[..2] == bounds[2..])
+            })
+        };
+        for (network_host, local_row, client_ready, expected_rows) in [
+            (Some(true), 0, false, [true, false, true]),
+            (Some(false), 1, false, [false, true, false]),
+            (Some(false), 1, true, [false, false, false]),
+            (None, 0, false, [true, true, true]),
+        ] {
+            let rows = [
+                Participant {
+                    kind: Kind::Human,
+                    token: Some(0),
+                    name: b"Host".to_vec(),
+                    ready: true,
+                    difficulty: 0,
+                },
+                Participant {
+                    kind: Kind::Human,
+                    token: Some(1),
+                    name: b"Guest".to_vec(),
+                    ready: client_ready,
+                    difficulty: 0,
+                },
+                Participant {
+                    kind: Kind::Ai,
+                    token: Some(2),
+                    name: b"Bot".to_vec(),
+                    ready: true,
+                    difficulty: 0,
+                },
+                empty.clone(),
+                empty.clone(),
+                empty.clone(),
+            ];
+            let host = network_host != Some(false);
+            let enabled = std::array::from_fn(|id| match id {
+                0..=11 => {
+                    let row = id / 2;
+                    row == local_row && (host || !rows[row].ready)
+                        || host && rows[row].kind == Kind::Ai
+                }
+                _ => false,
+            });
+            let out = panel
+                .row_surfaces(
+                    None,
+                    false,
+                    [&[], &[]],
+                    |b| Ok(openmt2001::level_text::ascii(&String::from_utf8_lossy(b))),
+                    Presentation {
+                        chat: None,
+                        network_host,
+                        visible: true,
+                        rows: &rows,
+                        enabled,
+                        start_enabled: false,
+                        local_row,
+                        name_focused: false,
+                        chat_focused: false,
+                        closed: [false; 6],
+                    },
+                    255,
+                )
+                .unwrap();
+            let images = &out[1..out.len() - 6];
+            for (row, expected) in expected_rows.into_iter().enumerate() {
+                for id in [2 * row, 2 * row + 1] {
+                    let bounds = panel.action_bounds(id).unwrap();
+                    assert_eq!(
+                        has_image(images, bounds),
+                        expected,
+                        "network_host={network_host:?}, client_ready={client_ready}, row={row}, id={id}"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn closed_lobby_slot_omits_ready_checkbox_while_open_and_occupied_draw_it() {
+        let mut panel = synthetic_panel();
+        for (id, marker) in [
+            (257, [10, 0, 0, 255]),
+            (258, [20, 0, 0, 255]),
+            (259, [30, 0, 0, 255]),
+            (261, [40, 0, 0, 255]),
+            (262, [50, 0, 0, 255]),
+        ] {
+            panel.generic[id].pixels = marker.to_vec();
+        }
+        let empty = Participant {
+            kind: Kind::Empty,
+            token: None,
+            name: Vec::new(),
+            ready: false,
+            difficulty: 0,
+        };
+        let rows = [
+            Participant {
+                kind: Kind::Human,
+                token: Some(0),
+                name: b"Host".to_vec(),
+                ready: true,
+                difficulty: 0,
+            },
+            Participant {
+                kind: Kind::Ai,
+                token: Some(1),
+                name: b"Bot".to_vec(),
+                ready: true,
+                difficulty: 0,
+            },
+            empty.clone(),
+            empty.clone(),
+            Participant {
+                kind: Kind::Human,
+                token: Some(2),
+                name: b"Guest".to_vec(),
+                ready: false,
+                difficulty: 0,
+            },
+            empty,
+        ];
+        let closed = [false, false, false, true, false, true];
+        let out = panel
+            .row_surfaces(
+                None,
+                false,
+                [&[], &[]],
+                |b| Ok(openmt2001::level_text::ascii(&String::from_utf8_lossy(b))),
+                Presentation {
+                    chat: None,
+                    network_host: Some(true),
+                    visible: true,
+                    rows: &rows,
+                    enabled: [false; 26],
+                    start_enabled: false,
+                    local_row: 0,
+                    name_focused: false,
+                    chat_focused: false,
+                    closed,
+                },
+                255,
+            )
+            .unwrap();
+        let images = &out[1..out.len() - 6];
+        let image_at = |bounds: [f32; 4]| {
+            images.iter().find(|surface| {
+                surface
+                    .vertices
+                    .first()
+                    .is_some_and(|v| v[..2] == bounds[..2])
+                    && surface
+                        .vertices
+                        .get(2)
+                        .is_some_and(|v| v[..2] == bounds[2..])
+            })
+        };
+        let expected_slot = [259, 258, 259, 257, 259, 257];
+        let expected_ready = [Some(262), Some(262), Some(261), None, Some(261), None];
+        for row in 0..6 {
+            let slot = image_at(panel.action_bounds(12 + row).unwrap())
+                .expect("every slot paints its type icon");
+            assert_eq!(
+                slot.pixels, panel.generic[expected_slot[row]].pixels,
+                "row {row}"
+            );
+            let checkbox = image_at(panel.action_bounds(18 + row).unwrap());
+            assert_eq!(
+                checkbox.map(|surface| surface.pixels.as_slice()),
+                expected_ready[row].map(|id| panel.generic[id].pixels.as_slice()),
+                "row {row} closed={}",
+                closed[row]
             );
         }
     }
