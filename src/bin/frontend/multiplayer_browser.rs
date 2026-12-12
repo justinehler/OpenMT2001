@@ -215,7 +215,7 @@ impl BrowserPanel {
     }
     pub(super) fn control_bounds(&self, id: usize) -> [f32; 4] {
         // Validated when loading the original panel.
-        if matches!(id, 8 | 9 | 10) {
+        if matches!(id, 8..=10) {
             let host = self
                 .bounds("HOST_BUTTON")
                 .unwrap_or([20., 400., 100., 430.]);
