@@ -1290,7 +1290,7 @@ impl Renderer {
     }
 
     /// Draw world geometry after the base scene using its retained depth.
-    /// Pavement lettering uses `draw_prepared_with_pavement_labels` instead
+    /// Pavement lettering uses `draw_city_with_pavement_labels` instead
     /// so the lamp pools can modify its already painted destination color.
     pub fn draw_world_overlay(
         &self,
@@ -2540,6 +2540,10 @@ mod retain;
 #[cfg(all(test, feature = "capture"))]
 #[path = "render/retain_tests.rs"]
 mod retain_tests;
+
+#[cfg(test)]
+#[path = "render/single_city_pass_tests.rs"]
+mod single_city_pass_tests;
 
 #[cfg(test)]
 #[path = "render/facade_option_tests.rs"]
