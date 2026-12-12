@@ -26,8 +26,9 @@ use openmt_frontend::{
     modal_frame, navigation, notice_panel, object_scene, ownership_badges, pause_banner,
     people_scene, preferred_token, present, profile, profile_settings, prompt, render_settings,
     result_presentation, save_appearance, save_dialog, scenarios, screenshot_toast, selection,
-    settings_menu, static_detail, stats_panel, strategic_scene, tooltip, transport_audio,
-    transport_scene, tree_scene, tutorial_visual, ui, ui_text, utility_report, vehicle_scene,
+    settings_menu, spectator_overlay, static_detail, stats_panel, strategic_scene, tooltip,
+    transport_audio, transport_scene, tree_scene, tutorial_visual, ui, ui_text, utility_report,
+    vehicle_scene,
 };
 #[cfg(test)]
 use openmt_frontend::{music_gain, saved_current_player};

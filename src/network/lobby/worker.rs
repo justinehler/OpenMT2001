@@ -157,8 +157,47 @@ pub enum Open {
         name: Vec<u8>,
         release: Release,
     },
+    /// Wrap any `Host`, `Join`, or `Spectate` request with an optional server
+    /// password. Plaintext passwords never travel over the wire (salted SHA-256).
+    Authenticated {
+        open: Box<Open>,
+        password: Vec<u8>,
+    },
 }
 impl Open {
+    /// Attach an optional server password to a `Host`, `Join`, or `Spectate`
+    /// open request. An empty password leaves the request passwordless.
+    pub fn with_password(self, password: impl Into<Vec<u8>>) -> Self {
+        let password = password.into();
+        if password.is_empty() {
+            self
+        } else {
+            Self::Authenticated {
+                open: Box::new(self),
+                password,
+            }
+        }
+    }
+    /// Unwrap any `Authenticated` wrapper into `(inner, password)`.
+    fn into_parts(self) -> (Self, Option<Vec<u8>>) {
+        let mut current = self;
+        let mut password = None;
+        while let Self::Authenticated { open, password: pw } = current {
+            if !pw.is_empty() && password.is_none() {
+                password = Some(pw);
+            }
+            current = *open;
+        }
+        (current, password)
+    }
+    /// Role requested by this `Open` action.
+    pub fn role(&self) -> super::JoinRole {
+        match self {
+            Self::Spectate { .. } => super::JoinRole::Spectator,
+            Self::Authenticated { open, .. } => open.role(),
+            _ => super::JoinRole::Player,
+        }
+    }
     /// Construct a join request for either `JoinRole::Player` or `JoinRole::Spectator`.
     pub fn join_with_role(
         selection: Selection,
@@ -311,10 +350,7 @@ impl Handle {
         scripts: Option<PathBuf>,
         discovery: Discovery,
     ) -> Result<Self, String> {
-        let role = match &open {
-            Open::Spectate { .. } => super::JoinRole::Spectator,
-            _ => super::JoinRole::Player,
-        };
+        let role = open.role();
         let chat = std::sync::Arc::new(std::sync::Mutex::new(network::chat::Display::new()));
         let worker_chat = chat.clone();
         let attempt = owner.begin().map_err(|e| e.to_string())?;
@@ -499,6 +535,10 @@ impl Handle {
     /// `None` until this peer is admitted.
     pub fn chat_view(&self) -> Option<network::chat::View> {
         self.chat.lock().ok()?.view()
+    }
+    /// The latest admitted lobby snapshot known to this worker, if any.
+    pub fn lobby_snapshot(&self) -> Option<Snapshot> {
+        self.chat.lock().ok()?.snapshot.clone()
     }
     /// Submits one chat line: group delivery with `None` (lobby), or the selected
     /// recipients (in-game Chat panel). Returns false, sending and echoing nothing, for
@@ -911,6 +951,7 @@ fn run(
         scripts,
         discovery,
     } = local;
+    let (open, password) = open.into_parts();
     if let Open::Probe(address) = &open {
         match network::transport::probe(*address, network_timeout) {
             Ok((session, snapshot)) => {
@@ -945,6 +986,7 @@ fn run(
         Open::Join { selection, .. } => (false, selection.address),
         Open::Reconnect(creds) => (false, creds.address),
         Open::Spectate { address, .. } => (false, *address),
+        Open::Authenticated { .. } => unreachable!("unwrapped by into_parts"),
     };
     let address = match &open {
         Open::Host { address, .. } => {
@@ -958,7 +1000,7 @@ fn run(
                 id[i] ^= b;
             }
             owner
-                .listen(attempt, *address, id)
+                .listen_with_password(attempt, *address, id, password)
                 .map_err(|e| e.to_string())?
         }
         Open::Reconnect(creds) => {
@@ -981,15 +1023,27 @@ fn run(
             release,
         } => {
             owner
-                .connect_spectator(attempt, *address, name.clone(), *release, network_timeout)
+                .connect_spectator_with_password(
+                    attempt,
+                    *address,
+                    name.clone(),
+                    *release,
+                    network_timeout,
+                    password,
+                )
                 .map_err(|e| e.to_string())?;
             *address
         }
         _ => {
             // STRUCTURAL GUARANTEE: run is invoked only inside thread::spawn above.
-            owner
-                .connect(attempt, address, network_timeout)
-                .map_err(|e| e.to_string())?;
+            match password {
+                Some(pw) => owner
+                    .connect_with_password(attempt, address, network_timeout, Some(pw))
+                    .map_err(|e| e.to_string())?,
+                None => owner
+                    .connect(attempt, address, network_timeout)
+                    .map_err(|e| e.to_string())?,
+            }
             address
         }
     };

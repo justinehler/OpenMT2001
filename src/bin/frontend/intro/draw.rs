@@ -63,9 +63,15 @@ impl Intro {
                         .live_status
                         .as_ref()
                         .and_then(|s| s.session_lost_notice.clone());
+                    let reconnect_creds = view
+                        .live_status
+                        .as_ref()
+                        .filter(|s| s.connected_host_lost || s.session_lost_notice.is_some())
+                        .and_then(|s| s.reconnect_credentials.clone());
                     self.retire_inspection();
                     if let Some(menu) = &mut self.menu {
                         menu.finish_result(target)?;
+                        menu.multiplayer.retain_reconnect(reconnect_creds);
                         if let Some(notice) = lost_notice {
                             menu.post_network_notice(notice);
                         }

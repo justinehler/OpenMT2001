@@ -336,7 +336,9 @@ impl State {
             | Message::ReconnectRequest { .. }
             | Message::ReconnectRejected { .. }
             | Message::SpectatorHello { .. }
-            | Message::SpectatorWelcome { .. } => {
+            | Message::SpectatorWelcome { .. }
+            | Message::AuthChallenge { .. }
+            | Message::AuthResponse { .. } => {
                 return Err(Error::Tag);
             }
         }
@@ -848,6 +850,15 @@ pub enum Message {
     ReconnectSnapshot(Box<snapshot_transfer::SnapshotHeader>),
     /// Authority -> reconnecting player or spectator: one chunk of snapshot bytes.
     SnapshotChunk(snapshot_transfer::Chunk),
+    /// Admission handshake: host -> client per-connection 16-byte random salt
+    /// for password-protected lobbies. Never sent when the host has no password.
+    AuthChallenge {
+        nonce: [u8; 16],
+    },
+    /// Admission handshake: client -> host `SHA-256(nonce || password)`.
+    AuthResponse {
+        digest: [u8; 32],
+    },
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {

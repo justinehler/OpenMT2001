@@ -227,7 +227,10 @@ pub fn lobby(
         peer.seed
     );
     Ok(Some((
-        crate::intro::connected_start::Request { ticket, worker },
+        crate::intro::connected_start::Request::Fresh {
+            ticket: Box::new(ticket),
+            worker,
+        },
         peer,
     )))
 }

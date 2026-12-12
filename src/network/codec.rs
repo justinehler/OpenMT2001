@@ -20,9 +20,12 @@
 //! 34=reconnect token (slot, 16-byte token), 35=reconnect request (slot, token, name),
 //! 36=reconnect/spectator rejected (reason u8), 37=spectator hello (release, name),
 //! 38=spectator welcome (slot, playing u8), 39=reconnect snapshot header,
-//! 40=snapshot chunk (index u32, last u8, len u16, data). StartReady includes a u16 standby port.
+//! 40=snapshot chunk (index u32, last u8, len u16, data),
+//! 41=auth challenge (16-byte random nonce), 42=auth response (32-byte SHA-256 digest).
+//! StartReady includes a u16 standby port.
 //! Hello, Probe and SpectatorHello have a zero session; Welcome, SpectatorWelcome,
-//! ReconnectRequest and ReconnectRejected carry the host's session. Admission frames
+//! ReconnectRequest, ReconnectRejected, AuthChallenge and AuthResponse carry the
+//! host's session. Admission frames
 //! use sequence zero, outside the application sequence. Payloads are field encodings,
 //! never Rust/native struct copies. Sequences start at zero per adopted link.
 use super::lobby::{Request, Settings, Slot, Snapshot};
@@ -68,6 +71,8 @@ impl Decoder {
                 | Message::ReconnectRejected { .. }
                 | Message::SpectatorHello { .. }
                 | Message::SpectatorWelcome { .. }
+                | Message::AuthChallenge { .. }
+                | Message::AuthResponse { .. }
         ) {
             return Err(Error::Tag);
         }
@@ -205,6 +210,12 @@ fn validate(message: &Message) -> Result<()> {
         }
         Message::ReconnectSnapshot(header) => header.validate()?,
         Message::SnapshotChunk(chunk) => chunk.validate()?,
+        Message::AuthChallenge { nonce } => {
+            if *nonce == [0; 16] {
+                return Err(Error::Content);
+            }
+        }
+        Message::AuthResponse { .. } => {}
     }
     Ok(())
 }
@@ -497,6 +508,14 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
             payload.extend_from_slice(&(chunk.data.len() as u16).to_le_bytes());
             payload.extend_from_slice(&chunk.data);
             40
+        }
+        Message::AuthChallenge { nonce } => {
+            payload.extend_from_slice(nonce);
+            41
+        }
+        Message::AuthResponse { digest } => {
+            payload.extend_from_slice(digest);
+            42
         }
     };
     if payload.len() > MAX_FRAME - HEADER {
@@ -904,6 +923,12 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
             reader.at = end;
             Message::SnapshotChunk(snapshot_transfer::Chunk { index, data, last })
         }
+        41 => Message::AuthChallenge {
+            nonce: reader.take()?,
+        },
+        42 => Message::AuthResponse {
+            digest: reader.take()?,
+        },
         _ => return Err(Error::Tag),
     };
     if reader.at != reader.bytes.len() {
@@ -939,6 +964,8 @@ fn envelope(frame: &Frame) -> Result<()> {
             | Message::ReconnectRejected { .. }
             | Message::SpectatorHello { .. }
             | Message::SpectatorWelcome { .. }
+            | Message::AuthChallenge { .. }
+            | Message::AuthResponse { .. }
     ) && frame.sequence != 0
     {
         return Err(Error::Sequence);

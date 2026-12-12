@@ -65,6 +65,12 @@ pub fn map_transfer_notices() -> MapTransferNotices {
 /// Title of the network notice for players whose game versions differ.
 pub const VERSION_MISMATCH_TITLE: &str = "Different versions";
 
+/// Title of the network notice when a server rejects a join for a wrong password.
+pub const WRONG_PASSWORD_TITLE: &str = "Wrong password";
+
+/// Title of the network notice when a reconnect or spectator join is refused.
+pub const JOIN_REFUSED_TITLE: &str = "Could not join";
+
 /// Told to the player hosting, when someone with another game version asks to
 /// join. The host's lobby stays as it was.
 pub fn version_mismatch_for_host(host: Release, guest: Release) -> String {

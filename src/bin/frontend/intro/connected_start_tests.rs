@@ -798,9 +798,10 @@ fn linked_sessions<'s, const PEERS: usize>(
         let (((worker, (ticket, stage)), inputs), seed) = peers.next().unwrap();
         inputs
             .connect_joined(
-                Prepared {
-                    request: Request { ticket, worker },
-                    stage,
+                Prepared::Fresh {
+                    ticket: Box::new(ticket),
+                    worker,
+                    stage: Box::new(stage),
                 },
                 seed,
             )

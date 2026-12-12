@@ -9,11 +9,16 @@ pub(crate) enum Mode {
     Join(IpAddr),
 }
 
+/// Maximum length in bytes accepted for a CLI or UI lobby password.
+pub(crate) const MAX_PASSWORD_LEN: usize = 64;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Options {
     pub mode: Option<Mode>,
     pub port: u16,
     pub session_name: Option<Vec<u8>>,
+    pub spectate: bool,
+    pub password: Option<String>,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -21,13 +26,17 @@ impl Default for Options {
             mode: None,
             port: DEFAULT_PORT,
             session_name: None,
+            spectate: false,
+            password: None,
         }
     }
 }
 impl Options {
-    /// Consume only the GUI's single-dash network switches. Diagnostics go to
-    /// the caller's log, never a panel. A missing value leaves the next switch
-    /// untouched so valid options later in the command still take effect.
+    /// Consume the GUI's network switches (`-host`, `-join`, `-port`,
+    /// `-sessionname`, `--spectate`/`-spectate`, `--password`/`-password`).
+    /// Diagnostics go to the caller's log, never a panel. A missing value
+    /// leaves the next switch untouched so valid options later in the command
+    /// still take effect.
     pub fn consume(
         &mut self,
         option: &str,
@@ -39,7 +48,19 @@ impl Options {
             self.mode = Some(Mode::Host);
             return true;
         }
-        if !matches!(option.as_str(), "-join" | "-port" | "-sessionname") {
+        if matches!(option.as_str(), "--spectate" | "-spectate") {
+            self.spectate = true;
+            if let Some(ip_text) = args.next_if(|value| value.parse::<IpAddr>().is_ok())
+                && let Ok(address) = ip_text.parse::<IpAddr>()
+            {
+                self.mode = Some(Mode::Join(address));
+            }
+            return true;
+        }
+        if !matches!(
+            option.as_str(),
+            "-join" | "-port" | "-sessionname" | "--password" | "-password"
+        ) {
             return false;
         }
         let Some(value) = args.next_if(|value| {
@@ -68,6 +89,16 @@ impl Options {
                         self.session_name = Some(name.into_iter().take(31).collect());
                     }
                     _ => log("Multiplayer: invalid -sessionname value".into()),
+                }
+            }
+            "--password" | "-password" => {
+                if !value.is_empty()
+                    && value.len() <= MAX_PASSWORD_LEN
+                    && !value.bytes().any(|b| b == 0 || b < 32 || b == 127)
+                {
+                    self.password = Some(value);
+                } else {
+                    log("Multiplayer: invalid --password value".into());
                 }
             }
             _ => unreachable!(),
@@ -171,5 +202,34 @@ mod tests {
         let (_, log, other) = parse(&["headless", "--host", "--join", "127.0.0.1:2300"]);
         assert!(log.is_empty());
         assert_eq!(other, ["headless", "--host", "--join", "127.0.0.1:2300"]);
+    }
+
+    #[test]
+    fn multiplayer_launch_parses_spectate_and_password_options() {
+        let (options, log, other) = parse(&["--spectate", "127.0.0.1", "--password", "secret-42"]);
+        assert!(log.is_empty());
+        assert!(other.is_empty());
+        assert!(options.spectate);
+        assert_eq!(options.mode, Some(Mode::Join("127.0.0.1".parse().unwrap())));
+        assert_eq!(options.password.as_deref(), Some("secret-42"));
+
+        let (options, log, _) = parse(&["-join", "127.0.0.1", "--spectate", "-password", "pw"]);
+        assert!(log.is_empty());
+        assert!(options.spectate);
+        assert_eq!(options.mode, Some(Mode::Join("127.0.0.1".parse().unwrap())));
+        assert_eq!(options.password.as_deref(), Some("pw"));
+
+        // Invalid passwords (empty, control chars, too long) are logged and ignored.
+        let long_pw = "x".repeat(MAX_PASSWORD_LEN + 1);
+        for args in [
+            vec!["--password"],
+            vec!["--password", ""],
+            vec!["--password", "bad\nline"],
+            vec!["--password", long_pw.as_str()],
+        ] {
+            let (options, log, _) = parse(&args);
+            assert_eq!(options.password, None, "{args:?}");
+            assert_eq!(log.len(), 1, "{args:?}");
+        }
     }
 }

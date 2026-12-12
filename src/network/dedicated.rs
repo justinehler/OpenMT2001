@@ -41,12 +41,9 @@ pub struct ServerConfig {
     pub bind: SocketAddr,
     /// Advertised session name (1..=31 printable ASCII/Windows-1252 bytes).
     pub session_name: String,
-    /// Optional join password.
-    ///
-    /// Note: the current OpenMT2001 lobby wire protocol (`network::lobby`) does
-    /// not yet transmit a join password during handshake. This field is parsed,
-    /// validated, and preserved in `server.toml`; if non-empty, startup logs a
-    /// prominent warning that enforcement is not active on the wire yet.
+    /// Optional join password enforced via a per-connection salted SHA-256
+    /// challenge/response handshake (`SHA-256(nonce || password)`). Plaintext
+    /// passwords never travel over the wire; empty disables authentication.
     pub password: String,
     /// Multiplayer map filename under `scripts/MAPS/` (e.g. `goodspread.lua`).
     pub map: String,
@@ -106,19 +103,10 @@ impl ServerConfig {
         parse_objective_id(&self.objective)
     }
 
-    /// Returns a clear warning message when `password` is set, because the
-    /// current lobby handshake does not enforce join passwords on the wire.
-    pub fn password_warning(&self) -> Option<&'static str> {
-        if self.password.is_empty() {
-            None
-        } else {
-            Some(
-                "server.toml sets a non-empty `password`, but the current OpenMT2001 lobby \
-                 protocol does not carry a join password during handshake. Do not rely on \
-                 `password` for access control; bind to a private LAN/VPN or protect the TCP \
-                 port with a firewall.",
-            )
-        }
+    /// Returns `true` when this server enforces a non-empty join password via
+    /// the salted SHA-256 handshake.
+    pub fn password_required(&self) -> bool {
+        !self.password.is_empty()
     }
 
     /// Validate all configuration invariants before starting the server.
@@ -316,12 +304,12 @@ impl ServerConfig {
         writeln!(out).unwrap();
         writeln!(
             out,
-            "# Optional join password (reserved: current lobby handshake does not enforce"
+            "# Optional join password enforced via salted SHA-256 challenge/response"
         )
         .unwrap();
         writeln!(
             out,
-            "# passwords on the wire yet; restrict access via LAN/VPN or firewall rules)."
+            "# (leave empty for an open passwordless lobby; plaintext never crosses the wire)."
         )
         .unwrap();
         writeln!(out, "password = \"{}\"", escape_toml_string(&self.password)).unwrap();
@@ -1174,8 +1162,11 @@ pub fn run_dedicated_server<B: MatchBackend>(
     out: &mut dyn Write,
 ) -> Result<(), String> {
     config.validate()?;
-    if let Some(warning) = config.password_warning() {
-        let _ = writeln!(out, "[server] WARNING: {warning}");
+    if config.password_required() {
+        let _ = writeln!(
+            out,
+            "[server] password protection enabled (salted SHA-256 challenge/response)"
+        );
         let _ = out.flush();
     }
 
@@ -1198,6 +1189,7 @@ pub fn run_dedicated_server<B: MatchBackend>(
             bind_addr,
             initial_snapshot.clone(),
             token_names,
+            &config.password,
             scripts,
             config.lan_discovery,
             shutdown,
@@ -1353,6 +1345,7 @@ fn open_host_with_retry(
     address: SocketAddr,
     snapshot: Snapshot,
     token_names: [Vec<u8>; 10],
+    password: &str,
     scripts: Option<std::path::PathBuf>,
     lan_discovery: bool,
     shutdown: &ShutdownSignal,
@@ -1363,7 +1356,8 @@ fn open_host_with_retry(
             address,
             snapshot: snapshot.clone(),
             token_names: token_names.clone(),
-        };
+        }
+        .with_password(password.as_bytes());
         let result = if lan_discovery {
             match &scripts {
                 Some(dir) => Handle::open_with_scripts(open, dir.clone()),
@@ -1690,7 +1684,7 @@ mod tests {
         assert!(default_cfg.auto_restart);
         assert!(default_cfg.lan_discovery);
         assert_eq!(default_cfg.remote_human_slots(), 3);
-        assert!(default_cfg.password_warning().is_none());
+        assert!(!default_cfg.password_required());
 
         let rendered = ServerConfig::default_toml();
         let parsed = ServerConfig::parse_toml(&rendered).unwrap();
@@ -1726,7 +1720,7 @@ lan_discovery = false
         assert_eq!(cfg.bind, "127.0.0.1:2400".parse().unwrap());
         assert_eq!(cfg.session_name, "Friday Night \"Tycoon\"");
         assert_eq!(cfg.password, "secret");
-        assert!(cfg.password_warning().is_some());
+        assert!(cfg.password_required());
         assert_eq!(cfg.map, "empty.lua");
         assert_eq!(cfg.objective, "net3");
         assert_eq!(cfg.objective_level_id().unwrap(), 300_003);
@@ -2294,6 +2288,141 @@ lan_discovery = false
 
         // Shutdown cleanly via ShutdownSignal (same path as SIGTERM/SIGINT).
         shutdown.trigger();
+        let result = server_thread.join().expect("server thread joined cleanly");
+        assert!(result.is_ok(), "server returned error: {result:?}");
+    }
+
+    #[test]
+    fn dedicated_server_enforces_configured_password_on_wire() {
+        let config = ServerConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            session_name: "Secret Server".into(),
+            password: "tycoon-password-42".into(),
+            ai_players: 1,
+            max_humans: 2,
+            min_humans_to_start: 1,
+            auto_start_when_ready: true,
+            auto_restart: false,
+            lan_discovery: false,
+            ..ServerConfig::default()
+        };
+        config.validate().unwrap();
+        assert!(config.password_required());
+
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (console_tx, console) = ConsoleReader::channel();
+        let shutdown = ShutdownSignal::new();
+        let shared_out = SharedOutput::default();
+        let mut out_writer = shared_out.clone();
+        let cfg_clone = config.clone();
+        let shutdown_clone = shutdown.clone();
+        let server_thread = thread::spawn(move || {
+            let mut backend = LoopbackBackend {
+                lobby_ready_tx: ready_tx,
+                match_ticks: 20,
+                next_world: 0,
+            };
+            run_dedicated_server(
+                &cfg_clone,
+                &mut backend,
+                &console,
+                &shutdown_clone,
+                &mut out_writer,
+            )
+        });
+
+        let (match_no, addr) = ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("passworded dedicated lobby became ready");
+        assert_eq!(match_no, 1);
+
+        let logs = shared_out.text();
+        assert!(
+            logs.contains("password protection enabled"),
+            "expected password enabled log, got: {logs}"
+        );
+        assert!(
+            !logs.contains("WARNING"),
+            "obsolete password warning should be removed: {logs}"
+        );
+
+        let selection = probe_isolated(addr);
+
+        let wait_reject = |handle: &Handle| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let _ = handle.poll();
+                if let Some(reason) = handle.rejected_reason() {
+                    return reason;
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for rejection");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        // Missing password -> WrongPassword.
+        let missing = Handle::open_isolated(
+            Open::Join {
+                selection: selection.clone(),
+                name: b"NoPass".to_vec(),
+                token: 1,
+                release: Release::V1_4,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            wait_reject(&missing),
+            network::snapshot_transfer::RejectReason::WrongPassword
+        );
+
+        // Wrong password -> WrongPassword.
+        let wrong = Handle::open_isolated(
+            Open::Join {
+                selection: selection.clone(),
+                name: b"WrongPass".to_vec(),
+                token: 1,
+                release: Release::V1_4,
+            }
+            .with_password(b"not-the-password"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            wait_reject(&wrong),
+            network::snapshot_transfer::RejectReason::WrongPassword
+        );
+
+        // Correct password -> joins lobby cleanly!
+        let client = Handle::open_isolated(
+            Open::Join {
+                selection,
+                name: b"Authorized".to_vec(),
+                token: 1,
+                release: Release::V1_4,
+            }
+            .with_password(config.password.as_bytes()),
+            None,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut admitted = false;
+        while !admitted {
+            if let Some(Update::Lobby(view)) = client.poll()
+                && view.snapshot.local_row(view.local_peer).is_some()
+            {
+                admitted = true;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "authorized client never admitted"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let _ = console_tx.send("quit\n".into());
+        shutdown.trigger();
+        drop(client);
         let result = server_thread.join().expect("server thread joined cleanly");
         assert!(result.is_ok(), "server returned error: {result:?}");
     }

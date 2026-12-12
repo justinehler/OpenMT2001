@@ -86,6 +86,8 @@ pub(super) struct Presentation<'a> {
     pub controls: &'a [(usize, [f32; 4], Vec<u8>, bool)],
     pub address: &'a [u8],
     pub editing: bool,
+    pub password_masked: &'a [u8],
+    pub password_editing: bool,
     pub probing: bool,
     pub rows: &'a [Vec<u8>],
     pub selected: Option<usize>,
@@ -213,6 +215,31 @@ impl BrowserPanel {
     }
     pub(super) fn control_bounds(&self, id: usize) -> [f32; 4] {
         // Validated when loading the original panel.
+        if matches!(id, 8 | 9 | 10) {
+            let host = self
+                .bounds("HOST_BUTTON")
+                .unwrap_or([20., 400., 100., 430.]);
+            let join = self
+                .bounds("JOIN_BUTTON")
+                .unwrap_or([120., 400., 200., 430.]);
+            let cancel = self
+                .bounds("CANCEL_BUTTON")
+                .unwrap_or([220., 400., 300., 430.]);
+            let top = (host[3] + 4.).min(452.);
+            let bottom = (top + 22.).min(476.);
+            let left = host[0];
+            let right = join[2].max(left + 160.);
+            let mid = ((left + right) * 0.5).trunc();
+            return match id {
+                9 => [left, top, mid - 2., bottom],
+                10 => [mid + 2., top, right, bottom],
+                _ => {
+                    let pw_left = cancel[0].max(right + 6.);
+                    let pw_right = cancel[2].max(pw_left + 120.).min(634.);
+                    [pw_left, top, pw_right, bottom]
+                }
+            };
+        }
         let name = match id {
             0 => "HOST_BUTTON",
             4 => "JOIN_BUTTON",
@@ -484,11 +511,43 @@ impl BrowserPanel {
             view.editing && !view.probing,
             view.ui_tick,
         )?;
+        let password_box = self.control_bounds(8);
+        shapes.rect(
+            password_box,
+            [if view.password_editing && !view.probing {
+                0xff6ed1e1
+            } else {
+                0xff708090
+            }; 4],
+        );
+        shapes.rect(
+            [
+                password_box[0] + 1.,
+                password_box[1] + 1.,
+                password_box[2] - 1.,
+                password_box[3] - 1.,
+            ],
+            [0xff141d3d; 4],
+        );
+        if !view.password_masked.is_empty() || (view.password_editing && !view.probing) {
+            ui::text_entry(
+                &mut pages[1],
+                &mut shapes,
+                &self.fonts[1].tab,
+                view.password_masked,
+                password_box,
+                false,
+                view.password_editing && !view.probing,
+                view.ui_tick,
+            )?;
+        }
         for (id, bounds, text, enabled) in view.controls {
             let hovered = view.pointer.is_some_and(|p| super::inside(*bounds, p));
             let color = match id {
                 0 => [166, 133, 0],
                 4 => [80, 148, 34],
+                9 => [30, 118, 158],
+                10 => [148, 110, 26],
                 _ => [175, 6, 6],
             };
             ui::button(
@@ -608,6 +667,8 @@ mod tests {
                         controls: &[],
                         address: &[],
                         editing: false,
+                        password_masked: &[],
+                        password_editing: false,
                         probing: false,
                         rows: std::slice::from_ref(&encoded),
                         selected: Some(0),
@@ -675,6 +736,8 @@ mod tests {
                 controls: &[],
                 address: &[],
                 editing: false,
+                password_masked: &[],
+                password_editing: false,
                 probing,
                 rows,
                 selected: None,

@@ -10,17 +10,30 @@ use openmt2001::network::{
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-pub struct Request {
-    pub ticket: Ticket,
-    pub worker: Handle,
+pub enum Request {
+    Fresh {
+        ticket: Box<Ticket>,
+        worker: Handle,
+    },
+    Snapshot {
+        snapshot: Box<network::snapshot_transfer::CompletedSnapshot>,
+        worker: Handle,
+    },
 }
-pub(crate) struct Prepared {
-    request: Request,
-    stage: Staged,
+pub(crate) enum Prepared {
+    Fresh {
+        ticket: Box<Ticket>,
+        worker: Handle,
+        stage: Box<Staged>,
+    },
+    Snapshot {
+        snapshot: Box<network::snapshot_transfer::CompletedSnapshot>,
+        worker: Handle,
+    },
 }
 pub(super) struct Pending {
     request: Option<Request>,
-    staged: mpsc::Receiver<Staged>,
+    staged: Option<mpsc::Receiver<Staged>>,
     ready: Option<Staged>,
     validated: bool,
     /// An authority-side map notice for the lobby to show (0x450870).
@@ -28,30 +41,46 @@ pub(super) struct Pending {
 }
 impl Pending {
     pub(super) fn start(request: Request, inputs: Arc<SceneInputs>) -> Result<Self, String> {
-        let (tx, staged) = mpsc::sync_channel(1);
-        let ticket = request.ticket.clone();
-        request.worker.stage(move || {
-            let _scope = inputs.capabilities.enter();
-            let stage = inputs.stage_connected(&ticket)?;
-            let content = stage.content;
-            tx.try_send(stage)
-                .map_err(|_| "Connected staging was cancelled".to_string())?;
-            Ok(content)
-        })?;
-        Ok(Self {
-            request: Some(request),
-            staged,
-            ready: None,
-            validated: false,
-            map_notice: None,
-        })
+        match request {
+            Request::Fresh { ticket, worker } => {
+                let (tx, staged) = mpsc::sync_channel(1);
+                let stage_ticket = ticket.clone();
+                worker.stage(move || {
+                    let _scope = inputs.capabilities.enter();
+                    let stage = inputs.stage_connected(&stage_ticket)?;
+                    let content = stage.content;
+                    tx.try_send(stage)
+                        .map_err(|_| "Connected staging was cancelled".to_string())?;
+                    Ok(content)
+                })?;
+                Ok(Self {
+                    request: Some(Request::Fresh { ticket, worker }),
+                    staged: Some(staged),
+                    ready: None,
+                    validated: false,
+                    map_notice: None,
+                })
+            }
+            Request::Snapshot { snapshot, worker } => {
+                worker.validate()?;
+                Ok(Self {
+                    request: Some(Request::Snapshot { snapshot, worker }),
+                    staged: None,
+                    ready: None,
+                    validated: true,
+                    map_notice: None,
+                })
+            }
+        }
     }
     pub(super) fn poll(&mut self) -> Result<(), String> {
-        let worker = &self
+        let worker = match self
             .request
             .as_ref()
             .ok_or("Connected startup already consumed")?
-            .worker;
+        {
+            Request::Fresh { worker, .. } | Request::Snapshot { worker, .. } => worker,
+        };
         while let Some(update) = worker.poll() {
             match update {
                 Update::Validated => self.validated = true,
@@ -61,8 +90,10 @@ impl Pending {
             }
         }
         worker.validate()?;
-        if self.ready.is_none() {
-            self.ready = self.staged.try_recv().ok();
+        if self.ready.is_none()
+            && let Some(rx) = &self.staged
+        {
+            self.ready = rx.try_recv().ok();
         }
         Ok(())
     }
@@ -73,10 +104,25 @@ impl Pending {
         if !self.validated {
             return None;
         }
-        Some(Prepared {
-            stage: self.ready.take()?,
-            request: self.request.take()?,
-        })
+        match self.request.as_ref()? {
+            Request::Fresh { .. } => {
+                let stage = self.ready.take()?;
+                let Some(Request::Fresh { ticket, worker }) = self.request.take() else {
+                    return None;
+                };
+                Some(Prepared::Fresh {
+                    ticket,
+                    worker,
+                    stage: Box::new(stage),
+                })
+            }
+            Request::Snapshot { .. } => {
+                let Some(Request::Snapshot { snapshot, worker }) = self.request.take() else {
+                    return None;
+                };
+                Some(Prepared::Snapshot { snapshot, worker })
+            }
+        }
     }
 }
 // The Session's multiplayer link moved into the library (#99).
@@ -309,23 +355,30 @@ impl SceneInputs {
         prepared: Prepared,
         dispatch: Option<crate::process_dispatch::Seed>,
     ) -> Result<crate::fresh_city::Session<'_>, String> {
-        let Prepared { request, stage } = prepared;
-        request.worker.validate()?;
-        let mut session = self.construct_connected(&request.ticket, &stage, dispatch)?;
-        let binding = request
-            .worker
-            .bind_world(session.world.topology.epoch().serial())?;
+        let (ticket, worker, stage) = match prepared {
+            Prepared::Fresh {
+                ticket,
+                worker,
+                stage,
+            } => (ticket, worker, stage),
+            Prepared::Snapshot { snapshot, worker } => {
+                return self.connect_snapshot_joined(*snapshot, worker, dispatch);
+            }
+        };
+        worker.validate()?;
+        let mut session = self.construct_connected(&ticket, &stage, dispatch)?;
+        let binding = worker.bind_world(session.world.topology.epoch().serial())?;
         let commands = network::commands::Adapter::new(
             binding,
-            request.ticket.view.host,
-            request.ticket.view.local_peer,
+            ticket.view.host,
+            ticket.view.local_peer,
             stage.peers.clone(),
         )
         .map_err(|e| e.to_string())?;
         let mut synchronization = network::synchronization::Synchronization::new(
             binding,
-            request.ticket.view.host,
-            request.ticket.view.local_peer,
+            ticket.view.host,
+            ticket.view.local_peer,
             stage.peers.clone(),
         )
         .map_err(|e| e.to_string())?;
@@ -341,14 +394,147 @@ impl SceneInputs {
             synchronization,
             commands,
             binding,
-            worker: request.worker,
+            worker,
         });
         eprintln!(
             "Connected city initialized: level {}, local compact slot {}, players {}, seed {}, initial deadline 25. Qualified command families: construction, business lifecycle/settings, property transfers/offers, event cards, auctions, player messages, and player status/results/removal; other command kinds/schemas remain unsupported.",
             stage.launch.level_id,
             stage.local_slot,
             session.roster.manager.players.len(),
-            request.ticket.seed
+            ticket.seed
+        );
+        Ok(session)
+    }
+    /// Restore a mid-game reconnect or read-only spectator session from an
+    /// authority-verified V2 world snapshot and attach its lockstep link.
+    fn connect_snapshot_joined(
+        &self,
+        completed: network::snapshot_transfer::CompletedSnapshot,
+        worker: Handle,
+        dispatch: Option<crate::process_dispatch::Seed>,
+    ) -> Result<crate::fresh_city::Session<'_>, String> {
+        worker.validate()?;
+        let header = &completed.header;
+        let image = self.image()?;
+        let scripts = self
+            .maps
+            .parent()
+            .ok_or("Missing connected script directory")?;
+        let catalog = crate::campaign_store::load_catalog(&image, scripts)?;
+        let (_, index, [_, _, _, difficulty]) = crate::load::refusal::validate(
+            &completed.bytes,
+            &image.session_save_compatibility()?,
+            &catalog,
+        )
+        .map_err(|e| e.to_string())?;
+        let level = &catalog.levels[index];
+        let scenario = std::str::from_utf8(level.directory())
+            .map_err(|_| "snapshot scenario directory is not UTF-8")?;
+        let scenario_path = crate::campaign_store::original_relative(scripts, scenario)?
+            .ok_or("snapshot scenario script directory is missing")?;
+        let scenario = scenario_path
+            .to_str()
+            .ok_or("snapshot scenario directory is not UTF-8")?;
+        let difficulty =
+            i32::try_from(difficulty).map_err(|_| "snapshot difficulty exceeds signed range")?;
+        let board = self.styled_board(&image)?;
+        let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
+        let archive_index = self.archive_index()?;
+        let parameters =
+            fs::read_to_string(self.installer.content_join("parameters/parameter.prm"))
+                .map_err(|e| e.to_string())?;
+        let timetable = fs::read_to_string(self.installer.content_join("parameters/timetable.prm"))
+            .map_err(|e| e.to_string())?;
+        let road_routes = fs::read(self.installer.content_join("Standard/route_smalltable.bin"))
+            .map_err(|e| format!("road route table: {e}"))?;
+        let mut restored_presentation = Vec::new();
+        let mut session = crate::fresh_city::Session::load_original_joined(
+            crate::fresh_city::Inputs {
+                tree_locators: Some(openmt2001::trees::ambient_locators(
+                    &image,
+                    &archive_index,
+                    &self.archive,
+                )?),
+                image: &image,
+                board: &board,
+                file: &file,
+                people: openmt2001::people::PeopleModels::load(
+                    &image,
+                    &archive_index,
+                    &self.archive,
+                )?,
+                vehicle_models: openmt2001::traffic::road::models::Models::from_original(
+                    &image,
+                    &archive_index,
+                    &self.archive,
+                )?,
+                transport_models: openmt2001::traffic::models::Models::from_original(
+                    &image,
+                    &archive_index,
+                    &self.archive,
+                )?,
+                road_routes,
+                scripts,
+                parameters: &parameters,
+                era_styles: crate::fresh_city::load_era_styles(
+                    &self.installer.content_join("parameters"),
+                )?,
+                timetable: &timetable,
+                scenario,
+                difficulty,
+                selected_character: 0,
+                profile_name: b"Connected Snapshot",
+                character_names: &self.character_names,
+            },
+            crate::fresh_city::Policy {
+                seed: 0,
+                auxiliary_prior_bytes: [0; 0x11c],
+            },
+            &completed.bytes,
+            None,
+            None,
+            Some(&mut restored_presentation),
+            Some(&self.style),
+            self.process_runtime.clone(),
+            dispatch,
+        )?;
+        session
+            .chimney_smoke
+            .bind_archive(&archive_index, &self.archive)?;
+        // Bind local current_player to the reconnected human's compact row (or
+        // the first active player for a read-only spectator).
+        if let Some(compact) = header
+            .owners
+            .iter()
+            .position(|&peer| peer == Some(header.slot))
+            && let Some(player) = session.roster.manager.players.get(compact)
+        {
+            session.roster.status.current_player = player.reference;
+        }
+        let binding = worker.bind_world(session.world.topology.epoch().serial())?;
+        let commands = network::commands::Adapter::from_snapshot(binding, header)
+            .map_err(|e| e.to_string())?;
+        let mut synchronization =
+            network::synchronization::Synchronization::from_snapshot(binding, header)
+                .map_err(|e| e.to_string())?;
+        session.network_command_timer = Some(
+            synchronization
+                .enable(&mut session.hooks.timers)
+                .map_err(|e| e.to_string())?,
+        );
+        session.connected = Some(Connection {
+            synchronization,
+            commands,
+            binding,
+            worker,
+        });
+        eprintln!(
+            "Connected snapshot restored: slot {} (spectator={}), tick {}, next_commit {}, deadline {}",
+            header.slot,
+            network::is_spectator_slot(header.slot),
+            header.tick,
+            header.next_commit,
+            header.deadline
         );
         Ok(session)
     }

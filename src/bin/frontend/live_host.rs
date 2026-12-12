@@ -76,6 +76,13 @@ pub struct Status {
     /// Menu notice shown when this peer's own shared session was lost (dropped
     /// by the host, stalled past the silence limit, or replaced in migration).
     pub session_lost_notice: Option<(&'static str, String)>,
+    /// True while this connected client is observing as a read-only spectator.
+    pub is_spectating: bool,
+    /// True when the connected host/authority link ended unexpectedly.
+    pub connected_host_lost: bool,
+    /// Session-scoped credentials for mid-game reconnect while the player's
+    /// seat remains active.
+    pub reconnect_credentials: Option<openmt2001::network::lobby::worker::ReconnectCredentials>,
     pub time_display: openmt2001::time_panel::DisplayState,
     pub cash_arrow: openmt2001::cash_arrow::State,
     pub window_texture: Option<openmt2001::window_texture::Publication>,
@@ -1936,6 +1943,16 @@ impl Host {
                         ),
                     )
                 }),
+            is_spectating: session
+                .connected
+                .as_ref()
+                .is_some_and(|link| link.commands.is_spectator()),
+            connected_host_lost: session.connected_host_lost(),
+            reconnect_credentials: session
+                .connected
+                .as_ref()
+                .filter(|link| !link.commands.is_spectator())
+                .and_then(|link| link.worker.reconnect_credentials()),
             time_display,
             cash_arrow: self.cash_arrow,
             window_texture: session.window_texture.pending(),
@@ -2639,6 +2656,69 @@ impl Host {
         })
     }
 
+    fn service_pending_snapshots(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) {
+        loop {
+            let next = session
+                .connected
+                .as_ref()
+                .filter(|link| link.commands.is_host())
+                .and_then(|link| link.commands.next_snapshot_request());
+            let Some(target) = next else {
+                break;
+            };
+            if self.result_completed || self.result_request.is_some() {
+                if let Some(link) = &mut session.connected {
+                    let _ = link.commands.reject_snapshot(&link.worker, target);
+                }
+                continue;
+            }
+            let lobby = session
+                .connected
+                .as_ref()
+                .and_then(|link| link.worker.lobby_snapshot());
+            let Some(lobby) = lobby else {
+                if let Some(link) = &mut session.connected {
+                    let _ = link.commands.reject_snapshot(&link.worker, target);
+                }
+                continue;
+            };
+            let tick = session.world.clock.timing[0];
+            let cameras = openmt2001::save_menu::cameras(
+                session.saved_cameras,
+                openmt2001::flyby::CameraSample {
+                    eye: [0.0, 40.0, 40.0],
+                    target: [0.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
+                    vertical_fov: 45.0,
+                },
+            );
+            let bytes = cameras
+                .and_then(|cameras| session.save_v2_with_auction(assets.image, cameras, 1, None));
+            match bytes {
+                Ok(bytes) => {
+                    if let Some(link) = &mut session.connected
+                        && let Err(error) =
+                            link.commands
+                                .deliver_snapshot(&link.worker, target, tick, lobby, bytes)
+                    {
+                        eprintln!("[multiplayer] snapshot delivery failed: {error}");
+                        let _ = link.commands.reject_snapshot(&link.worker, target);
+                    }
+                }
+                Err(error) => {
+                    eprintln!("[multiplayer] snapshot capture failed: {error}");
+                    if let Some(link) = &mut session.connected {
+                        let _ = link.commands.reject_snapshot(&link.worker, target);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn tick(&mut self, session: &mut Session<'_>, assets: &CommandAssets<'_, '_>) {
         turbo_speed::enforce_multiplayer_cap(
             &mut self.policy.scheduler.iterations,
@@ -2648,6 +2728,7 @@ impl Host {
             self.fail(error);
             return;
         }
+        self.service_pending_snapshots(session, assets);
         if self.end_lost_connected_city(session)
             || session
                 .connected
@@ -5857,6 +5938,9 @@ impl Status {
             autosave: Default::default(),
             connection_lost: None,
             session_lost_notice: None,
+            is_spectating: false,
+            connected_host_lost: false,
+            reconnect_credentials: None,
             time_display: Default::default(),
             cash_arrow: Default::default(),
             window_texture: Default::default(),

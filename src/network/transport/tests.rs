@@ -390,7 +390,7 @@ fn stale_connect_result_pump_send_and_cleanup_leave_new_attempt_untouched() {
     let replacement = client.begin().unwrap();
     let replacement_address = client.listen(replacement, address(), [8; 16]).unwrap();
     assert_eq!(
-        client.install_client(ca, late),
+        client.install_client(ca, late, None),
         Err(Error::Protocol(OwnerError::StaleAttempt))
     );
     assert_eq!(
@@ -454,7 +454,7 @@ fn unsolicited_welcome_cannot_admit_before_hello_is_sent() {
             .unwrap(),
         )
         .unwrap();
-    client.install_client(attempt, link).unwrap();
+    client.install_client(attempt, link, None).unwrap();
     // The listener is already connected; no accept wait can block this test.
     listener.set_nonblocking(true).unwrap();
     let mut socket = None;

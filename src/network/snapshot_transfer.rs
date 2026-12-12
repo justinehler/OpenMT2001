@@ -17,7 +17,8 @@ pub const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum valid 0-based chunk index for `MAX_SNAPSHOT_BYTES`.
 pub const MAX_CHUNKS: u32 = (MAX_SNAPSHOT_BYTES / CHUNK + 1) as u32;
 
-/// Admission refusal returned to a reconnecting player or joining spectator.
+/// Admission refusal returned to a reconnecting player, joining spectator,
+/// or client that fails server password authentication.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RejectReason {
     InvalidToken,
@@ -26,6 +27,7 @@ pub enum RejectReason {
     SeatEliminated,
     SpectatorsFull,
     NotPlaying,
+    WrongPassword,
 }
 
 impl RejectReason {
@@ -37,6 +39,7 @@ impl RejectReason {
             Self::SeatEliminated => 3,
             Self::SpectatorsFull => 4,
             Self::NotPlaying => 5,
+            Self::WrongPassword => 6,
         }
     }
 
@@ -48,6 +51,7 @@ impl RejectReason {
             3 => Ok(Self::SeatEliminated),
             4 => Ok(Self::SpectatorsFull),
             5 => Ok(Self::NotPlaying),
+            6 => Ok(Self::WrongPassword),
             _ => Err(Error::Row),
         }
     }
@@ -62,6 +66,7 @@ impl std::fmt::Display for RejectReason {
             Self::SeatEliminated => "That player's company has already been eliminated.",
             Self::SpectatorsFull => "The spectator limit for this session has been reached.",
             Self::NotPlaying => "The session is not currently accepting that request.",
+            Self::WrongPassword => "Wrong password. Check the server password and try again.",
         };
         f.write_str(text)
     }
