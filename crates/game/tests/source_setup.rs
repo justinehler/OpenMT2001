@@ -1,6 +1,6 @@
-// Process checks isolate configuration with APPDATA/XDG_CONFIG_HOME.
-// The macOS location and common setup service are covered by library tests.
-#![cfg(all(feature = "native", not(target_os = "macos")))]
+// Process checks isolate configuration with APPDATA/XDG_CONFIG_HOME, and on
+// macOS (where the configuration and data folders follow HOME) with HOME.
+#![cfg(feature = "native")]
 use openmt2001::{fixtures::ScratchDirectory, player_config::Config};
 use std::{fs, path::Path, process::Command};
 
@@ -19,10 +19,18 @@ fn command(root: &Path) -> Command {
         .arg(root.join("profile"))
         .arg("--non-interactive")
         .args(["--exit-after", "5"]);
+    if cfg!(target_os = "macos") {
+        // The per-user folders sit under `Library/Application Support` in HOME.
+        command.env("HOME", root);
+    }
     command
 }
 fn config(root: &Path) -> std::path::PathBuf {
-    root.join("config/OpenMT2001/config.json")
+    if cfg!(target_os = "macos") {
+        root.join("Library/Application Support/OpenMT2001/config.json")
+    } else {
+        root.join("config/OpenMT2001/config.json")
+    }
 }
 fn synthetic(root: &Path) {
     for name in [

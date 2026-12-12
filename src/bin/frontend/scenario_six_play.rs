@@ -452,7 +452,10 @@ fn legal_scenario_six_mayor_win_and_profile_reload() {
                 }
             }
             if result_dialog.is_some() { break; }
-            if session.world.clock.calendar[4]*24+session.world.clock.hour() >= start_hour+144 { break; }
+            // The bound is 12 days. With the original's initial rents and values the opponents
+            // elect more slowly (two elections each by day 5, the third at day 8 hour 21 instead
+            // of day 4), so the earlier 6-day bound ended before any result.
+            if session.world.clock.calendar[4]*24+session.world.clock.hour() >= start_hour+288 { break; }
         }
         let result_tick=session.world.clock.timing[0];
         export(&session,&image,"SCENARIO6");

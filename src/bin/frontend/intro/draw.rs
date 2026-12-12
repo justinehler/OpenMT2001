@@ -796,7 +796,7 @@ impl Intro {
         if self.loading.is_some() || self.inspection.is_some() {
             self.backdrop_audio.stop();
         }
-        self.receive_loading(presenter, inspection_camera, inspection_controls)?;
+        self.receive_loading(inspection_camera, inspection_controls)?;
         self.service_camera_requests()?;
         // Loading can replace the retained city during this frame.
         if let Some(view) = &mut self.inspection

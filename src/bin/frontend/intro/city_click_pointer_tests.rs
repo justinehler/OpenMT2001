@@ -39,6 +39,7 @@ pub(super) fn input_host(assets: Assets, root: &std::path::Path) -> Intro {
     Intro {
         autosave_notice: Default::default(),
         save_failure_notice: Default::default(),
+        connection_notice: Default::default(),
         software_cursor,
         camera_worker: None,
         camera_worker_failure: None,

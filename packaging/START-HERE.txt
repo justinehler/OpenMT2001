@@ -27,8 +27,6 @@ If macOS says the app is damaged, remove its quarantine mark once in Terminal
 (replace the path below with the app's actual location):
   xattr -dr com.apple.quarantine "/path/to/OpenMT2001.app"
 Try opening it again. This warning is not expected; please report it to us.
-The published Mac archive has not yet been tested as a fresh download on a
-stranger's machine.
 @@ windows-start
 START ON WINDOWS (64-bit)
 Recommended: run openmt2001-windows-x86_64-setup.exe, then launch OpenMT2001
@@ -38,8 +36,6 @@ from inside the zip. Keep the files together and double-click openmt2001.exe.
 Windows downloads are unsigned.
 If SmartScreen says "Windows protected your PC", choose More info > Run anyway
 for a download you trust. The build uses the static C runtime.
-The published Windows archive has not yet been tested as a fresh download on
-a stranger's machine.
 @@ linux-start
 START ON LINUX (x86_64)
 Recommended: download openmt2001-linux-x86_64.AppImage, make it executable
