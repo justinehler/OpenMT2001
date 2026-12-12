@@ -162,7 +162,7 @@ impl FrameTarget {
         if scale != RenderScale::Fixed {
             renderer.set_star_logical_size(world_logical_size(window, layout));
         }
-        if layout != FrameLayout::Aspect
+        if !layout.preserves_ui_aspect_over_world()
             && scale == RenderScale::Fixed
             && renderer.sample_count() == 1
         {
@@ -214,7 +214,7 @@ impl FrameTarget {
         renderer.submit_encoder(encoder, encode_started);
     }
 
-    /// Native follows window size; Aspect also follows its ratio at fixed/factor scales.
+    /// Native follows window size; Aspect/Widescreen also follow its ratio at fixed/factor scales.
     pub fn resize(
         &mut self,
         presenter: &impl FramePresenter,
@@ -228,7 +228,7 @@ impl FrameTarget {
         if scale != RenderScale::Fixed {
             renderer.set_star_logical_size(world_logical_size(window, layout));
         }
-        if scale != RenderScale::Native && layout != FrameLayout::Aspect {
+        if scale != RenderScale::Native && !layout.preserves_ui_aspect_over_world() {
             return;
         }
         let size = physical_size(
@@ -264,7 +264,7 @@ pub fn physical_size(
     window: [u32; 2],
     limit: u32,
 ) -> [u32; 2] {
-    if layout == FrameLayout::Aspect {
+    if layout.preserves_ui_aspect_over_world() {
         let [width, height] = world_logical_size(window, layout);
         let size = match scale {
             RenderScale::Fixed => [width, height],

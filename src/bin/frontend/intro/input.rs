@@ -581,8 +581,7 @@ impl Intro {
             if let Some(menu) = &self.menu {
                 view.panel_pointer_feedback(menu);
             }
-            view.world_pointer = if self.frame_layout == crate::render_settings::FrameLayout::Aspect
-            {
+            view.world_pointer = if self.frame_layout.preserves_ui_aspect_over_world() {
                 world_pointer(position, size, self.frame_layout)
             } else {
                 None

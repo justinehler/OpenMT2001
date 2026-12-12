@@ -5227,6 +5227,51 @@ fn frame_layout_aspect_city_pointer_keeps_ui_and_world_coordinates_separate() {
 }
 
 #[test]
+fn frame_layout_widescreen_city_pointer_separates_hud_and_picks_both_wings() {
+    use crate::render_settings::FrameLayout::{Stretch, Widescreen};
+    for (window, left_edge, right_edge, left_wing, right_wing) in [
+        ([1440, 900], 120., 1320., 30., 1410.),
+        ([3024, 1964], 202., 2821., 50., 2970.),
+        ([1920, 1080], 240., 1680., 100., 1820.),
+        ([2560, 1440], 320., 2240., 100., 2460.),
+        ([3440, 1440], 760., 2680., 150., 3290.),
+    ] {
+        let mid_y = window[1] as f64 * 0.5;
+        assert_eq!(
+            internal_pointer([left_edge, mid_y], window, Widescreen),
+            Some([0, 480])
+        );
+        assert_eq!(
+            internal_pointer([right_edge, mid_y], window, Widescreen),
+            Some([1280, 480])
+        );
+        assert_eq!(
+            internal_pointer([left_wing, mid_y], window, Widescreen),
+            None
+        );
+        assert_eq!(
+            internal_pointer([right_wing, mid_y], window, Widescreen),
+            None
+        );
+        for x in [left_wing, left_edge, right_edge, right_wing] {
+            assert_eq!(
+                world_pointer([x, mid_y], window, Widescreen),
+                internal_pointer([x, mid_y], window, Stretch),
+                "{window:?} x={x}"
+            );
+        }
+    }
+    assert_eq!(
+        internal_pointer([512., 384.], [1024, 768], Widescreen),
+        Some([640, 480])
+    );
+    assert_eq!(
+        world_pointer([512., 384.], [1024, 768], Widescreen),
+        Some([640, 480])
+    );
+}
+
+#[test]
 #[ignore = "requires original Starting Out graphics/script inputs"]
 fn actor_coalesce_matches_immediate_under_live_city_motion() {
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();

@@ -256,7 +256,9 @@ macOS where examples use `openmt2001`. `--help` lists all options.
   `borderless` is also supported.
 - `--preset original|enhanced` and repeatable `--render key=value`: override
   rendering settings for one run (applied after `--preset`, in order). Supported
-  keys include `frame_layout=stretch|pillarbox|aspect|integer` (`integer` enables
+  keys include `frame_layout=stretch|pillarbox|aspect|widescreen|integer` (`widescreen`
+  renders true Hor+ 3D at the window's aspect with a centred whole-pixel 4:3 UI
+  canvas and is the `enhanced` preset default; `integer` enables
   pixel-aligned integer UI scaling), `render_scale=native|fixed|0.5..=2.0`,
   `msaa=1|2|4|8`, `post_aa=off|fxaa`, `anisotropy=1|2|4|8|16`,
   `present_filter=linear|nearest|sharp-bilinear`, `ui_filter=original|mmpx2x`,

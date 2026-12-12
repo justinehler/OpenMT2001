@@ -1573,7 +1573,8 @@ impl State {
             near,
             far,
         )?;
-        let viewport = (layout == crate::render_settings::FrameLayout::Aspect)
+        let viewport = layout
+            .preserves_ui_aspect_over_world()
             .then(|| openmt2001::render::aspect_ui_viewport(target[0], target[1]));
         self.grid = Some(build_panel::grid_points(&bounds)?.map(|p| {
             let point = projection.project_coordinates(p);
@@ -4211,6 +4212,7 @@ mod plate_readout_tests {
         for window in [[3024, 1964], [3840, 2160], [900, 1200]] {
             for layout in [
                 FrameLayout::Aspect,
+                FrameLayout::Widescreen,
                 FrameLayout::Stretch,
                 FrameLayout::Pillarbox,
             ] {
@@ -4225,7 +4227,7 @@ mod plate_readout_tests {
                         far,
                     )
                     .unwrap();
-                    let [x, y, w, h] = if layout == FrameLayout::Aspect {
+                    let [x, y, w, h] = if layout.preserves_ui_aspect_over_world() {
                         openmt2001::render::aspect_ui_viewport(target[0], target[1])
                     } else {
                         [0, 0, target[0], target[1]]
