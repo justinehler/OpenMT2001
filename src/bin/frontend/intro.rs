@@ -1192,6 +1192,11 @@ impl LoadedInspection {
     }
 }
 
+type ResolvedAppearanceBuilding = (
+    openmt2001::scene::SceneBuilding,
+    Result<openmt2001::save::appearance::ModelIdentity, String>,
+);
+
 #[derive(Default)]
 struct SnapshotCache {
     /// Converted era road textures for the retained city's road pages.
@@ -1220,9 +1225,16 @@ struct SnapshotCache {
     #[cfg(test)]
     city_clone_count: usize,
     city: Option<Scene>,
+    base_watermark: Option<openmt2001::render_scene::BaseCityWatermark>,
+    base_camera: Option<CameraSample>,
     detail_visibility: DetailVisibility,
     appearance_assets: Option<Arc<crate::save_appearance::Assets>>,
+    appearance_cache: crate::save_appearance::AppearanceCache,
     static_details: Option<Arc<crate::static_detail::Resources>>,
+    static_detail_cache: crate::static_detail::StaticDetailCache,
+    resolved_appearance_buildings:
+        std::collections::HashMap<(usize, [u8; 0x40]), ResolvedAppearanceBuilding>,
+    fixed_detail_templates: Option<Vec<Vec<openmt2001::save::appearance::RendererTemplate>>>,
     #[cfg(test)]
     static_detail_ranges: Vec<std::ops::Range<usize>>,
     /// Test-only: rebuild as before the retained game-data store was passed to

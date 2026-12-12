@@ -621,6 +621,11 @@ fn static_assembly_cache_wall_time_comparison() {
     let warm_time = warm_started.elapsed();
     assert_scenes_bit_identical("save one cold vs warm", &cold, &warm);
     assert_scenes_bit_identical("save one first vs warm", &first, &warm);
+    assert!(
+        cache.stats().building_mesh_hits > 0,
+        "warm rebuild must hit per-building mesh cache: {:?}",
+        cache.stats()
+    );
     eprintln!(
         "STATIC_CACHE_ASSEMBLY SAVE_ONE: cold={cold_time:?} warm={warm_time:?} stats={:?}",
         cache.stats()

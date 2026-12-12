@@ -720,3 +720,233 @@ fn close_cross_state_pairs_matches_bruteforce_bvh_and_huge_triangles() {
         "conflict-free run must group states and chain matching pipeline modes"
     );
 }
+
+#[test]
+fn frustum_culling_matches_unculled_pixels_and_handles_edge_cases() {
+    let renderer = gpu_renderer();
+    let white = [255u8; 4];
+    let blue = [80u8, 130, 240, 255];
+    let green = [60u8, 220, 90, 255];
+
+    // 0: strictly on-screen centre quad
+    let onscreen = quad(-0.3, -0.3, 0.3, 0.3, 0.4, [0.9, 0.2, 0.2]);
+    // 1..6: strictly off-screen across all 6 frustum planes (L, R, B, T, Near, Far)
+    let off_left = quad(-3.0, -0.2, -1.5, 0.2, 0.5, [1., 1., 0.]);
+    let off_right = quad(1.5, -0.2, 3.0, 0.2, 0.5, [1., 0., 1.]);
+    let off_bottom = quad(-0.2, -3.0, 0.2, -1.5, 0.5, [0., 1., 1.]);
+    let off_top = quad(-0.2, 1.5, 0.2, 3.0, 0.5, [0.5, 0.5, 1.]);
+    let off_near = quad(-0.4, -0.4, 0.4, 0.4, -0.5, [1., 0.5, 0.]);
+    let off_far = quad(-0.4, -0.4, 0.4, 0.4, 1.5, [0., 0.5, 1.]);
+    // 7: touching exact viewport edge (x = 1.0, must NEVER be clipped)
+    let edge_right = quad(0.95, -0.4, 1.2, 0.4, 0.3, [0.2, 0.9, 0.4]);
+    // 8: touching exact near plane (z = 0.0, must NEVER be clipped)
+    let edge_near = quad(-0.9, -0.9, -0.5, -0.5, 0.0, [0.4, 0.4, 0.95]);
+    // 9: huge triangle whose 3 vertices are all far outside the frustum,
+    // yet spans across the viewport!
+    let huge_tri = vec![
+        [-1000.0, -1000.0, 0.7, 0.2, 0.3, 0.4, 0.0, 0.0],
+        [1000.0, -1000.0, 0.7, 0.2, 0.3, 0.4, 1.0, 0.0],
+        [0.0, 1000.0, 0.7, 0.2, 0.3, 0.4, 0.5, 1.0],
+    ];
+    // 10: dynamic draw that starts off-screen, then moves on-screen and back off-screen.
+    let dynamic_off = quad(4.0, 4.0, 4.5, 4.5, 0.2, [0.95, 0.95, 0.2]);
+    let dynamic_on = quad(-0.2, 0.5, 0.2, 0.85, 0.2, [0.95, 0.95, 0.2]);
+    // 11: non-finite vertex (world_aabb must be None -> never falsely culled).
+    let nonfinite = vec![
+        [f32::NAN, 0.0, 0.5, 1., 1., 1., 0., 0.],
+        [0.1, 0.0, 0.5, 1., 1., 1., 1., 0.],
+        [0.0, 0.1, 0.5, 1., 1., 1., 0., 1.],
+    ];
+
+    let draws = vec![
+        textured(&onscreen, &white, SurfaceMode::StaticOpaque),
+        textured(&off_left, &blue, SurfaceMode::StaticOpaque),
+        textured(&off_right, &green, SurfaceMode::StaticOpaque),
+        textured(&off_bottom, &white, SurfaceMode::StaticLit),
+        textured(&off_top, &blue, SurfaceMode::StaticLit),
+        textured(&off_near, &green, SurfaceMode::StaticOpaque),
+        textured(&off_far, &white, SurfaceMode::StaticOpaque),
+        textured(&edge_right, &green, SurfaceMode::StaticOpaque),
+        textured(&edge_near, &blue, SurfaceMode::StaticOpaque),
+        textured(&huge_tri, &white, SurfaceMode::StaticOpaque),
+        textured(&dynamic_off, &white, SurfaceMode::StaticLit),
+        textured(&nonfinite, &white, SurfaceMode::StaticLit),
+    ];
+
+    let mut scene = renderer.prepare_city(&draws, IDENTITY, None).unwrap();
+
+    // 1. Identity camera: 7 off-screen draws culled, pixels bit-identical.
+    renderer.set_frustum_cull(false);
+    let unculled = render_readback(&renderer, &scene, 64);
+    let stats_off = renderer.last_submit_stats();
+    assert_eq!(stats_off.culled_draws, 0);
+
+    renderer.set_frustum_cull(true);
+    let culled = render_readback(&renderer, &scene, 64);
+    let stats_on = renderer.last_submit_stats();
+    assert_eq!(culled, unculled, "frustum culling must be bit-identical");
+    assert_eq!(
+        stats_on.culled_draws, 7,
+        "all 6 out-of-frustum planes + offscreen dynamic draw must be culled"
+    );
+    assert!(
+        stats_on.submitted_vertices < stats_off.submitted_vertices,
+        "culled submission must submit fewer vertices"
+    );
+
+    // 2. Dynamic draw moves on-screen: world_aabb updates and it renders.
+    let dyn_draw_on = textured(&dynamic_on, &white, SurfaceMode::StaticLit);
+    renderer
+        .update_dynamic_vertices(&mut scene, 10, &dyn_draw_on)
+        .unwrap();
+    renderer.set_frustum_cull(false);
+    let unculled_dyn = render_readback(&renderer, &scene, 64);
+    renderer.set_frustum_cull(true);
+    let culled_dyn = render_readback(&renderer, &scene, 64);
+    let stats_dyn = renderer.last_submit_stats();
+    assert_eq!(
+        culled_dyn, unculled_dyn,
+        "dynamic draw moved on-screen must match unculled pixels"
+    );
+    assert_eq!(stats_dyn.culled_draws, 6);
+    assert_ne!(
+        culled_dyn, culled,
+        "moving dynamic draw on-screen must change rendered pixels"
+    );
+
+    // 3. Camera pans right by +2.0: `off_right` enters view, `onscreen` exits.
+    let shifted = [
+        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., -2.0, 0., 0., 1.,
+    ];
+    let cameras = vec![shifted; draws.len()];
+    renderer.update_cameras(&scene, &cameras, None).unwrap();
+    renderer.set_frustum_cull(false);
+    let unculled_pan = render_readback(&renderer, &scene, 64);
+    renderer.set_frustum_cull(true);
+    let culled_pan = render_readback(&renderer, &scene, 64);
+    assert_eq!(
+        culled_pan, unculled_pan,
+        "panned camera must match unculled pixels bit-for-bit"
+    );
+}
+
+#[test]
+fn prepare_city_retaining_handles_insert_remove_and_light_table() {
+    let renderer = gpu_renderer();
+    let white = [255u8; 4];
+    let red = [230u8, 60, 60, 255];
+    let blue = [60u8, 120, 230, 255];
+    let green = [60u8, 210, 90, 255];
+
+    let q0 = quad(-0.9, -0.9, -0.5, -0.5, 0.5, [1., 1., 1.]);
+    let q1 = quad(-0.4, -0.4, 0.0, 0.0, 0.4, [1., 1., 1.]);
+    let q2 = quad(0.1, 0.1, 0.5, 0.5, 0.3, [1., 1., 1.]);
+    let q3 = quad(0.55, 0.55, 0.9, 0.9, 0.2, [1., 1., 1.]);
+    let q_ins = quad(-0.8, 0.4, -0.4, 0.8, 0.35, [0.9, 0.8, 0.2]);
+    let q1_grown = {
+        let mut v = quad(-0.4, -0.4, 0.0, 0.0, 0.4, [0.4, 0.9, 0.9]);
+        v.extend(quad(-0.35, -0.35, -0.05, -0.05, 0.38, [0.9, 0.4, 0.9]));
+        v
+    };
+    let lk1 = vec![1u32; q0.len()];
+    let lk2 = vec![2u32; q3.len()];
+    let empty: Vec<[f32; 8]> = Vec::new();
+
+    let mut d0 = textured(&q0, &white, SurfaceMode::StaticOpaque);
+    d0.light_keys = Some(&lk1);
+    let mut d3 = textured(&q3, &blue, SurfaceMode::StaticOpaque);
+    d3.light_keys = Some(&lk2);
+
+    let before = vec![
+        d0,
+        textured(&q1, &red, SurfaceMode::StaticOpaque),
+        textured(&empty, &green, SurfaceMode::StaticLit),
+        textured(&q2, &green, SurfaceMode::StaticLit),
+        d3,
+    ];
+    let table_v1 = [
+        [[0.; 3]; 2],
+        [[0.9, 0.3, 0.2], [0.05, 0.05, 0.05]],
+        [[0.2, 0.4, 0.95], [0.1, 0.1, 0.1]],
+    ];
+    let table_v2 = [
+        [[0.; 3]; 2],
+        [[0.3, 0.9, 0.4], [0.0, 0.0, 0.0]],
+        [[0.95, 0.7, 0.2], [0.05, 0.05, 0.05]],
+    ];
+
+    let mut prev = renderer.prepare_city(&before, IDENTITY, None).unwrap();
+    assert!(renderer.sync_light_table(&mut prev, &table_v1, 1).unwrap());
+
+    // Step A: insert a draw in the middle, grow q1 in place, materialize empty draw.
+    let after_insert = vec![
+        d0,
+        textured(&q1_grown, &red, SurfaceMode::StaticOpaque),
+        textured(&q_ins, &green, SurfaceMode::StaticLit),
+        textured(&q_ins, &white, SurfaceMode::StaticOpaque),
+        textured(&q2, &green, SurfaceMode::StaticLit),
+        d3,
+    ];
+    let mut ret_ins = renderer
+        .prepare_retaining(&after_insert, IDENTITY, None, &prev, &before, &[])
+        .unwrap()
+        .expect("city prepare_retaining must handle draw insertion");
+    // Unchanged draws 0 and tail draw d3 kept their original GPU buffers & bind groups.
+    assert_eq!(ret_ins.draws[0].vertices, prev.draws[0].vertices);
+    assert_eq!(ret_ins.draws[5].vertices, prev.draws[4].vertices);
+    assert_eq!(ret_ins.draws[5].bind_group(), prev.draws[4].bind_group());
+    // Same light table generation: no re-upload.
+    assert!(
+        !renderer
+            .sync_light_table(&mut ret_ins, &table_v1, 1)
+            .unwrap()
+    );
+
+    let mut fresh_ins = renderer
+        .prepare_city(&after_insert, IDENTITY, None)
+        .unwrap();
+    renderer
+        .sync_light_table(&mut fresh_ins, &table_v1, 1)
+        .unwrap();
+    assert_eq!(
+        renderer.fingerprint(&ret_ins).unwrap(),
+        renderer.fingerprint(&fresh_ins).unwrap(),
+        "insert fingerprint must match fresh prepare_city"
+    );
+    assert_eq!(
+        render_readback(&renderer, &ret_ins, 64),
+        render_readback(&renderer, &fresh_ins, 64),
+        "insert pixels must match fresh prepare_city"
+    );
+
+    // Step B: remove two draws from the middle, bump light table generation.
+    let after_remove = vec![d0, textured(&q2, &green, SurfaceMode::StaticLit), d3];
+    let mut ret_rem = renderer
+        .prepare_retaining(&after_remove, IDENTITY, None, &ret_ins, &after_insert, &[])
+        .unwrap()
+        .expect("city prepare_retaining must handle draw removal");
+    assert_eq!(ret_rem.draws[0].vertices, prev.draws[0].vertices);
+    assert_eq!(ret_rem.draws[2].vertices, prev.draws[4].vertices);
+    assert!(
+        renderer
+            .sync_light_table(&mut ret_rem, &table_v2, 2)
+            .unwrap()
+    );
+
+    let mut fresh_rem = renderer
+        .prepare_city(&after_remove, IDENTITY, None)
+        .unwrap();
+    renderer
+        .sync_light_table(&mut fresh_rem, &table_v2, 2)
+        .unwrap();
+    assert_eq!(
+        renderer.fingerprint(&ret_rem).unwrap(),
+        renderer.fingerprint(&fresh_rem).unwrap(),
+        "remove fingerprint must match fresh prepare_city"
+    );
+    assert_eq!(
+        render_readback(&renderer, &ret_rem, 64),
+        render_readback(&renderer, &fresh_rem, 64),
+        "remove pixels must match fresh prepare_city"
+    );
+}

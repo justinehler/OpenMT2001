@@ -29,7 +29,7 @@ use crate::{
     texture::TextureSet,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, OnceLock},
 };
 
@@ -241,7 +241,7 @@ pub(super) fn merge_ranges(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize
     merged
 }
 
-/// Hit/miss counters for each of the five static assembly sub-caches.
+/// Hit/miss counters for each of the static assembly sub-caches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StaticAssemblyStats {
     pub setup_board_hits: u64,
@@ -254,6 +254,8 @@ pub struct StaticAssemblyStats {
     pub halos_misses: u64,
     pub scenery_hits: u64,
     pub scenery_misses: u64,
+    pub building_mesh_hits: u64,
+    pub building_mesh_misses: u64,
 }
 
 #[derive(Clone)]
@@ -469,7 +471,72 @@ pub struct StaticAssemblyCache {
     sky_stars: Option<SkyStarCache>,
     halos: Option<HaloCache>,
     scenery: Option<SceneryCache>,
+    building_meshes: Option<BuildingMeshCache>,
     stats: StaticAssemblyStats,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct BuildingMeshKey {
+    pub block_id: usize,
+    pub lot_endpoints: [u8; 4],
+    pub height: u8,
+    pub kind: u8,
+    pub quality: u8,
+    pub variation: u32,
+    pub center_bits: [u32; 2],
+    pub has_materials: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum BuildingPartBatch {
+    Diagnostic,
+    Facade(usize),
+    FacadeFallback,
+    LandscapeFacade(usize),
+    Roof(usize),
+    LandscapeRoof(usize),
+    Railing(usize),
+    Ground(usize),
+}
+
+pub(super) struct CachedBuildingPart {
+    pub batch: BuildingPartBatch,
+    pub diagnostic: [f32; 3],
+    pub local_positions: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub secondary_uvs: Option<Vec<[f32; 2]>>,
+    pub unique_normals: Vec<[f32; 3]>,
+    pub normal_indices: Vec<u32>,
+    pub expanded_normals: Arc<[[f32; 3]]>,
+}
+
+pub(super) struct CachedBuildingMesh {
+    pub block_id: usize,
+    pub center: [f32; 2],
+    pub lot: [u8; 4],
+    pub height: u8,
+    pub kind: u8,
+    pub quality: u8,
+    pub has_landscape: bool,
+    pub has_railing: bool,
+    pub needs_fallback: bool,
+    pub first_entrance: Option<[f32; 3]>,
+    pub model_height: f32,
+    pub bounds: [[f32; 3]; 8],
+    pub model_center: [f32; 3],
+    pub radius: f32,
+    pub parts: Vec<CachedBuildingPart>,
+}
+
+struct BuildingMeshCache {
+    executable: ContentDigest,
+    directory: ContentDigest,
+    build_file: ContentDigest,
+    style: Option<Style>,
+    railing_range: Option<(usize, usize)>,
+    railing_digest: Option<ContentDigest>,
+    meshes: HashMap<BuildingMeshKey, Arc<CachedBuildingMesh>>,
+    city_structures: Option<Arc<[Arc<CachedBuildingMesh>]>>,
 }
 
 /// Per-assembly digests computed once per `assemble_with_static_cache` call so
@@ -509,6 +576,7 @@ impl StaticAssemblyCache {
         self.sky_stars = None;
         self.halos = None;
         self.scenery = None;
+        self.building_meshes = None;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1440,4 +1508,336 @@ pub(super) fn emit_cached_pavement_quads(
                 .extend_from_slice(&[[0.; 3]; 6]);
         }
     }
+}
+
+impl StaticAssemblyCache {
+    pub(super) fn prepare_building_mesh_cache(
+        &mut self,
+        digests: &AssemblyDigests,
+        index: &ArchiveIndex,
+        archive: &[u8],
+        style: Option<&Style>,
+    ) {
+        let railing_range = index.find(RAILING_TEXTURE_PATH).map(|entry| {
+            (
+                entry.offset as usize,
+                (entry.offset + entry.length) as usize,
+            )
+        });
+        let railing_digest =
+            railing_range.and_then(|(s, e)| ContentDigest::from_archive_ranges(archive, &[(s, e)]));
+        let hit = self.building_meshes.as_ref().is_some_and(|cached| {
+            cached.executable == digests.executable
+                && cached.directory == digests.directory
+                && cached.build_file == digests.build_file
+                && cached.style.as_ref() == style
+                && cached.railing_range == railing_range
+                && cached.railing_digest == railing_digest
+        });
+        if !hit {
+            self.building_meshes = Some(BuildingMeshCache {
+                executable: digests.executable,
+                directory: digests.directory,
+                build_file: digests.build_file,
+                style: style.cloned(),
+                railing_range,
+                railing_digest,
+                meshes: HashMap::new(),
+                city_structures: None,
+            });
+        }
+    }
+
+    pub(super) fn get_building_mesh(
+        &mut self,
+        key: &BuildingMeshKey,
+    ) -> Option<Arc<CachedBuildingMesh>> {
+        let found = self
+            .building_meshes
+            .as_ref()
+            .and_then(|cache| cache.meshes.get(key))
+            .cloned();
+        if found.is_some() {
+            self.stats.building_mesh_hits += 1;
+        }
+        found
+    }
+
+    pub(super) fn insert_building_mesh(
+        &mut self,
+        key: BuildingMeshKey,
+        mesh: Arc<CachedBuildingMesh>,
+    ) {
+        self.stats.building_mesh_misses += 1;
+        if let Some(cache) = self.building_meshes.as_mut() {
+            cache.meshes.insert(key, mesh);
+        }
+    }
+
+    pub(super) fn get_city_structure_meshes(&mut self) -> Option<Arc<[Arc<CachedBuildingMesh>]>> {
+        let found = self
+            .building_meshes
+            .as_ref()
+            .and_then(|cache| cache.city_structures.as_ref())
+            .cloned();
+        if let Some(list) = &found {
+            self.stats.building_mesh_hits += list.len() as u64;
+        }
+        found
+    }
+
+    pub(super) fn set_city_structure_meshes(&mut self, meshes: Arc<[Arc<CachedBuildingMesh>]>) {
+        self.stats.building_mesh_misses += meshes.len() as u64;
+        if let Some(cache) = self.building_meshes.as_mut() {
+            cache.city_structures = Some(meshes);
+        }
+    }
+}
+
+pub(super) fn build_cached_building_mesh(
+    building: &SceneBuilding,
+    board: &Board,
+    materials: Option<&BuildingMaterials>,
+    compute_entrance: bool,
+    mut railing_len_fn: impl FnMut() -> Result<Option<usize>, String>,
+) -> Result<CachedBuildingMesh, String> {
+    let kind = building.spec.kind;
+    let landscape = kind == 2;
+    let layers = crate::geometry::prepare_building(&building.layers, kind);
+    let has_railing = layers.iter().any(|layer| {
+        layer.flags == 1
+            && layer.kind & 0x60 == 0
+            && layer.points.windows(2).any(|edge| edge[0].edge > 0)
+    });
+    let railing_len = if has_railing && materials.is_some() {
+        railing_len_fn()?
+    } else {
+        None
+    };
+    let selection = materials.map(|m| {
+        if landscape {
+            crate::material::MaterialSelection::landscape(building.spec.variation)
+        } else {
+            m.select(building.spec.variation)
+        }
+    });
+    let base = selection.as_ref().and_then(|s| s.facade_base);
+    let needs_fallback = selection.is_some() && base.is_none();
+
+    let mut parts = Vec::new();
+    let mut push_part = |positions: &[[f32; 3]],
+                         uvs: &[[f32; 2]],
+                         secondary_uvs: Option<&[[f32; 2]]>,
+                         triangles: &[[u32; 3]],
+                         batch: BuildingPartBatch,
+                         diagnostic: [f32; 3]|
+     -> Result<(), String> {
+        let part = crate::mesh::RegisteredPart::new(positions, triangles)?;
+        if part.triangles.is_empty() {
+            return Ok(());
+        }
+        let vert_count = part.triangles.len() * 3;
+        let mut local_positions = Vec::with_capacity(vert_count);
+        let mut out_uvs = Vec::with_capacity(vert_count);
+        let mut out_sec = secondary_uvs.map(|_| Vec::with_capacity(vert_count));
+        let mut unique_normals: Vec<[f32; 3]> = Vec::new();
+        let mut normal_map: HashMap<[u32; 3], u32> = HashMap::new();
+        let mut normal_indices = Vec::with_capacity(vert_count);
+        let mut expanded_normals = Vec::with_capacity(vert_count);
+        for triangle in &part.triangles {
+            for index in building.local_triangle(*triangle) {
+                let index = index as usize;
+                let source = part.source_vertices[index];
+                local_positions.push(building.local_position(positions[source]));
+                out_uvs.push(uvs[source]);
+                if let (Some(src), Some(dst)) = (secondary_uvs, out_sec.as_mut()) {
+                    dst.push(src[source]);
+                }
+                let local_n = building.local_normal(part.normals[index]);
+                expanded_normals.push(local_n);
+                let nkey = [
+                    local_n[0].to_bits(),
+                    local_n[1].to_bits(),
+                    local_n[2].to_bits(),
+                ];
+                let nidx = *normal_map.entry(nkey).or_insert_with(|| {
+                    let id = unique_normals.len() as u32;
+                    unique_normals.push(local_n);
+                    id
+                });
+                normal_indices.push(nidx);
+            }
+        }
+        parts.push(CachedBuildingPart {
+            batch,
+            diagnostic,
+            local_positions,
+            uvs: out_uvs,
+            secondary_uvs: out_sec,
+            unique_normals,
+            normal_indices,
+            expanded_normals: Arc::from(expanded_normals),
+        });
+        Ok(())
+    };
+
+    let facade = crate::geometry::facade_vertices_with_seed(
+        &layers,
+        selection.as_ref().map_or(0, |s| s.random_state),
+    );
+    let positions: Vec<_> = facade.iter().map(|v| v.position).collect();
+    let uvs: Vec<_> = facade.iter().map(|v| v.uv).collect();
+    let secondary_uvs: Vec<_> = facade.iter().map(|v| v.secondary_uv).collect();
+    let mut facade_parts = BTreeMap::<usize, Vec<[u32; 3]>>::new();
+    for (quad, vertices) in facade.as_chunks::<4>().0.iter().enumerate() {
+        let triangles = facade_parts
+            .entry(vertices[0].material_offset as usize)
+            .or_default();
+        triangles.extend([[0, 1, 3], [0, 3, 2]].map(|t| t.map(|i| i + quad as u32 * 4)));
+    }
+    let facade_diag = if selection.is_some() {
+        [1.; 3]
+    } else {
+        [0.66, 0.53, 0.36]
+    };
+    for (material, triangles) in facade_parts {
+        let batch = if landscape && selection.is_some() {
+            BuildingPartBatch::LandscapeFacade(base.unwrap() + material % 16)
+        } else if let Some(base) = base {
+            BuildingPartBatch::Facade(base + material)
+        } else if selection.is_some() {
+            BuildingPartBatch::FacadeFallback
+        } else {
+            BuildingPartBatch::Diagnostic
+        };
+        push_part(
+            &positions,
+            &uvs,
+            Some(&secondary_uvs),
+            &triangles,
+            batch,
+            facade_diag,
+        )?;
+    }
+
+    let roof = crate::roof::mesh_with_split_materials(&layers, landscape);
+    let roof_diag = if selection.is_some() {
+        [1.; 3]
+    } else {
+        [0.38, 0.32, 0.29]
+    };
+    for (triangles, pitched, secondary) in [
+        (
+            &roof.triangles[..roof.secondary_triangle_count],
+            false,
+            true,
+        ),
+        (
+            &roof.triangles[roof.secondary_triangle_count..roof.pitched_triangle_start],
+            false,
+            false,
+        ),
+        (&roof.triangles[roof.pitched_triangle_start..], true, false),
+    ] {
+        let batch = selection
+            .as_ref()
+            .map_or(BuildingPartBatch::Diagnostic, |s| {
+                if landscape && !pitched {
+                    BuildingPartBatch::LandscapeRoof(if secondary {
+                        crate::gameplay_values::render::LANDSCAPE_SECOND_ROOF
+                    } else {
+                        s.flat_roof
+                    })
+                } else {
+                    BuildingPartBatch::Roof(if pitched { s.pitched_roof } else { s.flat_roof })
+                }
+            });
+        push_part(
+            &roof.positions,
+            &roof.uvs,
+            None,
+            triangles,
+            batch,
+            roof_diag,
+        )?;
+    }
+
+    let lower = crate::geometry::lower_wall_mesh(&layers, railing_len.unwrap_or(usize::MAX));
+    for (&material, triangles) in &lower.parts {
+        let batch = if railing_len.is_some() {
+            BuildingPartBatch::Railing(material)
+        } else {
+            BuildingPartBatch::Diagnostic
+        };
+        push_part(
+            &lower.positions,
+            &lower.uvs,
+            None,
+            triangles,
+            batch,
+            [1.; 3],
+        )?;
+    }
+
+    let ground = building.ground_mesh();
+    let ground_batch = selection
+        .as_ref()
+        .map_or(BuildingPartBatch::Diagnostic, |s| {
+            BuildingPartBatch::Ground(s.ground)
+        });
+    push_part(
+        &ground.positions,
+        &ground.uvs,
+        None,
+        &ground.triangles,
+        ground_batch,
+        [0.7; 3],
+    )?;
+
+    let samples = positions
+        .iter()
+        .chain(&roof.positions)
+        .chain(&ground.positions)
+        .chain(&lower.positions)
+        .flat_map(|p| {
+            building
+                .local_position(*p)
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+        })
+        .collect::<Vec<_>>();
+    let definition = crate::mesh::model_definition(&samples)?;
+    let value = |i: usize| f32::from_le_bytes(definition[i * 4..i * 4 + 4].try_into().unwrap());
+    let model_height = value(22);
+    let first_entrance = if compute_entrance {
+        let category = board
+            .blocks
+            .iter()
+            .find(|b| b.id == building.block_id)
+            .ok_or("building camera category missing")?;
+        building
+            .entrance_positions(category.center)?
+            .first()
+            .copied()
+    } else {
+        None
+    };
+
+    Ok(CachedBuildingMesh {
+        block_id: building.block_id,
+        center: building.center,
+        lot: building.spec.lot,
+        height: building.spec.height,
+        kind: building.spec.kind,
+        quality: building.spec.quality,
+        has_landscape: landscape,
+        has_railing,
+        needs_fallback,
+        first_entrance,
+        model_height,
+        bounds: std::array::from_fn(|i| std::array::from_fn(|j| value(i * 3 + j))),
+        model_center: [value(24), value(25), value(26)],
+        radius: value(28),
+        parts,
+    })
 }

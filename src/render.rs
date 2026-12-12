@@ -356,7 +356,7 @@ struct GpuLightTable {
 /// Counters recorded by the most recent `Renderer::submit` pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SubmitStats {
-    /// Non-empty draws visited before coalescing.
+    /// Non-empty draws visited before coalescing (after frustum culling).
     pub input_draws: u32,
     /// `RenderPass::draw` calls recorded.
     pub draw_calls: u32,
@@ -366,6 +366,10 @@ pub struct SubmitStats {
     pub bind_group_binds: u32,
     /// `RenderPass::set_vertex_buffer` calls recorded (slot 0 and slot 1).
     pub vertex_buffer_binds: u32,
+    /// Non-empty 3D draws skipped by conservative world-space frustum culling.
+    pub culled_draws: u32,
+    /// Total vertices submitted across all `RenderPass::draw` calls.
+    pub submitted_vertices: u32,
 }
 
 /// Bind-group-0 layout equivalence class. Modes that share an explicit layout
@@ -443,6 +447,9 @@ pub struct PreparedScene {
     /// newly populated empty draws. Copy-on-write via `Arc` so unchanged
     /// `prepare_retaining` snapshots avoid cloning the map.
     bind_cache: Arc<BindCache>,
+    /// Cumulative number of standalone/patched draws introduced across
+    /// incremental `prepare_retaining` refreshes since the last full `prepare_city`.
+    patched_draws: u32,
 }
 
 impl PreparedScene {
@@ -613,6 +620,128 @@ struct GpuDraw {
     xz_hash: u64,
     original_y_bounds: [f32; 2],
     original_y_sum: f64,
+    /// Conservative world-space AABB `[min, max]` for frustum culling (`None`
+    /// when empty, non-finite, or a non-cullable mode like UI/sky/stars).
+    world_aabb: Option<Aabb>,
+    /// Shared frustum table backing `self.camera`, indexed by `camera_offset / stride`.
+    camera_frustums: Arc<CameraFrustumTable>,
+}
+
+/// Six conservative clip-space half-space planes `[a, b, c, d]` (`dot >= 0` inside)
+/// extracted from a column-major view-projection matrix for WebGPU NDC
+/// (`-w <= x <= w`, `-w <= y <= w`, `0 <= z <= w`).
+#[derive(Clone, Copy, Debug)]
+struct Frustum {
+    planes: [[f32; 4]; 6],
+}
+
+impl Frustum {
+    fn from_view_projection(m: [f32; 16]) -> Option<Self> {
+        if !m.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let r0 = [m[0], m[4], m[8], m[12]];
+        let r1 = [m[1], m[5], m[9], m[13]];
+        let r2 = [m[2], m[6], m[10], m[14]];
+        let r3 = [m[3], m[7], m[11], m[15]];
+        let add = |a: [f32; 4], b: [f32; 4]| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]];
+        let sub = |a: [f32; 4], b: [f32; 4]| [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]];
+        let planes = [
+            add(r3, r0), // left:   w + x >= 0
+            sub(r3, r0), // right:  w - x >= 0
+            add(r3, r1), // bottom: w + y >= 0
+            sub(r3, r1), // top:    w - y >= 0
+            r2,          // near:   z >= 0
+            sub(r3, r2), // far:    w - z >= 0
+        ];
+        if !planes.iter().flatten().all(|v| v.is_finite()) {
+            return None;
+        }
+        Some(Self { planes })
+    }
+
+    #[inline]
+    fn intersects_aabb(&self, aabb: &Aabb) -> bool {
+        let [lo, hi] = *aabb;
+        for &[a, b, c, d] in &self.planes {
+            let px = if a >= 0.0 { hi[0] } else { lo[0] };
+            let py = if b >= 0.0 { hi[1] } else { lo[1] };
+            let pz = if c >= 0.0 { hi[2] } else { lo[2] };
+            let max_val = a * px + b * py + c * pz + d;
+            // Generous conservative guard band so floating-point rounding or
+            // viewport-edge triangles can never clip a visible pixel.
+            let scale = a.abs() * px.abs() + b.abs() * py.abs() + c.abs() * pz.abs() + d.abs();
+            let eps = 2e-3 * scale + 1e-3;
+            if max_val < -eps {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Shared frustum cache for all draws referencing the same camera uniform buffer.
+struct CameraFrustumTable {
+    stride: u64,
+    slots: std::sync::Mutex<Vec<Option<Frustum>>>,
+}
+
+impl CameraFrustumTable {
+    fn new(stride: u64, slots: Vec<Option<Frustum>>) -> Arc<Self> {
+        Arc::new(Self {
+            stride: stride.max(1),
+            slots: std::sync::Mutex::new(slots),
+        })
+    }
+
+    fn single(frustum: Option<Frustum>) -> Arc<Self> {
+        Self::new(96, vec![frustum])
+    }
+
+    fn set_slot(&self, camera_offset: u64, frustum: Option<Frustum>) {
+        let idx = (camera_offset / self.stride) as usize;
+        if let Ok(mut guard) = self.slots.lock()
+            && idx < guard.len()
+        {
+            guard[idx] = frustum;
+        }
+    }
+}
+
+/// Modes whose vertices are transformed solely by `scene.camera * vec4(pos, 1.0)`
+/// in 3D world space without screen-space expansion or UI pixel-centre shift.
+#[inline]
+fn frustum_cullable(mode: SurfaceMode) -> bool {
+    !matches!(
+        mode,
+        SurfaceMode::Overlay
+            | SurfaceMode::UiDepth
+            | SurfaceMode::Sky
+            | SurfaceMode::Stars
+            | SurfaceMode::Clouds
+            | SurfaceMode::Celestial
+    )
+}
+
+fn compute_world_aabb(vertices: &[[f32; 8]]) -> Option<Aabb> {
+    if vertices.is_empty() {
+        return None;
+    }
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for v in vertices {
+        let (x, y, z) = (v[0], v[1], v[2]);
+        if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+            return None;
+        }
+        lo[0] = lo[0].min(x);
+        lo[1] = lo[1].min(y);
+        lo[2] = lo[2].min(z);
+        hi[0] = hi[0].max(x);
+        hi[1] = hi[1].max(y);
+        hi[2] = hi[2].max(z);
+    }
+    Some([lo, hi])
 }
 
 /// A retained copy shares every GPU resource and starts with the pixel-centre
@@ -644,6 +773,8 @@ impl Clone for GpuDraw {
             xz_hash: self.xz_hash,
             original_y_bounds: self.original_y_bounds,
             original_y_sum: self.original_y_sum,
+            world_aabb: self.world_aabb,
+            camera_frustums: Arc::clone(&self.camera_frustums),
         }
     }
 }
@@ -702,10 +833,15 @@ fn y_stats(vertices: &[[f32; 8]]) -> ([f32; 2], f64) {
     }
 }
 
-/// Refresh `degenerate` and `state_sorted` after a draw's vertices change.
+/// Refresh `degenerate`, `world_aabb`, and `state_sorted` after a draw's vertices change.
 fn refresh_layout_state(surface: &mut GpuDraw, mode: SurfaceMode, vertices: &[[f32; 8]]) {
     let degenerate = all_degenerate_triangles(mode, vertices);
     surface.degenerate = degenerate;
+    surface.world_aabb = if frustum_cullable(mode) {
+        compute_world_aabb(vertices)
+    } else {
+        None
+    };
     if !surface.layout_eligible {
         surface.state_sorted = false;
         return;
@@ -738,6 +874,7 @@ struct DrawGeometryMeta {
     xz_hash: u64,
     y_bounds: [f32; 2],
     y_sum: f64,
+    world_aabb: Option<Aabb>,
 }
 
 fn analyze_draw_geometry(
@@ -752,9 +889,11 @@ fn analyze_draw_geometry(
             xz_hash: 0,
             y_bounds: [0., 0.],
             y_sum: 0.0,
+            world_aabb: None,
         };
     }
     let degenerate = all_degenerate_triangles(mode, vertices);
+    let cullable = frustum_cullable(mode);
     if !need_layout_sig {
         return DrawGeometryMeta {
             all_finite: false,
@@ -762,12 +901,17 @@ fn analyze_draw_geometry(
             xz_hash: 0,
             y_bounds: [0., 0.],
             y_sum: 0.0,
+            world_aabb: if cullable {
+                compute_world_aabb(vertices)
+            } else {
+                None
+            },
         };
     }
     const MUL: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut state = (vertices.len() as u64).wrapping_mul(MUL);
-    let mut low = f32::MAX;
-    let mut high = f32::MIN;
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
     let mut sum = 0.0f64;
     let mut all_finite = true;
     for v in vertices {
@@ -775,17 +919,26 @@ fn analyze_draw_geometry(
         all_finite &= x.is_finite() && y.is_finite() && z.is_finite();
         let xz = u64::from(x.to_bits()) | (u64::from(z.to_bits()) << 32);
         state = (state.rotate_left(19) ^ xz).wrapping_mul(MUL);
-        low = low.min(y);
-        high = high.max(y);
+        lo[0] = lo[0].min(x);
+        lo[1] = lo[1].min(y);
+        lo[2] = lo[2].min(z);
+        hi[0] = hi[0].max(x);
+        hi[1] = hi[1].max(y);
+        hi[2] = hi[2].max(z);
         sum += f64::from(y);
     }
-    let y_bounds = if low <= high { [low, high] } else { [0., 0.] };
+    let y_bounds = if lo[1] <= hi[1] {
+        [lo[1], hi[1]]
+    } else {
+        [0., 0.]
+    };
     DrawGeometryMeta {
         all_finite,
         degenerate,
         xz_hash: state ^ (state >> 31),
         y_bounds,
         y_sum: sum,
+        world_aabb: (cullable && all_finite).then_some([lo, hi]),
     }
 }
 
@@ -1442,6 +1595,9 @@ pub struct Renderer {
     /// `OPENMT2001_STATE_SORT=0` or `set_state_sort`).
     state_sort: Cell<bool>,
     state_sort_margin: Cell<f32>,
+    /// Submit-time conservative world-space frustum culling (enabled by default;
+    /// override with `OPENMT2001_FRUSTUM_CULL=0` or `set_frustum_cull`).
+    frustum_cull: Cell<bool>,
     submit_stats: Cell<SubmitStats>,
     /// Overlay passes are recorded into `batch` instead of being submitted one by one.
     batching: Cell<bool>,
@@ -2062,6 +2218,9 @@ impl Renderer {
                     .filter(|margin: &f32| margin.is_finite() && *margin >= 0.)
                     .unwrap_or(STATE_SORT_MARGIN),
             ),
+            frustum_cull: Cell::new(
+                std::env::var_os("OPENMT2001_FRUSTUM_CULL").is_none_or(|value| value != "0"),
+            ),
             submit_stats: Cell::default(),
             batching: Cell::new(false),
             batch: RefCell::new(None),
@@ -2160,6 +2319,12 @@ impl Renderer {
     /// `prepare_city` scenes (enabled by default unless `OPENMT2001_STATE_SORT=0`).
     pub fn set_state_sort(&self, enabled: bool) {
         self.state_sort.set(enabled);
+    }
+
+    /// Enable or disable conservative world-space frustum culling in `submit`
+    /// (enabled by default unless `OPENMT2001_FRUSTUM_CULL=0`).
+    pub fn set_frustum_cull(&self, enabled: bool) {
+        self.frustum_cull.set(enabled);
     }
 
     /// Counters from the most recent `submit` pass.
@@ -2302,12 +2467,16 @@ impl Renderer {
             return Err("camera uniform allocation exceeds device limits".into());
         }
         let mut uniforms = vec![0u8; bytes];
+        let mut slot_frustums = Vec::with_capacity(slot_draws.len());
         for (slot, &index) in slot_draws.iter().enumerate() {
             let draw = &draws[index];
-            let values = camera_uniform(draw.mode, draw.view_projection.unwrap_or(camera), fog)?;
+            let cam = draw.view_projection.unwrap_or(camera);
+            let values = camera_uniform(draw.mode, cam, fog)?;
             uniforms[slot * stride..slot * stride + 96]
                 .copy_from_slice(bytemuck::cast_slice(&values));
+            slot_frustums.push(Frustum::from_view_projection(cam));
         }
+        let camera_frustums = CameraFrustumTable::new(stride as u64, slot_frustums);
         let uniform = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -2562,6 +2731,8 @@ impl Renderer {
                     [0., 0.]
                 },
                 original_y_sum: if state_sorted { meta.y_sum } else { 0.0 },
+                world_aabb: meta.world_aabb,
+                camera_frustums: Arc::clone(&camera_frustums),
             };
             prepared.push(gpu);
         }
@@ -2570,6 +2741,7 @@ impl Renderer {
             generation: self.settings_generation,
             light_table: None,
             bind_cache,
+            patched_draws: 0,
         })
     }
 
@@ -2771,8 +2943,8 @@ impl Renderer {
             {
                 updates.push((index, *draw));
             } else {
-                let values =
-                    camera_uniform(draw.mode, draw.view_projection.unwrap_or(camera), fog)?;
+                let cam = draw.view_projection.unwrap_or(camera);
+                let values = camera_uniform(draw.mode, cam, fog)?;
                 let uniform = self
                     .device
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -2782,7 +2954,7 @@ impl Renderer {
                             | wgpu::BufferUsages::COPY_DST
                             | wgpu::BufferUsages::COPY_SRC,
                     });
-                scene.draws[index] = self.upload_draw(draw, uniform, 0)?;
+                scene.draws[index] = self.upload_draw(draw, uniform, 0, cam)?;
             }
         }
         self.update_dynamic_vertices_batch(scene, &updates)?;
@@ -2912,7 +3084,8 @@ impl Renderer {
                     surface.mode, draw.mode
                 ),
             );
-            let values = camera_uniform(draw.mode, draw.view_projection.unwrap_or(camera), fog)?;
+            let cam = draw.view_projection.unwrap_or(camera);
+            let values = camera_uniform(draw.mode, cam, fog)?;
             let uniform = self
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -2923,13 +3096,14 @@ impl Renderer {
                         | wgpu::BufferUsages::COPY_SRC,
                 });
             let world_overlay = surface.world_overlay;
-            let mut rebuilt = self.upload_draw(draw, uniform, 0)?;
+            let mut rebuilt = self.upload_draw(draw, uniform, 0, cam)?;
             rebuilt.world_overlay = world_overlay;
             draws[index] = rebuilt;
             return Ok(());
         }
         validate_expansion(draw)?;
-        let values = camera_uniform(draw.mode, draw.view_projection.unwrap_or(camera), fog)?;
+        let cam = draw.view_projection.unwrap_or(camera);
+        let values = camera_uniform(draw.mode, cam, fog)?;
         if draw.vertices.is_empty() {
             self.validate_draw_textures(draw)?;
         } else {
@@ -2969,6 +3143,9 @@ impl Renderer {
             surface.camera_offset,
             bytemuck::cast_slice(&values),
         );
+        surface
+            .camera_frustums
+            .set_slot(surface.camera_offset, Frustum::from_view_projection(cam));
         surface.forget_pixel_centre();
         if !draw.vertices.is_empty() {
             self.write_vertices(surface, draw);
@@ -3489,20 +3666,48 @@ impl Renderer {
             }
             return Ok(());
         }
+        struct LastCameraUniform {
+            mode: SurfaceMode,
+            camera: [f32; 16],
+            values: [f32; 24],
+            frustum: Option<Frustum>,
+        }
         let mut bytes = vec![0u8; first.camera.size() as usize];
-        let mut last: Option<(SurfaceMode, [f32; 16], [f32; 24])> = None;
+        let mut last: Option<LastCameraUniform> = None;
+        let mut last_written_slot: Option<(u64, SurfaceMode, [f32; 16])> = None;
+        let stride = first.camera_frustums.stride;
+        let mut frustum_guard = first.camera_frustums.slots.lock().ok();
         for (draw, &camera) in scene.draws.iter().zip(cameras) {
-            let values = match last {
-                Some((mode, cam, vals)) if mode == draw.mode && cam == camera => vals,
+            if last_written_slot == Some((draw.camera_offset, draw.mode, camera)) {
+                continue;
+            }
+            let (values, frustum) = match &last {
+                Some(prev) if prev.mode == draw.mode && prev.camera == camera => {
+                    (prev.values, prev.frustum)
+                }
                 _ => {
                     let vals = camera_uniform(draw.mode, camera, fog)?;
-                    last = Some((draw.mode, camera, vals));
-                    vals
+                    let fr = Frustum::from_view_projection(camera);
+                    last = Some(LastCameraUniform {
+                        mode: draw.mode,
+                        camera,
+                        values: vals,
+                        frustum: fr,
+                    });
+                    (vals, fr)
                 }
             };
             let offset = draw.camera_offset as usize;
             bytes[offset..offset + 96].copy_from_slice(bytemuck::cast_slice(&values));
+            if let Some(slots) = frustum_guard.as_deref_mut() {
+                let slot_idx = (draw.camera_offset / stride) as usize;
+                if slot_idx < slots.len() {
+                    slots[slot_idx] = frustum;
+                }
+            }
+            last_written_slot = Some((draw.camera_offset, draw.mode, camera));
         }
+        drop(frustum_guard);
         self.write_checked(&first.camera, 0, &bytes);
         for draw in &scene.draws {
             draw.forget_pixel_centre();
@@ -3524,6 +3729,9 @@ impl Renderer {
             surface.camera_offset,
             bytemuck::cast_slice(&values),
         );
+        surface
+            .camera_frustums
+            .set_slot(surface.camera_offset, Frustum::from_view_projection(camera));
         surface.forget_pixel_centre();
         Ok(())
     }
@@ -3840,17 +4048,28 @@ impl Renderer {
         draw: &TexturedDraw<'_>,
         camera: wgpu::Buffer,
         camera_offset: u64,
+        view_projection: [f32; 16],
     ) -> Result<GpuDraw, String> {
-        self.upload_draw_in(draw, camera, camera_offset, None, None, None)
+        self.upload_draw_in(
+            draw,
+            camera,
+            camera_offset,
+            CameraFrustumTable::single(Frustum::from_view_projection(view_projection)),
+            None,
+            None,
+            None,
+        )
     }
 
     /// `upload_draw`, optionally reusing pre-packed shared vertex/colour slots,
     /// pre-built draw resources, or a shared bind-group cache.
+    #[allow(clippy::too_many_arguments)]
     fn upload_draw_in(
         &self,
         draw: &TexturedDraw<'_>,
         camera: wgpu::Buffer,
         camera_offset: u64,
+        camera_frustums: Arc<CameraFrustumTable>,
         slots: Option<StreamSlots>,
         ready_resources: Option<DrawResources>,
         cache: Option<&mut Arc<BindCache>>,
@@ -3870,6 +4089,11 @@ impl Renderer {
                 Some(res) => res,
                 None => self.create_draw_resources(draw, &camera, camera_offset, cache)?,
             })
+        };
+        let world_aabb = if frustum_cullable(draw.mode) {
+            compute_world_aabb(draw.vertices)
+        } else {
+            None
         };
         Ok(GpuDraw {
             camera,
@@ -3894,6 +4118,8 @@ impl Renderer {
             xz_hash: 0,
             original_y_bounds: [0., 0.],
             original_y_sum: 0.0,
+            world_aabb,
+            camera_frustums,
         })
     }
 
@@ -4246,11 +4472,34 @@ impl Renderer {
             }
         }
         let state_sort = self.state_sort.get();
+        let frustum_cull = !overlay && self.frustum_cull.get();
+        let mut culled_draws = 0u32;
+        let mut last_frustum_table: usize = 0;
+        let mut cached_frustum_stride: u64 = 1;
+        let mut cached_frustums: Vec<Option<Frustum>> = Vec::new();
         let mut ordered: Vec<&'a GpuDraw> = Vec::new();
         let mut run_start: Option<usize> = None;
         for draw in draws {
             if draw.count == 0 || draw.resources.is_none() {
                 continue;
+            }
+            if frustum_cull && let Some(aabb) = &draw.world_aabb {
+                let table_ptr = Arc::as_ptr(&draw.camera_frustums) as usize;
+                if table_ptr != last_frustum_table {
+                    last_frustum_table = table_ptr;
+                    cached_frustum_stride = draw.camera_frustums.stride;
+                    cached_frustums.clear();
+                    if let Ok(guard) = draw.camera_frustums.slots.lock() {
+                        cached_frustums.extend_from_slice(&guard);
+                    }
+                }
+                let slot_idx = (draw.camera_offset / cached_frustum_stride) as usize;
+                if let Some(Some(frustum)) = cached_frustums.get(slot_idx)
+                    && !frustum.intersects_aabb(aabb)
+                {
+                    culled_draws += 1;
+                    continue;
+                }
             }
             let sortable = state_sort && draw.state_sorted && opaque_depth_tested(draw.mode);
             if draw.degenerate && !sortable {
@@ -4292,7 +4541,10 @@ impl Renderer {
             )
         };
         let mut used = Vec::new();
-        let mut stats = SubmitStats::default();
+        let mut stats = SubmitStats {
+            culled_draws,
+            ..SubmitStats::default()
+        };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -4459,6 +4711,7 @@ impl Renderer {
                     }
                 }
                 stats.draw_calls += 1;
+                stats.submitted_vertices += if scaled_stars { draw.count * 6 } else { total };
                 i = next;
             }
         }

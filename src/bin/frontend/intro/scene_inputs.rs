@@ -50,6 +50,25 @@ fn fast_bytes_hash(bytes: &[u8]) -> [u64; 2] {
     [lo, hi]
 }
 
+/// True when two runtime building records produce the exact same base-city
+/// geometry, pose, and entrance inside `Source::RuntimeBuildings`. Owner
+/// (`0x2d`) and business linkage (`0x1c..0x20`) only affect appearance/reports,
+/// so changes to them can truncate and reuse the base city without rebuilding
+/// building or scenery meshes.
+fn base_city_building_unchanged(old: &[u8; 0x394], new: &[u8; 0x394]) -> bool {
+    if old[0x3f] == 0 && new[0x3f] == 0 {
+        return true;
+    }
+    old[0x3f] == new[0x3f]
+        && old[0..0x18] == new[0..0x18]
+        && old[0x20..0x28] == new[0x20..0x28]
+        && old[0x2c] == new[0x2c]
+        && old[0x40..0x44] == new[0x40..0x44]
+        && old[0x58..0x7c] == new[0x58..0x7c]
+        && (old[0x170..0x174] != [0; 4]) == (new[0x170..0x174] != [0; 4])
+        && old[0x220..0x230] == new[0x220..0x230]
+}
+
 impl SharedCityAssets {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn seeded(
@@ -2079,18 +2098,47 @@ impl SceneInputs {
         context: StaticAppearanceContext<'_, '_>,
     ) -> Result<(), String> {
         let started = Instant::now();
-        let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
         let fixed: &[openmt2001::scene::SceneBuilding] = if context.fixed_structures {
             &scene.city_structures
         } else {
             &[]
         };
-        let fixed_templates = fixed
-            .iter()
-            .map(|building| {
-                openmt2001::save::appearance::renderer_templates(&file, building.selected, 1)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        #[cfg(test)]
+        let use_cache = !cache.cold_static_assembly;
+        #[cfg(not(test))]
+        let use_cache = true;
+        let fixed_templates_owned;
+        let fixed_templates: &[Vec<openmt2001::save::appearance::RendererTemplate>] = if fixed
+            .is_empty()
+        {
+            &[]
+        } else if use_cache {
+            if cache.fixed_detail_templates.is_none() {
+                let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
+                cache.fixed_detail_templates = Some(
+                    fixed
+                        .iter()
+                        .map(|building| {
+                            openmt2001::save::appearance::renderer_templates(
+                                &file,
+                                building.selected,
+                                1,
+                            )
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                );
+            }
+            cache.fixed_detail_templates.as_deref().unwrap()
+        } else {
+            let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
+            fixed_templates_owned = fixed
+                .iter()
+                .map(|building| {
+                    openmt2001::save::appearance::renderer_templates(&file, building.selected, 1)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            &fixed_templates_owned
+        };
         let instances = prepared
             .values()
             .flat_map(|(building, identity, _)| {
@@ -2103,7 +2151,7 @@ impl SceneInputs {
             .chain(
                 fixed
                     .iter()
-                    .zip(&fixed_templates)
+                    .zip(fixed_templates)
                     .flat_map(|(building, rows)| {
                         rows.iter()
                             .filter(|row| crate::static_detail::supports(row.descriptor))
@@ -2124,11 +2172,17 @@ impl SceneInputs {
             )?));
         }
         let load_elapsed = started.elapsed();
-        let (draws, spans, mut lighting) = cache
-            .static_details
-            .as_ref()
-            .unwrap()
-            .draws_with_lighting(&instances, &self.suncols, context.hour)?;
+        let static_details = Arc::clone(cache.static_details.as_ref().unwrap());
+        let (draws, spans, mut lighting) = if use_cache {
+            static_details.draws_with_lighting_cached(
+                &instances,
+                &self.suncols,
+                context.hour,
+                &mut cache.static_detail_cache,
+            )?
+        } else {
+            static_details.draws_with_lighting(&instances, &self.suncols, context.hour)?
+        };
         if std::env::var_os("OPENMT2001_PROFILE_SNAPSHOTS").is_some() {
             eprintln!(
                 "Live static details: instances={} load={load_elapsed:?} draws={:?} total={:?}",
@@ -2278,8 +2332,19 @@ impl SceneInputs {
         };
         self.ensure_appearance_assets(cache)?;
         let image = self.image()?;
-        let board = self.styled_board(&image)?;
-        let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
+        #[cfg(test)]
+        let use_cache = !cache.cold_static_assembly;
+        #[cfg(not(test))]
+        let use_cache = true;
+        let board = if use_cache {
+            if cache.styled_board.is_none() {
+                cache.styled_board = Some(Arc::new(self.styled_board(&image)?));
+            }
+            Arc::clone(cache.styled_board.as_ref().unwrap())
+        } else {
+            Arc::new(self.styled_board(&image)?)
+        };
+        let mut parsed_file: Option<openmt2001::build_file::BuildFile<'_>> = None;
         let mut prepared = std::collections::BTreeMap::new();
         let mut labels = std::collections::BTreeMap::new();
         for inspection in &scene.inspection_buildings {
@@ -2293,18 +2358,57 @@ impl SceneInputs {
             if record[0x3f] == 0 || !detail_model_at_unit_scale(record) {
                 continue;
             }
-            let source = SavedBuilding {
-                slot,
-                category: inspection.category,
-                bytes: record[..0x40].try_into().unwrap(),
-            };
-            let building = SceneBuilding::from_saved(&source, &board, &file)?;
-            let current =
-                match appearance::model_identity(&file, building.selected, source.height()) {
-                    Ok(identity) => identity,
-                    Err(error) if error.contains("has no native 4846f0 class") => continue,
-                    Err(error) => return Err(error),
+            let prefix: [u8; 0x40] = record[..0x40].try_into().unwrap();
+            let (building, current_res) = if use_cache {
+                if let Some((b, id_res)) = cache
+                    .resolved_appearance_buildings
+                    .get(&(inspection.category, prefix))
+                {
+                    (b.clone(), id_res.clone())
+                } else {
+                    let file = match parsed_file.as_ref() {
+                        Some(f) => f,
+                        None => {
+                            parsed_file =
+                                Some(openmt2001::build_file::BuildFile::parse(&self.build_file)?);
+                            parsed_file.as_ref().unwrap()
+                        }
+                    };
+                    let source = SavedBuilding {
+                        slot,
+                        category: inspection.category,
+                        bytes: &prefix,
+                    };
+                    let b = SceneBuilding::from_saved(&source, &board, file)?;
+                    let id_res = appearance::model_identity(file, b.selected, source.height());
+                    cache
+                        .resolved_appearance_buildings
+                        .insert((inspection.category, prefix), (b.clone(), id_res.clone()));
+                    (b, id_res)
+                }
+            } else {
+                let file = match parsed_file.as_ref() {
+                    Some(f) => f,
+                    None => {
+                        parsed_file =
+                            Some(openmt2001::build_file::BuildFile::parse(&self.build_file)?);
+                        parsed_file.as_ref().unwrap()
+                    }
                 };
+                let source = SavedBuilding {
+                    slot,
+                    category: inspection.category,
+                    bytes: &prefix,
+                };
+                let b = SceneBuilding::from_saved(&source, &board, file)?;
+                let id_res = appearance::model_identity(file, b.selected, source.height());
+                (b, id_res)
+            };
+            let current = match current_res {
+                Ok(identity) => identity,
+                Err(error) if error.contains("has no native 4846f0 class") => continue,
+                Err(error) => return Err(error),
+            };
             if current != *identity {
                 // A later in-game remodel needs a new 485200 binding. The
                 // initial saved registry must not be drawn at its stale pose.
@@ -2333,15 +2437,27 @@ impl SceneInputs {
             },
         )?;
         let business_states = Self::appearance_business_states(session)?;
-        let (details, replacements, spans, mut lighting) =
+        let appearance_assets = Arc::clone(cache.appearance_assets.as_ref().unwrap());
+        let (details, replacements, spans, mut lighting) = if use_cache {
+            crate::save_appearance::restored_draws_with_lighting_cached(
+                &prepared,
+                &callbacks,
+                &image,
+                &appearance_assets,
+                &labels,
+                &business_states,
+                &mut cache.appearance_cache,
+            )?
+        } else {
             crate::save_appearance::restored_draws_with_lighting(
                 &prepared,
                 &callbacks,
                 &image,
-                cache.appearance_assets.as_ref().unwrap(),
+                &appearance_assets,
                 &labels,
                 &business_states,
-            )?;
+            )?
+        };
         scene.vertex_count += details
             .iter()
             .map(|draw| draw.vertices.len())
@@ -2417,8 +2533,19 @@ impl SceneInputs {
             return Ok(());
         }
         let image = self.image()?;
-        let board = self.styled_board(&image)?;
-        let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
+        #[cfg(test)]
+        let use_cache = !cache.cold_static_assembly;
+        #[cfg(not(test))]
+        let use_cache = true;
+        let board = if use_cache {
+            if cache.styled_board.is_none() {
+                cache.styled_board = Some(Arc::new(self.styled_board(&image)?));
+            }
+            Arc::clone(cache.styled_board.as_ref().unwrap())
+        } else {
+            Arc::new(self.styled_board(&image)?)
+        };
+        let mut parsed_file: Option<openmt2001::build_file::BuildFile<'_>> = None;
         let mut prepared = std::collections::BTreeMap::new();
         let mut callbacks = Vec::new();
         let mut labels = std::collections::BTreeMap::new();
@@ -2439,21 +2566,60 @@ impl SceneInputs {
             if !detail_model_at_unit_scale(record) {
                 continue;
             }
-            let source = SavedBuilding {
-                slot,
-                category: inspection.category,
-                bytes: record[..0x40].try_into().unwrap(),
-            };
-            let building = SceneBuilding::from_saved(&source, &board, &file)?;
-            let identity =
-                match appearance::model_identity(&file, building.selected, source.height()) {
-                    Ok(identity) => identity,
-                    Err(error) if error.contains("has no native 4846f0 class") => {
-                        *unsupported.entry(error).or_default() += 1;
-                        continue;
+            let prefix: [u8; 0x40] = record[..0x40].try_into().unwrap();
+            let (building, identity_res) = if use_cache {
+                if let Some((b, id_res)) = cache
+                    .resolved_appearance_buildings
+                    .get(&(inspection.category, prefix))
+                {
+                    (b.clone(), id_res.clone())
+                } else {
+                    let file = match parsed_file.as_ref() {
+                        Some(f) => f,
+                        None => {
+                            parsed_file =
+                                Some(openmt2001::build_file::BuildFile::parse(&self.build_file)?);
+                            parsed_file.as_ref().unwrap()
+                        }
+                    };
+                    let source = SavedBuilding {
+                        slot,
+                        category: inspection.category,
+                        bytes: &prefix,
+                    };
+                    let b = SceneBuilding::from_saved(&source, &board, file)?;
+                    let id_res = appearance::model_identity(file, b.selected, source.height());
+                    cache
+                        .resolved_appearance_buildings
+                        .insert((inspection.category, prefix), (b.clone(), id_res.clone()));
+                    (b, id_res)
+                }
+            } else {
+                let file = match parsed_file.as_ref() {
+                    Some(f) => f,
+                    None => {
+                        parsed_file =
+                            Some(openmt2001::build_file::BuildFile::parse(&self.build_file)?);
+                        parsed_file.as_ref().unwrap()
                     }
-                    Err(error) => return Err(error),
                 };
+                let source = SavedBuilding {
+                    slot,
+                    category: inspection.category,
+                    bytes: &prefix,
+                };
+                let b = SceneBuilding::from_saved(&source, &board, file)?;
+                let id_res = appearance::model_identity(file, b.selected, source.height());
+                (b, id_res)
+            };
+            let identity = match identity_res {
+                Ok(identity) => identity,
+                Err(error) if error.contains("has no native 4846f0 class") => {
+                    *unsupported.entry(error).or_default() += 1;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             if after_saved_refresh
                 && session.models.appearance_candidates.get(&slot) == Some(&identity)
             {
@@ -2479,15 +2645,27 @@ impl SceneInputs {
         } else {
             self.ensure_appearance_assets(cache)?;
             let business_states = Self::appearance_business_states(session)?;
-            let (details, _, spans, lighting) =
+            let appearance_assets = Arc::clone(cache.appearance_assets.as_ref().unwrap());
+            let (details, _, spans, lighting) = if use_cache {
+                crate::save_appearance::restored_draws_with_lighting_cached(
+                    &prepared,
+                    &callbacks,
+                    &image,
+                    &appearance_assets,
+                    &labels,
+                    &business_states,
+                    &mut cache.appearance_cache,
+                )?
+            } else {
                 crate::save_appearance::restored_draws_with_lighting(
                     &prepared,
                     &callbacks,
                     &image,
-                    cache.appearance_assets.as_ref().unwrap(),
+                    &appearance_assets,
                     &labels,
                     &business_states,
-                )?;
+                )?
+            };
             (details, spans, lighting)
         };
         scene.vertex_count += details
@@ -2704,6 +2882,11 @@ impl SceneInputs {
                     detail_visibility = cache.detail_visibility.clone();
                     cache.city = Some(city);
                 }
+            } else {
+                // Keep `city` in cache so an owner/business-only rebuild below
+                // can truncate back to its base watermark without reassembling
+                // unchanged buildings and scenery.
+                cache.city = Some(city);
             }
         }
         if retained_city_update.is_none() && full_scene.is_none() {
@@ -2719,25 +2902,63 @@ impl SceneInputs {
             #[cfg(not(test))]
             let retained_data = Some(&*self.game_data);
             #[cfg(test)]
-            let static_cache = (!cache.cold_static_assembly).then_some(&mut cache.static_assembly);
+            let use_warm_cache = !cache.cold_extraction && !cache.cold_static_assembly;
             #[cfg(not(test))]
-            let static_cache = Some(&mut cache.static_assembly);
-            let mut scene = session.scene_with_style_cached(
-                &self.build_file,
-                OriginalAssets {
-                    executable: &self.executable,
-                    directory: &self.directory,
-                    archive: &self.archive,
-                },
-                &self.suncols,
-                Some(camera),
-                true,
-                Some(&self.style),
-                retained_data,
-                static_cache,
-            )?;
-            // A new scene holds roads.tm's built-in pages until its first draw.
-            self.set_road_era(&mut scene, era, &mut cache.road_textures)?;
+            let use_warm_cache = true;
+            let base_reusable = use_warm_cache
+                && cache.base_watermark.is_some()
+                && cache.city.is_some()
+                && cache.buildings.len() == session.world.buildings.len()
+                && cache
+                    .buildings
+                    .iter()
+                    .zip(session.world.buildings.iter())
+                    .all(|(old, new)| base_city_building_unchanged(old, new));
+            let mut scene = if base_reusable {
+                let mut city = cache.city.take().unwrap();
+                let watermark = cache.base_watermark.unwrap();
+                city.truncate_to_base(watermark);
+                if cache.city_hour != hour {
+                    city.relight_for_hour(hour, camera)?;
+                    cache.city_hour = hour;
+                }
+                city.set_street_furniture_era(era)?;
+                self.set_road_era(&mut city, era, &mut cache.road_textures)?;
+                if let Some(image) = &current_window {
+                    city.set_window_pixels(image.pixels.clone())?;
+                }
+                if cache.base_camera != Some(camera) {
+                    city.reframe(camera)?;
+                    cache.base_camera = Some(camera);
+                }
+                session.refresh_scene_records(&mut city)?;
+                city
+            } else {
+                #[cfg(test)]
+                let static_cache =
+                    (!cache.cold_static_assembly).then_some(&mut cache.static_assembly);
+                #[cfg(not(test))]
+                let static_cache = Some(&mut cache.static_assembly);
+                let mut scene = session.scene_with_style_cached(
+                    &self.build_file,
+                    OriginalAssets {
+                        executable: &self.executable,
+                        directory: &self.directory,
+                        archive: &self.archive,
+                    },
+                    &self.suncols,
+                    Some(camera),
+                    true,
+                    Some(&self.style),
+                    retained_data,
+                    static_cache,
+                )?;
+                // A new scene holds roads.tm's built-in pages until its first draw.
+                self.set_road_era(&mut scene, era, &mut cache.road_textures)?;
+                cache.base_watermark = Some(scene.base_watermark());
+                cache.base_camera = Some(camera);
+                scene
+            };
             assembly_elapsed = assembly_started.elapsed();
             let appearance_started = Instant::now();
             if session.saved_logic_mode.is_some() {
