@@ -44,7 +44,15 @@ TARGET_TRIPLES = dict(zip(TARGETS, ("x86_64-unknown-linux-gnu", "x86_64-pc-windo
 FFMPEG_LICENSES = ("COPYING.LGPLv2.1", "FFmpeg-LICENSE.md", "buildconf.txt", "license.txt", "SOURCE.txt")
 # Match the source version pinned by build-ffmpeg.sh; never glob local archives.
 FFMPEG_SOURCE = "ffmpeg-8.0.3.tar.xz"
-DOCS = ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "COMPATIBILITY.md", "docs/ALPHA.md")
+DOCS = (
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "COMPATIBILITY.md",
+    "docs/ALPHA.md",
+    "docs/MULTIPLAYER.md",
+    "docs/DEDICATED-SERVER.md",
+)
 START_GUIDE = "START HERE.txt"
 # Preserve the relative destinations referenced by THIRD_PARTY_NOTICES.md.
 NOTICE_REFERENCES = ("third_party/lua4/COPYRIGHT", "third_party/lua4/README.md",
