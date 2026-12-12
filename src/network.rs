@@ -15,6 +15,7 @@ pub mod chat;
 pub mod chat_ring;
 pub mod codec;
 pub mod commands;
+pub mod dedicated;
 pub mod directory;
 pub mod discovery;
 pub mod lobby;
