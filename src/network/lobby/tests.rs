@@ -7,6 +7,7 @@ pub(crate) fn settings() -> Settings {
         difficulty: 1,
         map: b"default".to_vec(),
         map_checksum: 0x12345678,
+        release: crate::executable::release::Release::V1_4,
     }
 }
 pub(crate) fn names() -> [Vec<u8>; 10] {
@@ -29,6 +30,7 @@ fn rows_permissions_revisions_and_readiness() {
             Request::Join {
                 name: b"Client".to_vec(),
                 token: 4,
+                release: crate::executable::release::Release::V1_4,
             },
         )
         .unwrap();
@@ -118,7 +120,8 @@ fn final_populated_row_checks_and_atomic_validation() {
                 2,
                 Request::Join {
                     name: vec![],
-                    token: 0
+                    token: 0,
+                    release: crate::executable::release::Release::V1_4,
                 }
             )
             .is_err()
@@ -135,6 +138,7 @@ fn lobby_wire_round_trips_and_rejects_bad_rows() {
         Message::LobbyRequest(Request::Join {
             name: b"Client".to_vec(),
             token: 2,
+            release: crate::executable::release::Release::V1_4,
         }),
         Message::LobbyRequest(Request::Edit {
             token: 3,
@@ -162,6 +166,47 @@ fn lobby_wire_round_trips_and_rejects_bad_rows() {
 }
 
 #[test]
+fn the_release_of_the_host_and_of_the_joiner_cross_the_wire_and_unknown_codes_are_refused() {
+    use crate::executable::release::Release;
+    use crate::network::{Frame, Message, codec};
+    let frame = |message| Frame {
+        session: [2; 16],
+        sequence: 0,
+        message,
+    };
+    for release in [
+        Release::V1_0,
+        Release::V1_2,
+        Release::V1_3,
+        Release::V1_4,
+        Release::Unrecognized,
+    ] {
+        let mut settings = settings();
+        settings.release = release;
+        let lobby = frame(Message::Lobby(
+            Snapshot::host(settings, b"Host".to_vec(), 4).unwrap(),
+        ));
+        assert_eq!(codec::decode(&codec::encode(&lobby).unwrap()), Ok(lobby));
+        let join = frame(Message::LobbyRequest(Request::Join {
+            name: b"Client".to_vec(),
+            token: 2,
+            release,
+        }));
+        assert_eq!(codec::decode(&codec::encode(&join).unwrap()), Ok(join));
+    }
+    // The join request is tag 7: subtype 0, token, release code, then the name.
+    let mut bytes = codec::encode(&frame(Message::LobbyRequest(Request::Join {
+        name: b"Client".to_vec(),
+        token: 2,
+        release: Release::V1_3,
+    })))
+    .unwrap();
+    assert_eq!(bytes[codec::HEADER..codec::HEADER + 3], [0, 2, 2]);
+    bytes[codec::HEADER + 2] = 9;
+    assert!(codec::decode(&bytes).is_err());
+}
+
+#[test]
 fn directional_requests_validate_atomically_and_legacy_edit_bytes_stay_unchanged() {
     use crate::network::{Frame, Message, codec};
     let frame = Frame {
@@ -180,6 +225,7 @@ fn directional_requests_validate_atomically_and_legacy_edit_bytes_stay_unchanged
             Request::Join {
                 name: b"Guest".to_vec(),
                 token: 1,
+                release: crate::executable::release::Release::V1_4,
             },
         )
         .unwrap();
@@ -220,6 +266,7 @@ fn authority_replaces_remote_humans_even_when_ready_and_releases_their_token() {
                 Request::Join {
                     name: b"Guest".to_vec(),
                     token: 0,
+                    release: crate::executable::release::Release::V1_4,
                 },
             )
             .unwrap();
@@ -258,6 +305,7 @@ fn authority_replaces_remote_humans_even_when_ready_and_releases_their_token() {
                 Request::Join {
                     name: b"Guest again".to_vec(),
                     token: 0,
+                    release: crate::executable::release::Release::V1_4,
                 },
             )
             .unwrap();
@@ -277,6 +325,7 @@ fn name_requests_only_change_the_senders_row_and_reject_invalid_names_atomically
             Request::Join {
                 name: b"Guest".to_vec(),
                 token: 2,
+                release: crate::executable::release::Release::V1_4,
             },
         )
         .unwrap();
@@ -346,6 +395,7 @@ fn empty_owned_names_round_trip_but_block_start_until_replaced() {
             Request::Join {
                 name: b"Guest".to_vec(),
                 token: 2,
+                release: crate::executable::release::Release::V1_4,
             },
         )
         .unwrap();

@@ -1985,7 +1985,11 @@ mod map_catalog_state_tests {
     fn hub_owned_catalog_without_multiplayer_folder_confirms_with_empty_lua() {
         let scripts = tempfile::tempdir().unwrap();
         std::fs::create_dir(scripts.path().join("MAPS")).unwrap();
-        let maps = openmt2001::skirmish_maps::Catalog::discover(scripts.path()).unwrap();
+        let maps = openmt2001::skirmish_maps::Catalog::discover_for(
+            scripts.path(),
+            openmt2001::executable::release::Release::Unrecognized,
+        )
+        .unwrap();
         assert!(maps.hub_owned());
         assert!(maps.names().is_empty());
         let resolved = maps
@@ -2022,7 +2026,11 @@ mod map_catalog_state_tests {
         std::fs::create_dir_all(&picker_dir).unwrap();
 
         // An empty picker folder is not hub-owned and cannot confirm without a selected map.
-        let empty_picker = openmt2001::skirmish_maps::Catalog::discover(scripts.path()).unwrap();
+        let empty_picker = openmt2001::skirmish_maps::Catalog::discover_for(
+            scripts.path(),
+            openmt2001::executable::release::Release::Unrecognized,
+        )
+        .unwrap();
         assert!(!empty_picker.hub_owned());
         assert!(empty_picker.names().is_empty());
         let (options, mut state) = open_synthetic_setup();
@@ -2039,7 +2047,11 @@ mod map_catalog_state_tests {
         let body = b"-- invented skirmish map\n";
         std::fs::write(picker_dir.join("tiny.lua"), body).unwrap();
         std::fs::write(maps_dir.join("tiny.lua"), body).unwrap();
-        let maps = openmt2001::skirmish_maps::Catalog::discover(scripts.path()).unwrap();
+        let maps = openmt2001::skirmish_maps::Catalog::discover_for(
+            scripts.path(),
+            openmt2001::executable::release::Release::Unrecognized,
+        )
+        .unwrap();
         assert!(!maps.hub_owned());
         assert_eq!(maps.names(), ["tiny.lua"]);
         state.offer_maps(&maps).unwrap();

@@ -155,6 +155,7 @@ fn frame(renderer: &Renderer, batching: bool) -> (Vec<u8>, u32) {
     let moved = quad(10., 30., 50., 60., 0.5, [0., 0., 1.]);
     let world = quad(30., 2., 62., 50., 0.2, [1., 1., 0.]);
     let mask = quad(0., 40., 64., 48., 0.3, [1., 0., 1.]);
+    let recoloured = quad(0., 40., 64., 48., 0.3, [0., 1., 1.]);
     let base = renderer
         .prepare(
             &[draw(&background, SurfaceMode::StaticOpaque)],
@@ -171,7 +172,7 @@ fn frame(renderer: &Renderer, batching: bool) -> (Vec<u8>, u32) {
     let w = renderer
         .prepare(&[draw(&world, SurfaceMode::StaticOpaque)], camera(), None)
         .unwrap();
-    let m = renderer
+    let mut m = renderer
         .prepare(&[draw(&mask, SurfaceMode::Overlay)], camera(), None)
         .unwrap();
     submits.store(0, Ordering::Relaxed);
@@ -194,6 +195,11 @@ fn frame(renderer: &Renderer, batching: bool) -> (Vec<u8>, u32) {
     renderer.draw_overlay(&color_view, &depth_view, &b);
     renderer.draw_overlay(&color_view, &depth_view, &m);
     renderer.draw_overlay(&color_view, &depth_view, &m);
+    // Colour-stream-only rewrite of a scene already recorded in the batch must flush first
+    // so the earlier draw still observes the original magenta colour, not cyan.
+    renderer
+        .update_colours(&mut m, 0, &draw(&recoloured, SurfaceMode::Overlay))
+        .unwrap();
     renderer.flush_batch();
     let pixels = read(renderer, &color);
     (pixels, submits.load(Ordering::Relaxed))

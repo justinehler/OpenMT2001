@@ -1308,6 +1308,7 @@ mod tests {
                 difficulty: 0,
                 map: b"default".to_vec(),
                 map_checksum: 0,
+                release: openmt2001::executable::release::Release::V1_4,
             },
             b"Host".to_vec(),
             0,
@@ -1321,6 +1322,7 @@ mod tests {
                         Request::Join {
                             name: b"Guest".to_vec(),
                             token: 1,
+                            release: openmt2001::executable::release::Release::V1_4,
                         },
                     )
                     .unwrap();
@@ -1551,6 +1553,7 @@ mod tests {
                 difficulty: 0,
                 map: b"default".to_vec(),
                 map_checksum: 0,
+                release: openmt2001::executable::release::Release::V1_4,
             },
             b"Host".to_vec(),
             0,
@@ -1564,6 +1567,7 @@ mod tests {
                         Request::Join {
                             name: b"Guest".to_vec(),
                             token: 1,
+                            release: openmt2001::executable::release::Release::V1_4,
                         },
                     )
                     .unwrap();

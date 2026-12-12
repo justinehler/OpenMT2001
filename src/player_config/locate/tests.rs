@@ -825,7 +825,9 @@ fn the_filesystem_root_and_folders_above_home_are_never_searched() {
         seen_prefixes: HashSet::new(),
         network: Vec::new(),
         canonicalize: system_canonicalize,
-        skipped_entries: 0,
+        skipped_links: 0,
+        skipped_unreadable: 0,
+        reported: HashSet::new(),
         notes: Vec::new(),
     };
     assert_eq!(walk.open_place(Path::new("/")), None);
@@ -1070,7 +1072,9 @@ fn windows_drive_roots_are_places_even_with_the_home_folder_on_them() {
         seen_prefixes: HashSet::new(),
         network: Vec::new(),
         canonicalize: system_canonicalize,
-        skipped_entries: 0,
+        skipped_links: 0,
+        skipped_unreadable: 0,
+        reported: HashSet::new(),
         notes: Vec::new(),
     };
     assert!(walk.open_place(&system).is_some(), "{:?}", walk.notes);
@@ -1121,6 +1125,11 @@ fn windows_paths_without_an_identity_compare_by_one_spelling() {
         .collect();
     assert_eq!(keys.len(), 1, "{keys:?}");
 }
+
+// A real Mac's mount table and mounted discs; compiled on every Unix host so
+// it is type-checked everywhere, run only on macOS.
+#[cfg(unix)]
+mod macos;
 
 /// Two folders that differ only in case are different folders on a volume
 /// that tells them apart, and the search must keep them apart. Skipped where
@@ -1189,4 +1198,59 @@ fn a_disc_is_offered_once_whatever_the_case_of_its_title_folder() {
             assert_eq!(found[0].source, Source::DiscFolder);
         }
     }
+}
+
+#[test]
+fn windows_steam_folders_are_built_one_component_at_a_time() {
+    let program_files = Path::new("C:\\Program Files");
+    let mut windows = Environment::empty(Os::Windows, "");
+    windows
+        .vars
+        .insert("ProgramFiles".into(), program_files.to_owned());
+    let expected = Place::Programs {
+        path: program_files.join("Steam").join("steamapps").join("common"),
+        depth: 1,
+    };
+    assert!(places(&windows).contains(&expected));
+}
+
+#[test]
+fn log_paths_use_the_platform_separator_throughout() {
+    let mixed = Path::new("base").join("Steam/steamapps/common");
+    let one_style = Path::new("base")
+        .join("Steam")
+        .join("steamapps")
+        .join("common");
+    assert_eq!(shown(&mixed), one_style.display().to_string());
+    #[cfg(windows)]
+    assert_eq!(
+        shown(Path::new(r"\\?\C:\Program Files\Steam/steamapps")),
+        r"C:\Program Files\Steam\steamapps"
+    );
+}
+
+#[test]
+fn a_place_reached_from_several_roots_is_noted_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = temp.path().join("Games").join("Gone");
+    let mut env = Environment::empty(Os::Windows, "");
+    env.registry = vec![missing.clone(), missing.clone()];
+    let (found, outcome) = run(&env, &limits());
+    assert!(found.is_empty());
+    let line = format!("left out {}: not present", shown(&missing));
+    let count = outcome.notes.iter().filter(|note| **note == line).count();
+    assert_eq!(count, 1, "{:#?}", outcome.notes);
+}
+
+#[test]
+fn the_closing_line_counts_links_and_unreadable_entries_apart() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = Environment::empty(Os::Windows, "");
+    env.registry = vec![temp.path().to_owned()];
+    let (_, outcome) = run(&env, &limits());
+    let closing = outcome.notes.last().unwrap();
+    assert!(
+        closing.contains("left out as links, 0 unreadable"),
+        "{closing}"
+    );
 }
