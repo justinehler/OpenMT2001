@@ -330,6 +330,7 @@ pub struct SecondaryTexture<'a> {
     pub mipmaps: bool,
 }
 
+#[derive(Clone)]
 struct GpuLightTable {
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
@@ -341,6 +342,9 @@ struct GpuLightTable {
 #[derive(Default)]
 pub struct PreparedScene {
     draws: Vec<GpuDraw>,
+    /// `Renderer::settings_generation` when the draws were made: their
+    /// samplers and textures follow the settings of that moment.
+    generation: u64,
     light_table: Option<GpuLightTable>,
 }
 
@@ -395,6 +399,32 @@ struct GpuDraw {
     sampler: wgpu::Sampler,
     bind_group: wgpu::BindGroup,
     secondary: Option<(wgpu::Texture, wgpu::TextureView)>,
+}
+
+/// A retained copy shares every GPU resource and starts with the pixel-centre
+/// shift the original last wrote into the shared camera slot.
+impl Clone for GpuDraw {
+    fn clone(&self) -> Self {
+        Self {
+            camera: self.camera.clone(),
+            camera_offset: self.camera_offset,
+            pixel_centre: std::sync::atomic::AtomicU64::new(
+                self.pixel_centre.load(std::sync::atomic::Ordering::Relaxed),
+            ),
+            mode: self.mode,
+            world_overlay: self.world_overlay,
+            vertices: self.vertices.clone(),
+            colours: self.colours.clone(),
+            colour_offset: self.colour_offset,
+            colour_capacity: self.colour_capacity,
+            count: self.count,
+            texture: self.texture.clone(),
+            texture_view: self.texture_view.clone(),
+            sampler: self.sampler.clone(),
+            bind_group: self.bind_group.clone(),
+            secondary: self.secondary.clone(),
+        }
+    }
 }
 
 /// Optional CPU timings for command encoding (including finish) and queue submit.
@@ -502,6 +532,9 @@ pub struct Renderer {
     light_table_layout: wgpu::BindGroupLayout,
     empty_light_table: wgpu::BindGroup,
     texture_cache: RefCell<TextureCache>,
+    /// Counts the changes of settings that alter what a prepared scene
+    /// contains (texture overrides, UI filter, aspect UI, anisotropy).
+    settings_generation: u64,
     texture_overrides: Option<crate::texture_override::OverrideIndex>,
     window_texture: RefCell<Option<WindowTextureGpu>>,
     surface_sampler: wgpu::Sampler,
@@ -533,6 +566,7 @@ impl Renderer {
     /// bindings; new uploads use this startup index. `None` skips lookup entirely.
     pub fn set_texture_overrides(&mut self, index: Option<crate::texture_override::OverrideIndex>) {
         self.texture_overrides = index;
+        self.settings_generation += 1;
         *self.texture_cache.get_mut() = TextureCache::default();
     }
 
@@ -540,12 +574,14 @@ impl Renderer {
     /// uploads always retain their original dimensions and bytes.
     pub fn set_ui_mmpx(&mut self, enabled: bool) {
         self.ui_mmpx = enabled;
+        self.settings_generation += 1;
     }
 
     /// Constrain all UI overlay passes to a centred 4:3 viewport. World
     /// submissions (including depth-preserving overlays) retain the full target.
     pub fn set_aspect_ui(&mut self, enabled: bool) {
         self.aspect_ui = enabled;
+        self.settings_generation += 1;
     }
 
     /// Whether world-anchored screen markers need a canvas matching the world.
@@ -1096,6 +1132,7 @@ impl Renderer {
         Self {
             submission_profile: None,
             texture_cache: RefCell::default(),
+            settings_generation: 0,
             texture_overrides: None,
             window_texture: RefCell::default(),
             surface_sampler,
@@ -1117,7 +1154,9 @@ impl Renderer {
                     contents: bytemuck::cast_slice(
                         &size.map(|v| (1. / f64::from(v.max(1))) as f32),
                     ),
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    usage: wgpu::BufferUsages::UNIFORM
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::COPY_SRC,
                 })
             }),
             result_particle_pipeline,
@@ -1165,6 +1204,7 @@ impl Renderer {
     /// the original sampler, including when both images share one sampler.
     pub fn set_surface_anisotropy(&mut self, anisotropy: u8) {
         let anisotropy = u16::from(anisotropy.clamp(1, 16));
+        self.settings_generation += 1;
         self.anisotropic_surface_sampler = (anisotropy > 1).then(|| {
             self.device
                 .create_sampler(&surface_sampler_descriptor(anisotropy))
@@ -1281,7 +1321,9 @@ impl Renderer {
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("retained camera and fog slots"),
                 contents: &uniforms,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::UNIFORM
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
             });
         // One buffer holds every draw's colours, so a relight can rewrite them
         // with a few large copies; each draw reads its own slot of it.
@@ -1313,6 +1355,7 @@ impl Renderer {
         }
         Ok(PreparedScene {
             draws: prepared,
+            generation: self.settings_generation,
             light_table: None,
         })
     }
@@ -1505,7 +1548,9 @@ impl Renderer {
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("retained camera and fog"),
                         contents: bytemuck::cast_slice(&values),
-                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        usage: wgpu::BufferUsages::UNIFORM
+                            | wgpu::BufferUsages::COPY_DST
+                            | wgpu::BufferUsages::COPY_SRC,
                     });
                 scene.draws[index] = self.upload_draw(draw, uniform, 0)?;
             }
@@ -1643,7 +1688,9 @@ impl Renderer {
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("rebuilt camera and fog"),
                     contents: bytemuck::cast_slice(&values),
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    usage: wgpu::BufferUsages::UNIFORM
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::COPY_SRC,
                 });
             let world_overlay = surface.world_overlay;
             let mut rebuilt = self.upload_draw(draw, uniform, 0)?;
@@ -1848,7 +1895,9 @@ impl Renderer {
         self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::VERTEX
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         })
     }
@@ -1895,7 +1944,9 @@ impl Renderer {
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::VERTEX
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: true,
         });
         {
@@ -2924,6 +2975,11 @@ impl Renderer {
 #[cfg(test)]
 #[path = "render/pavement_tests.rs"]
 mod pavement_tests;
+
+mod retain;
+#[cfg(all(test, feature = "capture"))]
+#[path = "render/retain_tests.rs"]
+mod retain_tests;
 
 #[cfg(test)]
 #[path = "render/single_city_pass_tests.rs"]

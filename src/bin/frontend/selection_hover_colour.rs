@@ -10,6 +10,12 @@ pub struct State {
     uploaded: Vec<usize>,
 }
 impl State {
+    /// Draws whose GPU vertices currently carry this state's hover tint, so
+    /// they differ from the scene's own data.
+    pub fn tinted_draws(&self) -> &[usize] {
+        &self.uploaded
+    }
+
     /// Mode 3 submits the same property descriptors (4b2e48–4b2e62).
     pub fn property_colours(&self, base: [u32; 52]) -> Result<[u32; 52], String> {
         self.clock.property_colours(base)
