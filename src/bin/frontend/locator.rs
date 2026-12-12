@@ -2633,9 +2633,19 @@ impl Assets {
         ))
     }
     pub fn state(&self, scene: &Scene) -> Result<Option<Locator>, String> {
-        scene
-            .saved_business_catalog
-            .as_ref()
+        self.state_from_records(
+            scene.saved_business_catalog.as_ref(),
+            &scene.saved_players,
+            scene.saved_commodity_rows.as_ref(),
+        )
+    }
+    pub fn state_from_records(
+        &self,
+        catalog: Option<&openmt2001::business_pool::BusinessCatalog>,
+        saved_players: &[[u8; 0x1b8]],
+        commodities: Option<&[[u8; 0x1c]; 32]>,
+    ) -> Result<Option<Locator>, String> {
+        catalog
             .map(|catalog| {
                 for row in catalog.rows() {
                     let mask = u32::from_le_bytes(row[0x70..0x74].try_into().unwrap());
@@ -2645,12 +2655,9 @@ impl Assets {
                 }
                 let mut state = self.people_state()?;
                 state.saved_panels = true;
-                state.attach_players(crate::player_info::State::new(&scene.saved_players)?);
+                state.attach_players(crate::player_info::State::new(saved_players)?);
                 state.other_rows = commodity_rows(
-                    scene
-                        .saved_commodity_rows
-                        .as_ref()
-                        .ok_or("missing Locator saved commodities")?,
+                    commodities.ok_or("missing Locator saved commodities")?,
                     &self.commodity_order,
                     self.memberships,
                 )?;
@@ -4617,10 +4624,13 @@ impl Locator {
     /// Original4138b0 walks eligible blocks then their linked buildings, keeping
     /// only businesses owned by the current manager (462ae0).
     pub fn refresh_scene(&mut self, scene: &Scene) {
+        self.refresh_scene_buildings(&scene.inspection_buildings);
+    }
+    pub fn refresh_scene_buildings(&mut self, buildings: &[InspectionBuilding]) {
         if self.strategic_state.is_some() {
             return;
         } //owned rows update in the synchronous native callback
-        self.refresh_owned_buildings(&scene.inspection_buildings);
+        self.refresh_owned_buildings(buildings);
     }
     fn refresh_owned_buildings(&mut self, buildings: &[InspectionBuilding]) {
         if self.refresh_activity_owned(buildings) {

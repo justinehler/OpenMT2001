@@ -35,7 +35,7 @@ fn live_city_panel_tooltips_wait_for_26_interface_updates() {
                 .unwrap();
             let mut view = Inspection::camera_refresh_test_fixture(
                 &assets.inputs,
-                loaded.scene,
+                loaded.scene.into_full(),
                 &assets.navigation,
             );
             view.block_information = loaded.block_information;
