@@ -130,6 +130,8 @@ pub mod save_dialog;
 pub mod saved_current_player;
 #[path = "../../../src/bin/frontend/scenarios.rs"]
 pub mod scenarios;
+#[path = "../../../src/bin/frontend/screenshot_toast.rs"]
+pub mod screenshot_toast;
 #[path = "../../../src/bin/frontend/selection.rs"]
 pub mod selection;
 #[path = "../../../src/bin/frontend/settings_menu.rs"]

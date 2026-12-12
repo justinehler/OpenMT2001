@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import struct
+import tomllib
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -27,5 +28,20 @@ class WindowsAppTests(unittest.TestCase):
         self.assertEqual(values["requestedExecutionLevel"].attrib, {"level": "asInvoker", "uiAccess": "false"})
         self.assertEqual(values["supportedOS"].attrib["Id"], "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}")
         for name, value in (("longPathAware", "true"), ("activeCodePage", "UTF-8"),
-                            ("dpiAwareness", "PerMonitorV2")):
+                            ("dpiAware", "true/pm"), ("dpiAwareness", "PerMonitorV2")):
             self.assertEqual(values[name].text, value)
+
+    def test_resource_script_declares_icon_manifest_and_version_metadata(self):
+        rc = (Path(__file__).with_name("windows") / "OpenMT2001.rc").read_text(encoding="utf-8")
+        cargo = Path(__file__).resolve().parents[1] / "crates/game/Cargo.toml"
+        version = tomllib.loads(cargo.read_text(encoding="utf-8"))["package"]["version"]
+        self.assertIn('1 ICON "OpenMT2001.ico"', rc)
+        self.assertIn('1 24 "OpenMT2001.manifest"', rc)
+        self.assertIn("1 VERSIONINFO", rc)
+        for field in (
+            '"ProductName", "OpenMT2001"',
+            '"OriginalFilename", "openmt2001.exe"',
+            f'"ProductVersion", "{version}"',
+            f'"FileVersion", "{version}"',
+        ):
+            self.assertIn(field, rc)

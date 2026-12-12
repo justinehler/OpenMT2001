@@ -14,7 +14,6 @@ import tarfile
 import tomllib
 import zipfile
 
-from windows_imports import check_windows_imports
 from linux_versions import check_linux_versions
 from windows_imports import check_windows_gui, check_windows_imports, pe_details
 from macos_app import png
