@@ -2192,6 +2192,7 @@ fn assemble_with_style_internal(
             height: height_pixels,
             facades,
             facade_material,
+            facade_uv_stamp: None,
             facade_images,
             lighting: lighting_spans,
             water_meshes,
@@ -2483,6 +2484,22 @@ fn model_light_direction(matrix: &[[f32; 3]; 4], direction: [f32; 3]) -> [f32; 3
     })
 }
 
+/// A span's computed colours, held until every span has been validated.
+enum Shading {
+    Colors(Vec<[u32; 2]>),
+    /// Indices into `ramp_indices` for vertices lit through the static ramp.
+    Ramp(std::ops::Range<usize>),
+}
+
+/// What a daylight step changed in the retained draws.
+#[derive(Default)]
+pub struct DaylightChanges {
+    /// Draws whose geometry, material or anything beyond vertex colours changed.
+    pub geometry: Vec<usize>,
+    /// Draws whose only change is the diffuse and specular vertex colours.
+    pub colours: Vec<usize>,
+}
+
 fn relight_city<'a>(
     draws: &mut [OwnedDraw],
     spans: impl IntoIterator<Item = &'a CityLightingSpan>,
@@ -2491,6 +2508,10 @@ fn relight_city<'a>(
     eye: [f32; 3],
 ) -> Result<Vec<usize>, String> {
     let unpack = |color: u32| [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
+    // Plain static spans (almost every vertex of the city) take their colour
+    // straight from this table by ramp index, which is all `shade_static` does.
+    let ramp = palette.static_ramp();
+    let mut ramp_indices = Vec::<u8>::new();
     // Compute and validate every affected span before changing any city colors.
     let mut pending = Vec::new();
     for span in spans {
@@ -2563,6 +2584,16 @@ fn relight_city<'a>(
             }
             CityLightingInputs::Constant { .. } => continue,
         };
+        if !static_detail && half.is_none() {
+            let first = ramp_indices.len();
+            ramp.indices(normals, direction, &mut ramp_indices)?;
+            pending.push((
+                span.draw,
+                span.start,
+                Shading::Ramp(first..ramp_indices.len()),
+            ));
+            continue;
+        }
         let colors = normals
             .iter()
             .map(|&normal| {
@@ -2575,21 +2606,55 @@ fn relight_city<'a>(
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        pending.push((span.draw, span.start, colors));
+        pending.push((span.draw, span.start, Shading::Colors(colors)));
     }
     let mut changed = Vec::new();
-    for (index, start, colors) in pending {
+    for (index, start, shading) in pending {
         let draw = &mut draws[index];
         let specular = draw.specular.as_mut().unwrap();
-        for (offset, [diffuse, shine]) in colors.into_iter().enumerate() {
-            draw.vertices[start + offset][3..6].copy_from_slice(&unpack(diffuse));
-            specular[start + offset] = unpack(shine);
+        // A draw whose colours did not move needs no upload.
+        let mut moved = false;
+        let mut store = |offset: usize, diffuse: [f32; 3], shine: [f32; 3]| {
+            let vertex = &mut draw.vertices[start + offset];
+            let before = (
+                [vertex[3], vertex[4], vertex[5]].map(f32::to_bits),
+                specular[start + offset].map(f32::to_bits),
+            );
+            if before != (diffuse.map(f32::to_bits), shine.map(f32::to_bits)) {
+                vertex[3..6].copy_from_slice(&diffuse);
+                specular[start + offset] = shine;
+                moved = true;
+            }
+        };
+        match shading {
+            Shading::Colors(colors) => {
+                for (offset, [diffuse, shine]) in colors.into_iter().enumerate() {
+                    store(offset, unpack(diffuse), unpack(shine));
+                }
+            }
+            Shading::Ramp(range) => {
+                for (offset, &at) in ramp_indices[range].iter().enumerate() {
+                    let [diffuse, shine] = *ramp.colors(at);
+                    store(offset, diffuse, shine);
+                }
+            }
         }
-        changed.push(index);
+        if moved {
+            changed.push(index);
+        }
     }
     changed.sort_unstable();
     changed.dedup();
     Ok(changed)
+}
+
+/// What identifies the secondary UVs of the facade draws: the material, and
+/// the camera rows only when the material derives its UVs from them.
+fn facade_uv_stamp_for(
+    material: FacadeMaterial,
+    camera: &[f32; 12],
+) -> (FacadeMaterial, Option<[f32; 12]>) {
+    (material, material.camera_coordinates.then_some(*camera))
 }
 
 fn relight_facades(
@@ -2629,6 +2694,29 @@ fn relight_facades(
             return Err("retained facade topology changed".into());
         }
     }
+    // Every facade draw may already hold exactly what the loop below writes
+    // (same material, image, blend mode, and camera rows for daylight UVs).
+    // Rewriting and re-uploading them would change nothing.
+    let mode = if state.effects_enabled {
+        SurfaceMode::FacadeBlend
+    } else {
+        SurfaceMode::FacadeOpaque
+    };
+    if state.facade_material == Some(material)
+        && state.facade_uv_stamp == Some(facade_uv_stamp_for(material, camera))
+        && state.facades.iter().all(|(index, _)| {
+            let draw = &draws[*index];
+            draw.mode == mode
+                && draw.secondary.as_ref().is_some_and(|secondary| {
+                    secondary.width == image.width
+                        && secondary.height == image.height
+                        && Arc::ptr_eq(&secondary.rgba, &image.rgba)
+                        && secondary.diffuse_alpha == material.diffuse_alpha
+                })
+        })
+    {
+        return Ok(Vec::new());
+    }
     let mut changed = Vec::new();
     for (index, inputs) in &state.facades {
         draws[*index].mode = if state.effects_enabled {
@@ -2647,6 +2735,7 @@ fn relight_facades(
         changed.push(*index);
     }
     state.facade_material = Some(material);
+    state.facade_uv_stamp = Some(facade_uv_stamp_for(material, camera));
     Ok(changed)
 }
 
@@ -2660,6 +2749,9 @@ struct Animation {
     height: u32,
     facades: Vec<(usize, FacadeInputs)>,
     facade_material: Option<FacadeMaterial>,
+    /// The material (and, for daylight, the camera rows) the facade secondary
+    /// UVs currently hold; see `facade_uv_stamp_for`.
+    facade_uv_stamp: Option<(FacadeMaterial, Option<[f32; 12]>)>,
     facade_images: Option<[FacadeImage; 2]>,
     lighting: Vec<CityLightingSpan>,
     water_meshes: Vec<(Vec<[f32; 3]>, Vec<u16>)>,
@@ -3234,12 +3326,30 @@ impl Scene {
         counter: u32,
         camera: crate::flyby::CameraSample,
     ) -> Result<Vec<usize>, String> {
+        let DaylightChanges {
+            mut geometry,
+            colours,
+        } = self.advance_daylight_split(phase, counter, camera)?;
+        geometry.extend(colours);
+        geometry.sort_unstable();
+        geometry.dedup();
+        Ok(geometry)
+    }
+
+    /// `advance_daylight`, with the draws whose only change is their vertex
+    /// colours (a relight) kept apart from those that changed otherwise.
+    pub fn advance_daylight_split(
+        &mut self,
+        phase: u32,
+        counter: u32,
+        camera: crate::flyby::CameraSample,
+    ) -> Result<DaylightChanges, String> {
         let state = self
             .animation
             .as_mut()
             .ok_or("scene was not prepared for animation")?;
         if state.daylight_time == Some((phase, counter)) {
-            return Ok(Vec::new());
+            return Ok(DaylightChanges::default());
         }
         let colors = state
             .suncolors
@@ -3254,8 +3364,9 @@ impl Scene {
             0,
             light.scale,
         );
-        let mut changed =
+        let mut colours =
             relight_city(&mut self.draws, &state.lighting, &palette, sun, camera.eye)?;
+        let mut changed = Vec::new();
         if let Some(layer) = &mut self.halos {
             layer.threshold = light.night_threshold;
             layer.camera = camera;
@@ -3371,7 +3482,11 @@ impl Scene {
         }
         changed.sort_unstable();
         changed.dedup();
-        Ok(changed)
+        colours.retain(|index| changed.binary_search(index).is_err());
+        Ok(DaylightChanges {
+            geometry: changed,
+            colours,
+        })
     }
     /// Bring a retained city to the start of game hour `hour` without
     /// rebuilding it: the same state a fresh assembly at that hour starts from
@@ -3599,16 +3714,25 @@ impl Scene {
                 sample.eye,
             )?);
         }
-        for (index, inputs) in &state.facades {
-            let uv = &mut self.draws[*index].secondary.as_mut().unwrap().uv;
-            for (out, &(position, original_uv)) in uv.iter_mut().zip(inputs) {
-                *out =
-                    state
-                        .facade_material
-                        .unwrap()
-                        .coordinates(&scene_view, position, original_uv);
+        // Daylight UVs follow the camera rows and night UVs never change: a
+        // reframe that finds them already computed for this material and
+        // camera has nothing to rewrite or re-upload.
+        let stamp = state
+            .facade_material
+            .map(|material| facade_uv_stamp_for(material, &scene_view));
+        if stamp.is_none() || state.facade_uv_stamp != stamp {
+            for (index, inputs) in &state.facades {
+                let uv = &mut self.draws[*index].secondary.as_mut().unwrap().uv;
+                for (out, &(position, original_uv)) in uv.iter_mut().zip(inputs) {
+                    *out = state.facade_material.unwrap().coordinates(
+                        &scene_view,
+                        position,
+                        original_uv,
+                    );
+                }
+                changed.push(*index);
             }
-            changed.push(*index);
+            state.facade_uv_stamp = stamp;
         }
         let strips = crate::sky::visible_strips(crate::sky::upper_view_angle(
             sample.eye,
@@ -5110,6 +5234,7 @@ mod temporal_city_lighting_regressions {
                 height: 240,
                 facades: Vec::new(),
                 facade_material: None,
+                facade_uv_stamp: None,
                 facade_images: None,
                 lighting: Vec::new(),
                 water_meshes: Vec::new(),
@@ -5193,9 +5318,12 @@ mod temporal_city_lighting_regressions {
         assert_eq!(scene.draws[3].specular, shine);
         let first_day = scene.draws[1].vertices.clone();
         for time in [(8, 0), (21, 0), (21, 37), (8, 0)] {
+            let before = scene.draws[1].vertices.clone();
             let changed = scene.advance_daylight(time.0, time.1, camera()).unwrap();
-            if time != (8, 0) {
-                assert!(changed.contains(&1));
+            // A draw is reported exactly when its colours moved.
+            assert_eq!(changed.contains(&1), scene.draws[1].vertices != before);
+            if time == (21, 0) {
+                assert!(changed.contains(&1), "dusk differs from morning");
             }
             let light = colors.sample(time.0, time.1).unwrap();
             let palette = crate::lighting::Palette::new(
@@ -5574,6 +5702,10 @@ mod temporal_city_lighting_regressions {
 }
 
 #[cfg(test)]
+#[path = "render_scene/relight_tests.rs"]
+mod relight_tests;
+
+#[cfg(test)]
 #[path = "render_scene/owned_draw_tests.rs"]
 mod owned_draw_tests;
 
@@ -5625,6 +5757,7 @@ impl Scene {
             height: 480,
             facades: Vec::new(),
             facade_material: None,
+            facade_uv_stamp: None,
             facade_images: None,
             lighting: Vec::new(),
             water_meshes: Vec::new(),

@@ -2,6 +2,104 @@
 use super::*;
 use openmt2001::stall::SenderExt;
 
+/// With `OPENMT2001_PROFILE_PACE`, the cost of the logic-tick scene update is
+/// summed over two-second windows and printed as one `TICKCOST` line: the
+/// wall time of each stage per tick, how many draws were re-uploaded and how
+/// many vertices they held.
+mod tick_cost {
+    use std::{
+        sync::{Mutex, OnceLock},
+        time::{Duration, Instant},
+    };
+    pub const ENVIRONMENT: usize = 0;
+    pub const DAYLIGHT: usize = 1;
+    pub const TREES: usize = 2;
+    pub const ACTORS: usize = 3;
+    pub const NORMAL: usize = 4;
+    pub const UPLOAD: usize = 5;
+    pub const CAMERAS: usize = 6;
+    const NAMES: [&str; 7] = [
+        "environment",
+        "daylight",
+        "trees",
+        "actors",
+        "normal",
+        "upload",
+        "cameras",
+    ];
+
+    struct Window {
+        started: Option<Instant>,
+        ticks: u32,
+        spent: [Duration; 7],
+        draws: usize,
+        vertices: usize,
+    }
+    static WINDOW: Mutex<Window> = Mutex::new(Window {
+        started: None,
+        ticks: 0,
+        spent: [Duration::ZERO; 7],
+        draws: 0,
+        vertices: 0,
+    });
+
+    pub struct Timer(Option<std::cell::Cell<Instant>>);
+    impl Timer {
+        pub fn start() -> Self {
+            static ENABLED: OnceLock<bool> = OnceLock::new();
+            let enabled =
+                *ENABLED.get_or_init(|| std::env::var_os("OPENMT2001_PROFILE_PACE").is_some());
+            Self(enabled.then(|| std::cell::Cell::new(Instant::now())))
+        }
+        /// Charge the time since the previous stage to `stage`.
+        pub fn stage(&self, stage: usize) {
+            let Some(last) = &self.0 else {
+                return;
+            };
+            let now = Instant::now();
+            if let Ok(mut window) = WINDOW.lock() {
+                window.spent[stage] += now.saturating_duration_since(last.get());
+            }
+            last.set(now);
+        }
+        pub fn finish(&self, draws: usize, vertices: usize) {
+            if self.0.is_none() {
+                return;
+            }
+            let Ok(mut window) = WINDOW.lock() else {
+                return;
+            };
+            window.ticks += 1;
+            window.draws += draws;
+            window.vertices += vertices;
+            let started = *window.started.get_or_insert_with(Instant::now);
+            if started.elapsed() < Duration::from_secs(2) {
+                return;
+            }
+            let n = window.ticks.max(1);
+            let ms = |d: Duration| d.as_secs_f64() * 1000. / f64::from(n);
+            let stages = NAMES
+                .iter()
+                .zip(window.spent)
+                .map(|(name, spent)| format!("{name}={:.2}", ms(spent)))
+                .collect::<Vec<_>>()
+                .join(" ");
+            eprintln!(
+                "TICKCOST ticks={n} per-tick ms: {stages} draws_uploaded={:.1} vertices_uploaded={}",
+                window.draws as f64 / f64::from(n),
+                window.vertices / n as usize
+            );
+            *window = Window {
+                started: Some(Instant::now()),
+                ticks: 0,
+                spent: [Duration::ZERO; 7],
+                draws: 0,
+                vertices: 0,
+            };
+        }
+    }
+}
+
 enum ReplyError {
     Other(String),
     End(String),
@@ -376,13 +474,15 @@ impl Intro {
                         if tick != view.environment_tick
                             || view.environment_time != Some((hour, counter))
                         {
+                            let timer = tick_cost::Timer::start();
                             let mut changed =
                                 view.scene.advance_environment(tick, view.camera.eye)?;
-                            changed.extend(view.scene.advance_daylight(
-                                hour,
-                                counter,
-                                view.camera,
-                            )?);
+                            timer.stage(tick_cost::ENVIRONMENT);
+                            let daylight =
+                                view.scene
+                                    .advance_daylight_split(hour, counter, view.camera)?;
+                            changed.extend(daylight.geometry);
+                            timer.stage(tick_cost::DAYLIGHT);
                             if let Some(trees) = &mut view.trees {
                                 changed.extend(trees.reframe(
                                     &mut view.scene,
@@ -390,6 +490,7 @@ impl Intro {
                                     view.settings_menu.graphics.detail,
                                 )?);
                             }
+                            timer.stage(tick_cost::TREES);
                             if let Some(people) = &view.people {
                                 changed.extend(people.reframe(
                                     &mut view.scene,
@@ -412,6 +513,7 @@ impl Intro {
                                     distance,
                                 )?);
                             }
+                            timer.stage(tick_cost::ACTORS);
                             let star_detail = view.normal_star_detail();
                             let changed = normal_city_scene_updates(
                                 &mut view.scene,
@@ -419,14 +521,36 @@ impl Intro {
                                 star_detail,
                                 changed,
                             )?;
+                            timer.stage(tick_cost::NORMAL);
+                            // Draws a relight only recoloured need just their colours.
+                            let recoloured: Vec<usize> = daylight
+                                .colours
+                                .into_iter()
+                                .filter(|index| !changed.contains(index))
+                                .collect();
+                            let mut vertices = 0;
+                            let draws = changed.len() + recoloured.len();
+                            let updates = recoloured
+                                .iter()
+                                .map(|&index| {
+                                    let draw = &view.scene.draws[index];
+                                    vertices += draw.vertices.len();
+                                    (index, draw.borrowed())
+                                })
+                                .collect::<Vec<_>>();
+                            self.renderer
+                                .update_colours_batch(&mut view.prepared, &updates)?;
+                            drop(updates);
                             for index in changed {
                                 let draw = &view.scene.draws[index];
+                                vertices += draw.vertices.len();
                                 self.renderer.update_dynamic_vertices(
                                     &mut view.prepared,
                                     index,
                                     &draw.borrowed(),
                                 )?;
                             }
+                            timer.stage(tick_cost::UPLOAD);
                             let cameras = view
                                 .scene
                                 .draws
@@ -438,6 +562,8 @@ impl Intro {
                                 &cameras,
                                 view.scene.fog,
                             )?;
+                            timer.stage(tick_cost::CAMERAS);
+                            timer.finish(draws, vertices);
                             view.environment_tick = tick;
                             view.environment_time = Some((hour, counter));
                         }

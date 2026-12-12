@@ -168,7 +168,7 @@ fn capability_city(missing_art: bool) {
                 "{report}"
             );
             assert_eq!(
-                report.contains("Flashing-light art unavailable"),
+                report.contains(openmt2001::content_notice::AMBIENT_LIGHTS),
                 missing_art,
                 "{report}"
             );

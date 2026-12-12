@@ -1,6 +1,7 @@
 //! Six distinct rows and authority checks for the original lobby (0x4a10b0,
 //! 0x4a1b40, 0x4a215a). Peer slots are transport identities, not row indices.
 use super::{Error, Result, Row, RowKind, SLOTS};
+use crate::executable::release::Release;
 pub mod worker;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,6 +13,8 @@ pub struct Settings {
     pub map: Vec<u8>,
     /// Additive byte checksum of the advertised launch map (0x48d850).
     pub map_checksum: u32,
+    /// The original release the host plays, which a joining player's must match.
+    pub release: Release,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Slot {
@@ -30,23 +33,18 @@ pub enum Request {
     Join {
         name: Vec<u8>,
         token: i8,
+        /// The original release the joining player plays.
+        release: Release,
     },
     /// No target row or peer can be supplied by a client.
-    Edit {
-        token: i8,
-        ready: bool,
-    },
+    Edit { token: i8, ready: bool },
     /// Resolve one arrow against the authority's current roster. The sender's
     /// transport identity selects the row, as with legacy Edit requests.
-    Character {
-        direction: i8,
-    },
+    Character { direction: i8 },
     /// Change only readiness, preserving intervening character selections.
     ToggleReady,
     /// Rename only the row owned by the sender's transport identity.
-    Name {
-        name: Vec<u8>,
-    },
+    Name { name: Vec<u8> },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -192,7 +190,7 @@ impl Snapshot {
     pub fn request(&mut self, peer: u8, request: Request) -> Result<()> {
         request.validate()?;
         self.change(|next| match request {
-            Request::Join { name, token } => {
+            Request::Join { name, token, .. } => {
                 if peer == 0 || peer as usize >= SLOTS || next.local_row(peer).is_some() {
                     return Err(Error::Peer);
                 }
@@ -337,7 +335,7 @@ impl Snapshot {
 impl Request {
     pub(super) fn validate(&self) -> Result<()> {
         match self {
-            Self::Join { name, token } if text(name, 31) && (0..10).contains(token) => Ok(()),
+            Self::Join { name, token, .. } if text(name, 31) && (0..10).contains(token) => Ok(()),
             Self::Name { name } if valid_name(name) => Ok(()),
             Self::Edit { token, .. } if (0..10).contains(token) => Ok(()),
             Self::Character { direction: -1 | 1 } | Self::ToggleReady => Ok(()),

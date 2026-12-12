@@ -358,6 +358,7 @@ fn chat_lines_use_sender_colour_and_stack_up_from_city_bottom() {
             difficulty: 0,
             map: b"Map".to_vec(),
             map_checksum: 0,
+            release: openmt2001::executable::release::Release::V1_4,
         },
         b"Host".to_vec(),
         0,
@@ -678,6 +679,7 @@ fn received_city_chats(sender: &[u8], messages: &[Vec<u8>]) -> openmt2001::netwo
         difficulty: 0,
         map: b"Map".to_vec(),
         map_checksum: 0,
+        release: openmt2001::executable::release::Release::V1_4,
     };
     let host = Handle::open_isolated(
         Open::Host {
@@ -701,6 +703,7 @@ fn received_city_chats(sender: &[u8], messages: &[Vec<u8>]) -> openmt2001::netwo
             selection,
             name: b"Client".to_vec(),
             token: 3,
+            release: openmt2001::executable::release::Release::V1_4,
         },
         None,
     )

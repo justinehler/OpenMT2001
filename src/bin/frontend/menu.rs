@@ -1027,6 +1027,12 @@ impl Menu {
         let mut posted = self.user_notices.borrow_mut();
         (!posted.is_empty()).then(|| posted.remove(0))
     }
+    /// The next plain-words notice from the network game screens (title and
+    /// text) that the window has not shown.
+    pub(crate) fn take_network_notice(&mut self) -> Option<(&'static str, String)> {
+        let notices = &mut self.multiplayer.notices;
+        (!notices.is_empty()).then(|| notices.remove(0))
+    }
     pub fn select(&mut self, selected: Option<usize>, pressed: bool) {
         if self.load.visible
             && let Some(i) = selected
@@ -3007,6 +3013,14 @@ impl Menu {
     pub(crate) fn panel_admission_test_fixture(root: &std::path::Path) -> Self {
         let mut menu = Self::routing_test_fixture(root);
         menu.assets.locator = crate::locator::Assets::toolbar_admission_test_fixture();
+        menu
+    }
+    /// Invented auction strip and left-panel header geometry for hover tests.
+    pub(crate) fn hud_hover_test_fixture(root: &std::path::Path, header: [f32; 4]) -> Self {
+        let mut menu = Self::routing_test_fixture(root);
+        menu.assets.auction_notice = crate::auction_notice::Assets::hover_test_fixture();
+        menu.assets.locator =
+            crate::locator::Assets::routing_test_fixture().with_header_strip_test_bounds(header);
         menu
     }
     pub(crate) fn routing_test_fixture(root: &std::path::Path) -> Self {

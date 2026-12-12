@@ -52,7 +52,7 @@ impl Assets {
         let mut assets = report
             .optional(
                 "Gameplay sound effects",
-                "gameplay resources",
+                openmt2001::content_notice::SOUND_EFFECTS,
                 State::Missing,
                 Self::load_effects(image, installer),
             )
@@ -79,7 +79,7 @@ impl Assets {
             };
             if let Some(samples) = report.optional(
                 "Auction voices",
-                "auction voice audio files",
+                openmt2001::content_notice::AUCTION_VOICES,
                 State::Missing,
                 load(),
             ) {

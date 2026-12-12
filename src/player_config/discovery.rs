@@ -121,6 +121,10 @@ pub struct VersionNotice {
     /// The changed-content sentence alone, for the setup report, which already
     /// names the version.
     pub content_differences: Option<String>,
+    /// Whether setup should present this copy with a warning: an unrecognised
+    /// executable or files that are really missing. An older supported
+    /// version is an ordinary copy.
+    pub warning: bool,
 }
 
 /// Version identification is advisory. Unknown/older files are never rewritten
@@ -136,11 +140,15 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
         .and_then(Path::parent)
         .ok_or("Missing script root")?;
     let mut changed_scripts = 0;
+    let mut missing_scripts = 0;
     for (name, expected) in PATCHED_SCRIPTS {
         let path = scripts.content_join(name);
         let actual = match fs::metadata(&path) {
             Ok(_) => digest(&path)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "missing".into(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                missing_scripts += 1;
+                "missing".into()
+            }
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
         fingerprint.update(&actual);
@@ -167,15 +175,19 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
         }
     }
     // Kept short: setup shows this inside a dialog that cannot scroll.
-    let content_differences = (changed_scripts + changed_resources > 0).then(|| {
+    let differences_found = changed_scripts + changed_resources > 0;
+    let sentence = differences_found.then(|| {
         format!(
             "Unlike 1.4 or missing: {changed_scripts} script files, {changed_resources} map/language files. Some fixes, text or map changes may be absent."
         )
     });
+    let content_differences = sentence
+        .clone()
+        .filter(|_| !is_ordinary_difference(version, missing_scripts));
     let differences: Vec<_> = (version != "1.4")
         .then(|| format!("Executable version: {version}."))
         .into_iter()
-        .chain(content_differences.clone())
+        .chain(sentence)
         .collect();
     if differences.is_empty() {
         return Ok(None);
@@ -186,8 +198,16 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
             "{}\n\nOpenMT2001 will try these files as supplied. Some features may be unavailable. {VERSION_GUIDANCE} Run --setup to select another source or supply your own patch file.\n\nContinue with this copy?",
             differences.join("\n\n")
         ),
+        warning: version == "unrecognized" || content_differences.is_some(),
         content_differences,
     }))
+}
+/// A recognised release (1.0, 1.2, 1.3, 1.4) whose script, map and language
+/// files simply differ from 1.4 is an ordinary copy: setup says nothing alarming
+/// about it. An unrecognised executable, or a file that is really missing, still
+/// gets the warning.
+pub(super) fn is_ordinary_difference(version: &str, missing_files: usize) -> bool {
+    version != "unrecognized" && missing_files == 0
 }
 /// Whole-file identities label provenance only; they never select game rules.
 pub(super) fn executable_version(hash: &str) -> &'static str {

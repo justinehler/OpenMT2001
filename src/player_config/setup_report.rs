@@ -235,10 +235,16 @@ impl SetupReport {
         lines.extend(self.findings.iter().cloned());
         if self.effective_version == "unrecognized" {
             lines.push("This copy is unverified. Recognized versions: 1.0, 1.2, 1.3, 1.4.".into());
+            lines.push(
+                "Rules target version 1.4 for every copy; some features may be unavailable.".into(),
+            );
+        } else {
+            // A recognised release is an ordinary copy: one calm line.
+            lines.push(format!(
+                "This is version {}. Rules follow version 1.4 for every copy.",
+                self.effective_version
+            ));
         }
-        lines.push(
-            "Rules target version 1.4 for every copy; some features may be unavailable.".into(),
-        );
         lines.join("\n\n")
     }
 }
@@ -495,9 +501,9 @@ pub(crate) mod tests {
             for finding in &report.findings {
                 assert!(details.contains(finding), "{name}");
             }
-            assert!(details.contains("Rules target version 1.4"), "{name}");
+            assert!(details.contains("Rules"), "{name}");
             assert!(details.contains("GAME_DISC.iso"), "{name}");
-            assert!(!report.description().contains("Rules target"), "{name}");
+            assert!(!report.description().contains("Rules"), "{name}");
         }
     }
     #[test]
@@ -598,6 +604,49 @@ pub(crate) mod tests {
                 let lines = wrapped_lines(&text, REPORT_COLUMNS);
                 assert!(lines <= MAX_REPORT_LINES, "{name}: {lines} lines:\n{text}");
             }
+        }
+    }
+    #[test]
+    fn a_recognised_version_gets_one_calm_line_and_an_unrecognised_one_keeps_the_warning() {
+        for (name, report) in sample_reports() {
+            let details = report.details();
+            if report.effective_version == "unrecognized" {
+                assert!(details.contains("This copy is unverified"), "{name}");
+                assert!(
+                    details.contains("some features may be unavailable"),
+                    "{name}"
+                );
+                assert!(!details.contains("Rules follow"), "{name}");
+            } else {
+                let calm = format!(
+                    "This is version {}. Rules follow version 1.4 for every copy.",
+                    report.effective_version
+                );
+                assert!(details.ends_with(&calm), "{name}\n{details}");
+                assert!(!details.contains("unavailable"), "{name}");
+                assert!(!details.contains("unverified"), "{name}");
+            }
+        }
+    }
+    #[test]
+    fn the_details_of_a_report_without_the_difference_finding_stay_calm() {
+        // What setup builds for a recognised copy whose scripts differ from 1.4:
+        // no "Unlike 1.4" finding at all.
+        for version in ["1.0", "1.2", "1.3", "1.4"] {
+            let mut report = sample_reports().remove(0).1;
+            report.source.version = version.into();
+            report.effective_version = version.into();
+            report.patch_applied = false;
+            report.findings.clear();
+            let details = report.details();
+            assert!(!details.contains("Unlike 1.4"), "{version}");
+            assert!(!details.contains("may be absent"), "{version}");
+            assert!(
+                details.contains(&format!("This is version {version}.")),
+                "{version}"
+            );
+            // The details dialog scrolls, but stays short.
+            assert!(wrapped_lines(&details, 40) <= 14, "{version}\n{details}");
         }
     }
 }
