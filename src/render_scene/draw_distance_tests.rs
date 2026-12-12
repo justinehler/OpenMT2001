@@ -47,6 +47,7 @@ pub(super) fn scene() -> Scene {
             facade_uv_stamp: None,
             facade_images: None,
             lighting: Vec::new(),
+            light_table: LightKeyTable::new(),
             water_meshes: Vec::new(),
             water: crate::water::WaterPhase {
                 previous_tick: 0,

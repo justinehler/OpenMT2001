@@ -1485,7 +1485,7 @@ mod campaign_picker_tests {
             assert_eq!(text.title(200900, &picker.strings), ascii("New scenario"));
             assert_eq!(
                 text.description(200900, &picker.strings),
-                Some(ascii("New description").as_slice())
+                Some(ascii("New description"))
             );
         }
     }

@@ -1240,6 +1240,66 @@ fn a_silent_host_is_recorded_for_the_clients_notice() {
     drop(frozen);
 }
 
+/// Before the full silence limit drops a frozen peer, the worker publishes a
+/// waiting-for-peer notice that clears as soon as the peer answers again, or
+/// gives way to the silence-drop notice if it stays frozen.
+#[test]
+fn a_silent_peer_reports_waiting_before_drop_and_clears_when_it_answers() {
+    let (host, clients) = playing_peers(1);
+    let (client, _) = &clients[0];
+    client.owner.silence_notice_delay(Duration::from_secs(2));
+    client.owner.silence_limit(Duration::from_secs(6));
+    host.bind_world(1).unwrap();
+    client.bind_world(2).unwrap();
+    assert!(client.waiting_peer().is_none());
+
+    // Freeze the host briefly past the waiting notice delay, then resume it.
+    let frozen = host.owner.lock().unwrap();
+    let deadline = Instant::now() + WAIT;
+    let waiting = loop {
+        if let Some(waiting) = client.waiting_peer() {
+            break waiting;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "waiting notice was not published for silent host"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(waiting.was_host);
+    assert_eq!(waiting.name, b"Host");
+    assert!(client.silent_peer().is_none());
+    drop(frozen);
+
+    let deadline = Instant::now() + WAIT;
+    while client.waiting_peer().is_some() {
+        assert!(
+            Instant::now() < deadline,
+            "waiting notice did not clear once host answered"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(client.silent_peer().is_none());
+
+    // Freeze the host until the silence limit: waiting appears, then yields to silent_peer.
+    let frozen = host.owner.lock().unwrap();
+    let deadline = Instant::now() + WAIT;
+    let lost = loop {
+        if let Some(lost) = client.silent_peer() {
+            break lost;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "silent host was not dropped at silence limit"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(lost.was_host);
+    assert_eq!(lost.name, b"Host");
+    assert!(client.waiting_peer().is_none());
+    drop(frozen);
+}
+
 #[test]
 fn slow_content_staging_keeps_answering_the_other_players() {
     let (host, clients, content) = preparing_peers(1);

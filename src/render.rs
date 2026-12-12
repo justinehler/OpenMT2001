@@ -62,10 +62,26 @@ struct TextureCache {
 
 // Original D3D8 sampling/blending uses normalized channel values without
 // automatic sRGB transfer. Display gamma is a separate presentation concern.
-/// Bytes per vertex in the geometry stream (position, UV, secondary UV, alpha)
-/// and in the colour stream (diffuse, specular).
-const STATIC_STRIDE: u64 = 32;
+/// Bytes per vertex in the geometry stream (position, UV, secondary UV, alpha,
+/// light key) and in the colour stream (diffuse, specular).
+const STATIC_STRIDE: u64 = 36;
 const COLOUR_STRIDE: u64 = 24;
+
+/// One resolved `[diffuse_rgb, specular_rgb]` pair in the GPU light-key table.
+/// Matches `struct LightEntry` in `surface.wgsl` (6 x f32 = 24 bytes).
+pub type LightTableEntry = [[f32; 3]; 2];
+const LIGHT_ENTRY_BYTES: u64 = 24;
+
+fn mode_supports_light_table(mode: SurfaceMode) -> bool {
+    matches!(
+        mode,
+        SurfaceMode::StaticLit
+            | SurfaceMode::StaticCutout
+            | SurfaceMode::StaticOpaque
+            | SurfaceMode::FacadeBlend
+            | SurfaceMode::FacadeOpaque
+    )
+}
 
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -292,6 +308,9 @@ pub struct TexturedDraw<'a> {
     pub vertices: &'a [[f32; 8]],
     pub specular: Option<&'a [[f32; 3]]>,
     pub diffuse_alpha: Option<&'a [u8]>,
+    /// Optional 1-based per-vertex light-key table indices (`0` uses direct
+    /// vertex diffuse/specular colours).
+    pub light_keys: Option<&'a [u32]>,
     pub mode: SurfaceMode,
     pub width: u32,
     pub height: u32,
@@ -311,10 +330,18 @@ pub struct SecondaryTexture<'a> {
     pub mipmaps: bool,
 }
 
+struct GpuLightTable {
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    entries: usize,
+    generation: u64,
+}
+
 /// GPU surfaces whose textures and bindings persist between frames.
 #[derive(Default)]
 pub struct PreparedScene {
     draws: Vec<GpuDraw>,
+    light_table: Option<GpuLightTable>,
 }
 
 impl PreparedScene {
@@ -337,9 +364,22 @@ struct WindowTextureGpu {
     view: wgpu::TextureView,
 }
 
+const NO_PIXEL_CENTRE: u64 = u64::MAX;
+
+impl GpuDraw {
+    /// A whole-slot camera write puts zeros where the pixel-centre shift lives.
+    fn forget_pixel_centre(&self) {
+        self.pixel_centre
+            .store(NO_PIXEL_CENTRE, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 struct GpuDraw {
     camera: wgpu::Buffer,
     camera_offset: u64,
+    /// The UI pixel-centre shift last written into this draw's camera slot
+    /// (`u64::MAX`: none). Any write of the whole slot resets it to zeros.
+    pixel_centre: std::sync::atomic::AtomicU64,
     mode: SurfaceMode,
     world_overlay: bool,
     vertices: wgpu::Buffer,
@@ -459,6 +499,8 @@ pub struct Renderer {
     water_fallback_pipeline: wgpu::RenderPipeline,
     water_first_pipeline: wgpu::RenderPipeline,
     water_quality_pipeline: wgpu::RenderPipeline,
+    light_table_layout: wgpu::BindGroupLayout,
+    empty_light_table: wgpu::BindGroup,
     texture_cache: RefCell<TextureCache>,
     texture_overrides: Option<crate::texture_override::OverrideIndex>,
     window_texture: RefCell<Option<WindowTextureGpu>>,
@@ -482,8 +524,6 @@ struct PendingBatch {
     camera_slots: HashMap<wgpu::Buffer, Vec<u64>>,
     /// Vertex buffers read by a recorded pass.
     vertex_buffers: HashSet<wgpu::Buffer>,
-    /// Pixel-centre values already queued for a camera slot in this batch.
-    centres: HashMap<(wgpu::Buffer, u64), [u32; 2]>,
     encode: std::time::Duration,
 }
 const CAMERA_SLOT_BYTES: u64 = 96;
@@ -616,6 +656,71 @@ impl Renderer {
                 immediate_size: 0,
             })
         });
+        let light_table_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("light-key table bindings"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(LIGHT_ENTRY_BYTES),
+                    },
+                    count: None,
+                }],
+            });
+        let empty_light_table_buffer =
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("empty light-key table"),
+                contents: &[0u8; LIGHT_ENTRY_BYTES as usize],
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+        let empty_light_table = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("empty light-key table bindings"),
+            layout: &light_table_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: empty_light_table_buffer.as_entire_binding(),
+            }],
+        });
+        let static_lit_bindings =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("shared static lit bindings"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: std::num::NonZeroU64::new(96),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+        let static_lit_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shared static lit pipeline layout"),
+            bind_group_layouts: &[Some(&static_lit_bindings), Some(&light_table_layout)],
+            immediate_size: 0,
+        });
         // Retained facades can switch their fragment operation without
         // rebuilding bindings. Automatic layouts are pipeline-exclusive, so
         // both routes use this exact layout, including the dormant image.
@@ -662,7 +767,7 @@ impl Renderer {
         });
         let facade_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shared facade pipeline layout"),
-            bind_group_layouts: &[Some(&facade_bindings)],
+            bind_group_layouts: &[Some(&facade_bindings), Some(&light_table_layout)],
             immediate_size: 0,
         });
         let make_pipeline = |mode: SurfaceMode, sample_count| {
@@ -751,10 +856,26 @@ impl Renderer {
                     alpha: component,
                 })
             };
+            const STATIC_ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
+                0 => Float32x3,
+                2 => Float32x2,
+                4 => Float32x2,
+                5 => Float32
+            ];
+            const LIT_STATIC_ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
+                0 => Float32x3,
+                2 => Float32x2,
+                4 => Float32x2,
+                5 => Float32,
+                6 => Uint32
+            ];
+            let uses_light_table = mode_supports_light_table(mode);
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("scene surfaces"),
                 layout: if matches!(mode, SurfaceMode::FacadeBlend | SurfaceMode::FacadeOpaque) {
                     Some(&facade_layout)
+                } else if uses_light_table {
+                    Some(&static_lit_layout)
                 } else if matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth) {
                     ui_layout.as_ref()
                 } else {
@@ -764,6 +885,8 @@ impl Renderer {
                     module: &shader,
                     entry_point: Some(if scaled_stars {
                         "star_vertex"
+                    } else if uses_light_table {
+                        "lit_vertex_main"
                     } else {
                         "vertex_main"
                     }),
@@ -780,8 +903,8 @@ impl Renderer {
                         },
                         ..Default::default()
                     },
-                    // Two streams: geometry that only moves with the scene, and
-                    // the colours a relight rewrites on its own.
+                    // Two streams: geometry (plus light key) that only moves
+                    // with the scene, and direct colours for unkeyed vertices.
                     buffers: &[
                         Some(wgpu::VertexBufferLayout {
                             array_stride: STATIC_STRIDE,
@@ -790,12 +913,11 @@ impl Renderer {
                             } else {
                                 wgpu::VertexStepMode::Vertex
                             },
-                            attributes: &wgpu::vertex_attr_array![
-                                0 => Float32x3,
-                                2 => Float32x2,
-                                4 => Float32x2,
-                                5 => Float32
-                            ],
+                            attributes: if uses_light_table {
+                                LIT_STATIC_ATTRS
+                            } else {
+                                STATIC_ATTRS
+                            },
                         }),
                         Some(wgpu::VertexBufferLayout {
                             array_stride: COLOUR_STRIDE,
@@ -1017,6 +1139,8 @@ impl Renderer {
             water_first_pipeline,
             water_quality_pipeline,
             water_pipeline,
+            light_table_layout,
+            empty_light_table,
             device,
             queue,
             pipeline,
@@ -1094,6 +1218,7 @@ impl Renderer {
             vertices: &expanded,
             specular: None,
             diffuse_alpha: None,
+            light_keys: None,
             width: 1,
             height: 1,
             rgba: &white,
@@ -1186,7 +1311,98 @@ impl Renderer {
                 Some((shared.clone(), offset, size)),
             )?);
         }
-        Ok(PreparedScene { draws: prepared })
+        Ok(PreparedScene {
+            draws: prepared,
+            light_table: None,
+        })
+    }
+
+    /// Upload the scene's CPU-computed light-key table (entry 0 is the unused
+    /// sentinel; entries `1..` hold resolved `[diffuse, specular]` colours).
+    pub fn update_light_table(
+        &self,
+        scene: &mut PreparedScene,
+        entries: &[LightTableEntry],
+    ) -> Result<(), String> {
+        let next = scene
+            .light_table
+            .as_ref()
+            .map_or(1, |table| table.generation.wrapping_add(1).max(1));
+        self.update_light_table_with_generation(scene, entries, next)
+    }
+
+    /// Upload the light-key table only when `generation` differs from what the
+    /// prepared scene already holds. Returns `true` when bytes were uploaded.
+    pub fn sync_light_table(
+        &self,
+        scene: &mut PreparedScene,
+        entries: &[LightTableEntry],
+        generation: u64,
+    ) -> Result<bool, String> {
+        if entries.len() <= 1 {
+            scene.light_table = None;
+            return Ok(false);
+        }
+        if scene
+            .light_table
+            .as_ref()
+            .is_some_and(|table| table.generation == generation && table.entries == entries.len())
+        {
+            return Ok(false);
+        }
+        self.update_light_table_with_generation(scene, entries, generation)?;
+        Ok(true)
+    }
+
+    fn update_light_table_with_generation(
+        &self,
+        scene: &mut PreparedScene,
+        entries: &[LightTableEntry],
+        generation: u64,
+    ) -> Result<(), String> {
+        if entries.len() <= 1 {
+            scene.light_table = None;
+            return Ok(());
+        }
+        let bytes = (entries.len() as u64)
+            .checked_mul(LIGHT_ENTRY_BYTES)
+            .ok_or("light-key table size overflow")?;
+        let limits = self.device.limits();
+        if bytes > limits.max_buffer_size || bytes > limits.max_storage_buffer_binding_size {
+            return Err("light-key table exceeds device storage buffer limits".into());
+        }
+        let slice: &[u8] = bytemuck::cast_slice(entries);
+        if let Some(table) = scene
+            .light_table
+            .as_mut()
+            .filter(|table| table.entries == entries.len())
+        {
+            self.queue.write_buffer(&table.buffer, 0, slice);
+            table.generation = generation;
+            return Ok(());
+        }
+        let buffer = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("scene light-key table"),
+                contents: slice,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            });
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene light-key table bindings"),
+            layout: &self.light_table_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        scene.light_table = Some(GpuLightTable {
+            buffer,
+            bind_group,
+            entries: entries.len(),
+            generation,
+        });
+        Ok(())
     }
 
     pub fn draw_prepared(
@@ -1195,7 +1411,14 @@ impl Renderer {
         depth: &wgpu::TextureView,
         scene: &PreparedScene,
     ) {
-        self.submit(target, depth, &scene.draws, false, false);
+        self.submit(
+            target,
+            depth,
+            &scene.draws,
+            scene.light_table.as_ref().map(|t| &t.bind_group),
+            false,
+            false,
+        );
     }
 
     /// Paint depth-tested pavement names before the city's lamp pools so
@@ -1212,6 +1435,7 @@ impl Renderer {
             target,
             depth,
             pavement_draw_order(&city.draws, &lettering.draws, |draw| draw.mode),
+            city.light_table.as_ref().map(|t| &t.bind_group),
             false,
             false,
         );
@@ -1236,6 +1460,7 @@ impl Renderer {
                 particles.map_or(&[][..], |scene| scene.draws.as_slice()),
                 lights,
             ),
+            city.light_table.as_ref().map(|t| &t.bind_group),
             false,
             false,
         );
@@ -1301,7 +1526,14 @@ impl Renderer {
         depth: &wgpu::TextureView,
         scene: &PreparedScene,
     ) {
-        self.submit(target, depth, &scene.draws, true, true);
+        self.submit(
+            target,
+            depth,
+            &scene.draws,
+            scene.light_table.as_ref().map(|t| &t.bind_group),
+            true,
+            true,
+        );
     }
 
     /// Composite retained UI over the existing color attachment. This clears
@@ -1312,7 +1544,14 @@ impl Renderer {
         depth: &wgpu::TextureView,
         scene: &PreparedScene,
     ) {
-        self.submit(target, depth, &scene.draws, true, false);
+        self.submit(
+            target,
+            depth,
+            &scene.draws,
+            scene.light_table.as_ref().map(|t| &t.bind_group),
+            true,
+            false,
+        );
     }
 
     /// Composite only the leading world-anchored group of a scene whose prefix
@@ -1328,6 +1567,7 @@ impl Renderer {
             target,
             depth,
             scene.draws.iter().filter(|draw| draw.world_overlay),
+            scene.light_table.as_ref().map(|t| &t.bind_group),
             true,
             false,
         );
@@ -1345,6 +1585,7 @@ impl Renderer {
             target,
             depth,
             scene.draws.iter().filter(|draw| !draw.world_overlay),
+            scene.light_table.as_ref().map(|t| &t.bind_group),
             true,
             false,
         );
@@ -1432,6 +1673,7 @@ impl Renderer {
             surface.camera_offset,
             bytemuck::cast_slice(&values),
         );
+        surface.forget_pixel_centre();
         self.write_vertices(surface, draw);
         surface.count = draw.vertices.len() as u32;
         Ok(())
@@ -1741,7 +1983,7 @@ impl Renderer {
         let oversized = updates.iter().fold(0u64, |bytes, (_, draw)| {
             bytes.saturating_add(draw.vertices.len() as u64 * (STATIC_STRIDE + COLOUR_STRIDE))
         }) > upload_limit;
-        let mut geometry = Vec::<[f32; 8]>::new();
+        let mut geometry = Vec::<[u32; 9]>::new();
         let mut colours = Vec::<[f32; 6]>::new();
         let mut copies = Vec::with_capacity(updates.len());
         let mut facades = Vec::new();
@@ -1761,7 +2003,7 @@ impl Renderer {
             if !oversized {
                 for (i, vertex) in draw.vertices.iter().enumerate() {
                     let expanded = expand_vertex(draw, i, vertex);
-                    geometry.push(static_half(&expanded));
+                    geometry.push(static_vertex_words(draw, i, &expanded));
                     colours.push(colour_half(&expanded));
                 }
             }
@@ -1867,6 +2109,9 @@ impl Renderer {
             bytes[offset..offset + 96].copy_from_slice(bytemuck::cast_slice(&values));
         }
         self.write_checked(&first.camera, 0, &bytes);
+        for draw in &scene.draws {
+            draw.forget_pixel_centre();
+        }
         Ok(())
     }
 
@@ -1884,6 +2129,7 @@ impl Renderer {
             surface.camera_offset,
             bytemuck::cast_slice(&values),
         );
+        surface.forget_pixel_centre();
         Ok(())
     }
 
@@ -2056,6 +2302,7 @@ impl Renderer {
         Ok(GpuDraw {
             camera,
             camera_offset,
+            pixel_centre: std::sync::atomic::AtomicU64::new(NO_PIXEL_CENTRE),
             mode: draw.mode,
             world_overlay: false,
             vertices,
@@ -2380,6 +2627,7 @@ impl Renderer {
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
         draws: impl IntoIterator<Item = &'a GpuDraw> + Clone,
+        light_table: Option<&wgpu::BindGroup>,
         overlay: bool,
         preserve_depth: bool,
     ) {
@@ -2411,7 +2659,7 @@ impl Renderer {
             if target.texture().sample_count() == 1
                 && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
             {
-                self.write_pixel_center(draw, pixel_center, batched);
+                self.write_pixel_center(draw, pixel_center);
             }
         }
         let record_started = std::time::Instant::now();
@@ -2467,6 +2715,8 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
+            let light_table = light_table.unwrap_or(&self.empty_light_table);
+            let mut light_table_group0: Option<u8> = None;
             let mut previous_viewport = None;
             for draw in draws {
                 if draw.count == 0 {
@@ -2508,6 +2758,18 @@ impl Renderer {
                     &draw.secondary,
                 );
                 pass.set_bind_group(0, &draw.bind_group, &[]);
+                if mode_supports_light_table(draw.mode) {
+                    let group0 = u8::from(matches!(
+                        draw.mode,
+                        SurfaceMode::FacadeBlend | SurfaceMode::FacadeOpaque
+                    ));
+                    if light_table_group0 != Some(group0) {
+                        pass.set_bind_group(1, light_table, &[]);
+                        light_table_group0 = Some(group0);
+                    }
+                } else {
+                    light_table_group0 = None;
+                }
                 pass.set_vertex_buffer(0, draw.vertices.slice(..));
                 pass.set_vertex_buffer(1, draw.colours.slice(draw.colour_offset..));
                 if draw.mode == SurfaceMode::Stars && self.star_size.is_some() {
@@ -2555,7 +2817,6 @@ impl Renderer {
                 }),
             camera_slots: HashMap::new(),
             vertex_buffers: HashSet::new(),
-            centres: HashMap::new(),
             encode: std::time::Duration::ZERO,
         }
     }
@@ -2608,25 +2869,24 @@ impl Renderer {
         self.queue.write_buffer(buffer, offset, data);
     }
 
-    fn write_pixel_center(&self, draw: &GpuDraw, centre: [f32; 2], batched: bool) {
-        let offset = draw.camera_offset + 88;
-        let bits = centre.map(f32::to_bits);
-        let key = (draw.camera.clone(), offset);
-        if batched
-            && self
-                .batch
-                .borrow()
-                .as_ref()
-                .is_some_and(|batch| batch.centres.get(&key) == Some(&bits))
+    /// The shift only changes with the target (or layout), so skip the write
+    /// when this slot already holds it, in this frame or an earlier one. A
+    /// pass recorded in the pending batch that reads the slot is submitted
+    /// before a different value lands.
+    fn write_pixel_center(&self, draw: &GpuDraw, centre: [f32; 2]) {
+        let bits = (u64::from(centre[0].to_bits()) << 32) | u64::from(centre[1].to_bits());
+        if draw
+            .pixel_centre
+            .swap(bits, std::sync::atomic::Ordering::Relaxed)
+            == bits
         {
             return;
         }
-        self.write_checked(&draw.camera, offset, bytemuck::cast_slice(&centre));
-        if batched {
-            let mut pending = self.batch.borrow_mut();
-            let batch = pending.get_or_insert_with(|| self.new_batch());
-            batch.centres.insert(key, bits);
-        }
+        self.write_checked(
+            &draw.camera,
+            draw.camera_offset + 88,
+            bytemuck::cast_slice(&centre),
+        );
     }
 
     /// Read a clock only when CPU submission profiling is explicitly enabled.
@@ -2670,6 +2930,10 @@ mod single_city_pass_tests;
 #[cfg(test)]
 #[path = "render/facade_option_tests.rs"]
 mod facade_option_tests;
+
+#[cfg(test)]
+#[path = "render/pixel_centre_tests.rs"]
+mod pixel_centre_tests;
 
 #[cfg(test)]
 mod anisotropy_tests;
@@ -2883,6 +3147,12 @@ fn validate_expansion(draw: &TexturedDraw<'_>) -> Result<(), String> {
     {
         return Err("diffuse alpha and vertex counts differ".into());
     }
+    if draw
+        .light_keys
+        .is_some_and(|keys| keys.len() != draw.vertices.len())
+    {
+        return Err("light key and vertex counts differ".into());
+    }
     Ok(())
 }
 
@@ -2909,9 +3179,21 @@ fn expand_vertex(draw: &TexturedDraw<'_>, i: usize, v: &[f32; 8]) -> [f32; 14] {
     out
 }
 
-/// The geometry half of an expanded vertex: position, UV, secondary UV, alpha.
-fn static_half(e: &[f32; 14]) -> [f32; 8] {
-    [e[0], e[1], e[2], e[6], e[7], e[11], e[12], e[13]]
+/// The geometry half of an expanded vertex: position, UV, secondary UV, alpha,
+/// and 1-based light-key table index (`0` uses direct vertex colours).
+fn static_vertex_words(draw: &TexturedDraw<'_>, i: usize, e: &[f32; 14]) -> [u32; 9] {
+    let key = draw.light_keys.map_or(0, |keys| keys[i]);
+    [
+        e[0].to_bits(),
+        e[1].to_bits(),
+        e[2].to_bits(),
+        e[6].to_bits(),
+        e[7].to_bits(),
+        e[11].to_bits(),
+        e[12].to_bits(),
+        e[13].to_bits(),
+        key,
+    ]
 }
 
 /// The colour half of an expanded vertex: diffuse, then specular.
@@ -2925,15 +3207,15 @@ fn bytes_of<const N: usize, const M: usize>(values: &[f32; N]) -> [u8; M] {
     out
 }
 
-/// Write the draw's geometry stream (32 bytes a vertex) into mapped memory.
+/// Write the draw's geometry stream (36 bytes a vertex) into mapped memory.
 fn write_static(draw: &TexturedDraw<'_>, bytes: wgpu::WriteOnly<'_, [u8]>) {
-    let (vertices, _) = bytes.into_chunks::<32>();
-    vertices.write_iter(
-        draw.vertices
-            .iter()
-            .enumerate()
-            .map(|(i, vertex)| bytes_of::<8, 32>(&static_half(&expand_vertex(draw, i, vertex)))),
-    );
+    let (vertices, _) = bytes.into_chunks::<36>();
+    vertices.write_iter(draw.vertices.iter().enumerate().map(|(i, vertex)| {
+        let words = static_vertex_words(draw, i, &expand_vertex(draw, i, vertex));
+        let mut out = [0u8; 36];
+        out.copy_from_slice(bytemuck::cast_slice(&words));
+        out
+    }));
 }
 
 /// Write the draw's colour stream (24 bytes a vertex) into mapped memory.
@@ -3066,6 +3348,7 @@ mod texture_override_tests {
             vertices: &vertices,
             specular: None,
             diffuse_alpha: None,
+            light_keys: None,
             mode: SurfaceMode::Diagnostic,
             width: 2,
             height: 2,
@@ -3216,6 +3499,7 @@ mod depth_tests {
             vertices: &vertices,
             specular: None,
             diffuse_alpha: None,
+            light_keys: None,
             mode: SurfaceMode::FacadeBlend,
             width: 1,
             height: 1,
@@ -3283,6 +3567,7 @@ mod depth_tests {
             vertices: &red,
             specular: None,
             diffuse_alpha: Some(&[128; 3]),
+            light_keys: None,
             mode: SurfaceMode::LightHalos,
             width: 1,
             height: 1,
@@ -3369,6 +3654,7 @@ mod depth_tests {
                     vertices: v,
                     specular: None,
                     diffuse_alpha: Some(&alpha[i]),
+                    light_keys: None,
                     mode: SurfaceMode::TreeFoliage,
                     width: 1,
                     height: 1,
@@ -3503,6 +3789,7 @@ mod depth_tests {
                 vertices,
                 specular: None,
                 diffuse_alpha: None,
+                light_keys: None,
                 mode: SurfaceMode::Diagnostic,
                 width: 1,
                 height: 1,
@@ -3620,6 +3907,7 @@ mod depth_tests {
             vertices: &[],
             specular: None,
             diffuse_alpha: None,
+            light_keys: None,
             mode,
             width: 4,
             height: 4,
@@ -3872,6 +4160,7 @@ mod depth_tests {
                         vertices,
                         specular: None,
                         diffuse_alpha: None,
+                        light_keys: None,
                         mode: SurfaceMode::Diagnostic,
                         width: 1,
                         height: 1,
@@ -4010,6 +4299,7 @@ mod retained_facade_upload_regressions {
             vertices: &vertices,
             specular: Some(&specular),
             diffuse_alpha: None,
+            light_keys: None,
             mode: SurfaceMode::FacadeBlend,
             width: 1,
             height: 1,

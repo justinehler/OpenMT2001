@@ -525,7 +525,7 @@ impl Load {
             .and_then(|text| {
                 openmt2001::prompt_queue::wrap_with_gap(
                     &self.description_tab,
-                    text,
+                    &text,
                     (self.bounds[21][2] - self.bounds[21][0] - 18.).trunc() as i32,
                     -1,
                 )
@@ -934,7 +934,7 @@ impl Load {
                     let info = self.bounds[21];
                     let (offsets, wrapped) = openmt2001::prompt_queue::wrap_with_gap(
                         &self.description_tab,
-                        description,
+                        &description,
                         (info[2] - info[0] - 18.).trunc() as i32,
                         -1,
                     )?;
@@ -1139,7 +1139,7 @@ mod tests {
         assert_eq!(text.title(500000, &[]), ascii("Custom title"));
         assert_eq!(
             text.description(500000, &[]),
-            Some(ascii("Custom description").as_slice())
+            Some(ascii("Custom description"))
         );
         assert_eq!(text.title(500001, &[]), vec![31]);
         assert_eq!(text.description(500001, &[]), None);
@@ -1168,10 +1168,7 @@ mod tests {
         let strings = vec![vec![128, 201, 0], vec![199, 42], vec![]];
         let text = LevelTextCatalog::new(&catalog, &strings);
         assert_eq!(text.title(500000, &strings), strings[0]);
-        assert_eq!(
-            text.description(500000, &strings),
-            Some(strings[1].as_slice())
-        );
+        assert_eq!(text.description(500000, &strings), Some(strings[1].clone()));
         assert!(text.title(200001, &strings).is_empty());
         assert_eq!(text.description(200001, &strings), None);
     }
@@ -1196,7 +1193,7 @@ mod tests {
             LevelTextCatalog::new(&catalog, &strings),
         ] {
             assert_eq!(text.title(200001, &strings), vec![81]);
-            assert_eq!(text.description(200001, &strings), Some([82].as_slice()));
+            assert_eq!(text.description(200001, &strings), Some(vec![82]));
             for id in [0, 500099, u32::MAX] {
                 assert_eq!(text.title(id, &[]), ascii(&format!("Level {id}")));
                 assert_eq!(text.description(id, &[]), None);

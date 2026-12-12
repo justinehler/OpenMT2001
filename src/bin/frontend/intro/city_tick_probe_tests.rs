@@ -43,8 +43,10 @@ fn city_tick_probe() {
     let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
     let vertices: usize = scene.draws.iter().map(|d| d.vertices.len()).sum();
     eprintln!(
-        "probe scene: {} draws, {vertices} vertices",
-        scene.draws.len()
+        "probe scene: {} draws, {vertices} vertices, {} unique light keys ({:.1} KB table)",
+        scene.draws.len(),
+        scene.light_key_count(),
+        (scene.light_table().len() * 24) as f64 / 1024.0
     );
     let started = Instant::now();
     let mut prepared = renderer
@@ -52,6 +54,13 @@ fn city_tick_probe() {
             &scene.draws.iter().map(|d| d.borrowed()).collect::<Vec<_>>(),
             scene.camera,
             scene.fog,
+        )
+        .unwrap();
+    renderer
+        .sync_light_table(
+            &mut prepared,
+            scene.light_table(),
+            scene.light_table_generation(),
         )
         .unwrap();
     eprintln!("prepare (snapshot adoption cost): {:?}", started.elapsed());
@@ -66,7 +75,8 @@ fn city_tick_probe() {
         let mut changed = scene.advance_environment(1000 + tick, camera.eye).unwrap();
         sums[0] += t.elapsed();
         let t = Instant::now();
-        changed.extend(scene.advance_daylight(9, counter, camera).unwrap());
+        let daylight = scene.advance_daylight_table(9, counter, camera).unwrap();
+        changed.extend(daylight.geometry);
         sums[1] += t.elapsed();
         changed.sort_unstable();
         changed.dedup();
@@ -75,6 +85,13 @@ fn city_tick_probe() {
             .map(|&i| scene.draws[i].vertices.len())
             .sum::<usize>();
         let t = Instant::now();
+        renderer
+            .sync_light_table(
+                &mut prepared,
+                scene.light_table(),
+                scene.light_table_generation(),
+            )
+            .unwrap();
         for &index in &changed {
             renderer
                 .update_dynamic_vertices(&mut prepared, index, &scene.draws[index].borrowed())

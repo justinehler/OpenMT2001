@@ -29,6 +29,14 @@ pub(super) fn locator_part(id: PanelId) -> Option<LocatorPart> {
     }
 }
 
+/// The primary panel that paints the price/offer editor: the reports panel B
+/// (model bap_v2), or H (bap_apartments_v2) for an apartment. Both are
+/// registered before the card (7), auction notice (8) and prompt (9) panels,
+/// so 0x43cb40 paints a popup in front of an open editor.
+pub(super) fn adjustment_slot(apartment: bool) -> PanelId {
+    if apartment { PanelId::H } else { PanelId::B }
+}
+
 pub(super) fn tail(graph: Option<&UiGraphState>, auction_visible: bool) -> Option<PanelId> {
     if let Some(graph) = graph {
         let group = graph.group(Group::Primary);
@@ -105,6 +113,38 @@ mod tests {
             .position(|&id| locator_part(id) == Some(LocatorPart::MapMarkers))
             .unwrap();
         assert!(markers < prompt_at);
+    }
+
+    #[test]
+    fn the_price_editor_paints_under_the_card_notice_and_prompt_panels() {
+        // 0x43cb40 paints tail to head: B (reports, bap_v2) and H (apartments,
+        // bap_apartments_v2) are registered before the card (7), the auction
+        // notice (8) and the prompt (9), so a popup opened over an open price
+        // dialog is painted in front of it.
+        let mut graph = ui_graph::refresh_fixture([0; 600]);
+        let group = graph.group_mut(Group::Primary);
+        group.enabled = 1;
+        group.links = Links::synthetic_draw_order(&PRIMARY.map(|entry| entry.id));
+        for auction in [false, true] {
+            for list in [draw_list(None, auction), draw_list(Some(&graph), false)] {
+                for apartment in [false, true] {
+                    let editor = list
+                        .iter()
+                        .position(|&id| id == adjustment_slot(apartment))
+                        .unwrap();
+                    for popup in [
+                        PanelId::OtherPrimary(7),
+                        AUCTION_NOTICE,
+                        PanelId::OtherPrimary(9),
+                    ] {
+                        let popup_at = list.iter().position(|&id| id == popup).unwrap();
+                        assert!(editor < popup_at, "{apartment} {popup:?}");
+                    }
+                }
+            }
+        }
+        assert_eq!(adjustment_slot(false), PanelId::B);
+        assert_eq!(adjustment_slot(true), PanelId::H);
     }
 
     #[test]

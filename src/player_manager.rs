@@ -438,6 +438,21 @@ impl Manager {
         false
     }
 
+    /// Count dynamic RNG nodes registered in the global RNG list by this
+    /// roster: one account node (+0x1c on the +0x21c auxiliary, 0x41bae0) per
+    /// player, plus one AI node (+0x224, 0x4665f0) per AI-sized player (#1537).
+    pub fn registered_rng_count(&self) -> usize {
+        self.players
+            .iter()
+            .map(|player| {
+                let account =
+                    usize::from(player.bytes.len() >= 0x220 && word(&player.bytes, 0x21c) != 0);
+                let ai = usize::from(player.bytes.len() >= 0x238);
+                account + ai
+            })
+            .sum()
+    }
+
     /// Original4d7ff0..4d80a5. Global postludes are outside this loop.
     /// Event callbacks may update profile links, so resolve the player after
     /// all four calls. Re-read the next profile's active byte each iteration.
@@ -1191,5 +1206,29 @@ mod tests {
 
         accounts.push(accounts[0].clone());
         assert!(manager.publish_accounts(&accounts).is_err());
+    }
+
+    #[test]
+    fn registered_rng_count_tracks_human_and_ai_player_streams() {
+        let mut manager = Manager::initialize([0; 0x28]);
+        assert_eq!(manager.registered_rng_count(), 0);
+        // Human player (0x224 bytes): account RNG at +0x21c only (1 stream).
+        let mut human = vec![0u8; 0x224];
+        put(&mut human, 0x21c, 0x2000_1000);
+        manager.players.push(Player {
+            reference: 0x2000_0000,
+            bytes: human,
+            auxiliaries: vec![],
+        });
+        assert_eq!(manager.registered_rng_count(), 1);
+        // AI player (0x1e50 bytes): account RNG + AI RNG at +0x224 (2 streams).
+        let mut ai = vec![0u8; 0x1e50];
+        put(&mut ai, 0x21c, 0x2000_3000);
+        manager.players.push(Player {
+            reference: 0x2000_2000,
+            bytes: ai,
+            auxiliaries: vec![],
+        });
+        assert_eq!(manager.registered_rng_count(), 3);
     }
 }

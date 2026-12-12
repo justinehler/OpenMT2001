@@ -126,6 +126,11 @@ impl Intro {
                                 view.scene.fog,
                             )?;
                         }
+                        self.renderer.sync_light_table(
+                            &mut view.prepared,
+                            view.scene.light_table(),
+                            view.scene.light_table_generation(),
+                        )?;
                         view.environment_time = Some((snapshot.hour, snapshot.counter));
                     }
                     let flyby = state
@@ -195,6 +200,11 @@ impl Intro {
                         view.prepared =
                             self.renderer
                                 .prepare(&draws, view.scene.camera, view.scene.fog)?;
+                        self.renderer.sync_light_table(
+                            &mut view.prepared,
+                            view.scene.light_table(),
+                            view.scene.light_table_generation(),
+                        )?;
                     }
                     let (hour, counter) = view
                         .environment_time
@@ -446,6 +456,11 @@ impl Intro {
                         )?;
                     }
                 }
+                self.renderer.sync_light_table(
+                    &mut view.prepared,
+                    view.scene.light_table(),
+                    view.scene.light_table_generation(),
+                )?;
                 let actor_poses = crate::auction_scene::result_layout(result.state.characters)?;
                 let actor_draws = self.assets.result_actors.draws_result(
                     &actor_poses,
@@ -831,6 +846,7 @@ impl Intro {
         self.sync_management_selection()?;
         self.poll_planning()?;
         let refresh = self.poll_session_replies()?;
+        self.flush_actor_reframes()?;
         let counter = self
             .assets
             .process_runtime
@@ -861,7 +877,10 @@ impl Intro {
         if self.draw_result(presenter)? {
             return Ok(());
         }
-        if refresh {
+        // `draw_result` may have retired the city this very frame (the
+        // statistics Ok returns to the level list), after the session replies
+        // above asked for a refresh: there is nothing left to refresh then.
+        if super::refresh::refresh_still_wanted(refresh, self.inspection.is_some()) {
             self.refresh_fresh_city()?;
         }
         if self.draw_auction(presenter)? {

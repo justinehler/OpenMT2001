@@ -132,8 +132,8 @@ impl Cancellation {
         retire(self.owner, self.attempt);
     }
 }
-/// A peer the transport dropped because it stopped answering, as opposed to one
-/// that left or whose link closed.
+/// A peer that stopped answering: either still connected and waited on, or
+/// dropped once the transport's silence limit elapsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SilentPeer {
     pub name: Vec<u8>,
@@ -152,6 +152,7 @@ pub struct Handle {
     synchronization: ingress::Receiver<network::synchronization::Ingress>,
     host_lost: std::sync::Arc<AtomicBool>,
     silent: std::sync::Arc<std::sync::Mutex<Option<SilentPeer>>>,
+    waiting: std::sync::Arc<std::sync::Mutex<Option<SilentPeer>>>,
     failure: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 impl Handle {
@@ -165,26 +166,46 @@ impl Handle {
     }
     /// Open on a transport owner of its own rather than the process owner,
     /// so several peers can share one process (in-process soak tests). Each
-    /// call leaks one small owner.
+    /// call leaks one small owner. LAN discovery is disabled so isolated hosts
+    /// never bind the global discovery port or receive unsolicited LAN probes.
     pub fn open_isolated(open: Open, scripts: Option<PathBuf>) -> Result<Self, String> {
         let owner = Owner::new().map_err(|e| e.to_string())?;
-        Self::spawn(Box::leak(Box::new(owner)), open, scripts)
+        Self::spawn_configured(
+            Box::leak(Box::new(owner)),
+            open,
+            Duration::from_secs(3),
+            scripts,
+            Discovery::Disabled,
+        )
     }
     /// Keep a simulated process transport owner across successive test cities.
     #[cfg(any(test, feature = "test-support"))]
     pub fn open_on_owner(owner: &'static Owner, open: Open) -> Result<Self, String> {
-        Self::spawn(owner, open, None)
+        Self::spawn_configured(
+            owner,
+            open,
+            Duration::from_secs(3),
+            None,
+            Discovery::Disabled,
+        )
     }
     fn spawn(owner: &'static Owner, open: Open, scripts: Option<PathBuf>) -> Result<Self, String> {
-        Self::spawn_with_timeout(owner, open, Duration::from_secs(3), scripts)
+        Self::spawn_configured(
+            owner,
+            open,
+            Duration::from_secs(3),
+            scripts,
+            Discovery::Default,
+        )
     }
+    #[cfg(test)]
     fn spawn_with_timeout(
         owner: &'static Owner,
         open: Open,
         network_timeout: Duration,
         scripts: Option<PathBuf>,
     ) -> Result<Self, String> {
-        Self::spawn_configured(owner, open, network_timeout, scripts, None)
+        Self::spawn_configured(owner, open, network_timeout, scripts, Discovery::Disabled)
     }
     /// An ephemeral loopback responder keeps parallel integration tests isolated.
     #[cfg(any(test, feature = "test-support"))]
@@ -198,7 +219,7 @@ impl Handle {
             open,
             Duration::from_secs(3),
             None,
-            Some(responder),
+            Discovery::Custom(responder),
         )
     }
     fn spawn_configured(
@@ -206,7 +227,7 @@ impl Handle {
         open: Open,
         network_timeout: Duration,
         scripts: Option<PathBuf>,
-        discovery: Option<network::discovery::Responder>,
+        discovery: Discovery,
     ) -> Result<Self, String> {
         let chat = std::sync::Arc::new(std::sync::Mutex::new(network::chat::Display::new()));
         let worker_chat = chat.clone();
@@ -217,6 +238,8 @@ impl Handle {
         let worker_host_lost = host_lost.clone();
         let silent = std::sync::Arc::new(std::sync::Mutex::new(None));
         let worker_silent = silent.clone();
+        let waiting = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let worker_waiting = waiting.clone();
         let failure = std::sync::Arc::new(std::sync::Mutex::new(None));
         let worker_failure = failure.clone();
         let (commands, actions) = mpsc::sync_channel(32);
@@ -240,6 +263,7 @@ impl Handle {
                         chat: &worker_chat,
                         host_lost: &worker_host_lost,
                         silent: &worker_silent,
+                        waiting: &worker_waiting,
                     },
                     &stopped,
                     Local {
@@ -276,16 +300,22 @@ impl Handle {
             synchronization,
             host_lost,
             silent,
+            waiting,
             failure,
         })
     }
-    /// The playing transport ended through an explicit leave or unrecoverable
-    /// authority loss. A successful promotion or resume keeps the city connected.
     /// The latest peer dropped for silence, if any: the player was not told by
     /// the game itself why they are gone.
     pub fn silent_peer(&self) -> Option<SilentPeer> {
         self.silent.lock().ok().and_then(|silent| silent.clone())
     }
+    /// A currently connected peer that has gone unanswered past the waiting
+    /// notice delay, cleared as soon as it answers again or disconnects.
+    pub fn waiting_peer(&self) -> Option<SilentPeer> {
+        self.waiting.lock().ok().and_then(|waiting| waiting.clone())
+    }
+    /// The playing transport ended through an explicit leave or unrecoverable
+    /// authority loss. A successful promotion or resume keeps the city connected.
     pub fn host_lost(&self) -> bool {
         self.host_lost.load(Ordering::Relaxed)
     }
@@ -599,6 +629,14 @@ fn session(owner: &Owner, attempt: Attempt) -> Result<[u8; 16], String> {
     state.attempt(attempt).map_err(|e| e.to_string())?;
     state.session.ok_or_else(|| "Session has closed.".into())
 }
+struct ClearWaiting<'a>(&'a std::sync::Mutex<Option<SilentPeer>>);
+impl Drop for ClearWaiting<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut waiting) = self.0.lock() {
+            *waiting = None;
+        }
+    }
+}
 struct Publications<'a> {
     lobby: &'a SyncSender<Update>,
     gameplay: &'a ingress::Sender<network::commands::Gameplay>,
@@ -606,11 +644,21 @@ struct Publications<'a> {
     chat: &'a std::sync::Mutex<network::chat::Display>,
     host_lost: &'a AtomicBool,
     silent: &'a std::sync::Mutex<Option<SilentPeer>>,
+    waiting: &'a std::sync::Mutex<Option<SilentPeer>>,
+}
+enum Discovery {
+    /// Bind the default LAN discovery port (`0.0.0.0:DISCOVERY_PORT`).
+    Default,
+    /// Do not bind a LAN discovery responder (for isolated hosts).
+    Disabled,
+    /// Use an explicit responder (e.g. ephemeral loopback in discovery tests).
+    #[cfg(any(test, feature = "test-support"))]
+    Custom(network::discovery::Responder),
 }
 /// This peer's own limits and files.
 struct Local<'a> {
     network_timeout: Duration,
-    discovery: Option<network::discovery::Responder>,
+    discovery: Discovery,
     /// The scripts folder whose `MAPS` serves or receives a map download.
     scripts: Option<&'a Path>,
 }
@@ -645,7 +693,10 @@ fn run(
         chat,
         host_lost,
         silent,
+        waiting,
     } = publications;
+    let _clear_waiting = ClearWaiting(waiting);
+    let mut published_waiting: Option<SilentPeer> = None;
     let Local {
         network_timeout,
         scripts,
@@ -723,8 +774,8 @@ fn run(
             .map_err(|e| e.to_string())?;
     }
     let discovery = if host {
-        discovery.or_else(|| {
-            match network::discovery::Responder::bind(
+        match discovery {
+            Discovery::Default => match network::discovery::Responder::bind(
                 (std::net::Ipv4Addr::UNSPECIFIED, network::DISCOVERY_PORT).into(),
             ) {
                 Ok(responder) => Some(responder),
@@ -732,8 +783,11 @@ fn run(
                     eprintln!("LAN discovery unavailable: {error}");
                     None
                 }
-            }
-        })
+            },
+            Discovery::Disabled => None,
+            #[cfg(any(test, feature = "test-support"))]
+            Discovery::Custom(responder) => Some(responder),
+        }
     } else {
         None
     };
@@ -1253,6 +1307,9 @@ fn run(
                             // NetworkFinalize drops the Handle at its due tick.
                             // Returning now would retire the owner before the
                             // simulation can consume the removal and its grant.
+                            if let Ok(mut waiting) = waiting.lock() {
+                                *waiting = None;
+                            }
                             wait_for_drop(cancel);
                             return Ok(());
                         }
@@ -1284,6 +1341,9 @@ fn run(
                                  responding while the host was replaced."
                             );
                             host_lost.store(true, Ordering::Relaxed);
+                            if let Ok(mut waiting) = waiting.lock() {
+                                *waiting = None;
+                            }
                             // The city still plays out its granted ticks and
                             // their state samples before it drops the Handle.
                             wait_for_drop(cancel);
@@ -1332,6 +1392,29 @@ fn run(
                     }
                 }
             }
+        }
+        let next_waiting = if committed && !promoting {
+            owner
+                .waiting_peer(attempt)
+                .filter(|&slot| peers[usize::from(slot)].is_some())
+                .map(|slot| SilentPeer {
+                    name: snapshot
+                        .as_ref()
+                        .and_then(|roster| {
+                            let row = roster.local_row(slot)?;
+                            Some(roster.rows[row].player.name.clone())
+                        })
+                        .unwrap_or_default(),
+                    was_host: slot == authority,
+                })
+        } else {
+            None
+        };
+        if next_waiting != published_waiting {
+            if let Ok(mut slot) = waiting.lock() {
+                *slot = next_waiting.clone();
+            }
+            published_waiting = next_waiting;
         }
         if removed {
             owner.retire(attempt).map_err(|e| e.to_string())?;
