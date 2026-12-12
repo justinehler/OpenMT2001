@@ -1002,20 +1002,29 @@ fn waiting_peer_reports_silence_past_delay_and_clears_when_peer_answers() {
         step(&client, ca, Peer::Reading, now);
         assert_eq!(host.waiting_peer(ha), None);
     }
-    // Client freezes: quiet below the delay, reported once delay elapses.
+    // Let pongs still in flight on the real sockets land. Pumping at an
+    // unchanged `now` adds no silence, so only the answers count.
+    for _ in 0..50 {
+        step(&host, ha, Peer::Reading, now);
+        step(&client, ca, Peer::Reading, now);
+        thread::sleep(Duration::from_millis(2));
+    }
+    // Client freezes. The notice must track the link's own silence: never
+    // before the delay, always once it, however late socket delivery was.
+    let mut reported = false;
     for second in 1..=SILENCE_NOTICE_DELAY.as_secs() + 2 {
         let now = tick(&mut now);
         step(&host, ha, Peer::Reading, now);
-        if second < SILENCE_NOTICE_DELAY.as_secs() {
-            assert_eq!(host.waiting_peer(ha), None, "too early at {second}s");
+        let silence = host.silence(hp.slot);
+        let waiting = host.waiting_peer(ha);
+        if silence < SILENCE_NOTICE_DELAY {
+            assert_eq!(waiting, None, "too early at {second}s, silence {silence:?}");
         } else {
-            assert_eq!(
-                host.waiting_peer(ha),
-                Some(hp.slot),
-                "expected at {second}s"
-            );
+            assert_eq!(waiting, Some(hp.slot), "expected at {second}s");
+            reported = true;
         }
     }
+    assert!(reported, "silence never reached the notice delay");
     // Once the peer answers again, the waiting state clears.
     for _ in 0..3 {
         let now = tick(&mut now);
