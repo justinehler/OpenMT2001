@@ -354,24 +354,6 @@ pub trait PresentationProvider {
     ) -> Result<()>;
     fn finish_cursor9c(&mut self, v: &mut Inspection, o: &mut Owner, assets: &Assets)
     -> Result<()>;
-    ///Controller presentation4c2bdc reads the retained UI a4 operand; callback
-    ///must implement the reached picking/presentation family or return Err.
-    fn controller4c2ba0(
-        &mut self,
-        _v: &mut Inspection,
-        _o: &mut Owner,
-        _assets: &Assets,
-        _activity_a4: u32,
-    ) -> Result<()> {
-        Err("actual controller4c2ba0 presentation callback absent".into())
-    }
-}
-impl<P: Families + PresentationProvider> Bridge<'_, P> {
-    pub fn controller4c2ba0(&mut self) -> Result<()> {
-        let activity = self.assets.activity.presentation4c2bdc();
-        self.providers
-            .controller4c2ba0(self.view, self.owner, self.assets, activity)
-    }
 }
 impl<P: Families + PresentationProvider> group_dispatch::Presentation for Bridge<'_, P> {
     fn draw08(&mut self, id: PanelId) -> Result<()> {

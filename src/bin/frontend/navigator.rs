@@ -181,6 +181,7 @@ impl Navigator {
     ) -> &mut crate::intro::camera_live::primitive_factory::Primitives {
         &mut self.native_primitives
     }
+    #[cfg(test)]
     pub fn load(
         index: &ArchiveIndex,
         archive: &[u8],
@@ -394,6 +395,7 @@ impl Navigator {
         )
     }
     /// Inspection picking uses1280x960; original UI geometry uses640x480.
+    #[cfg(test)]
     pub fn pick_inspection(&self, blocks: &[Block], point: [i32; 2]) -> Option<(usize, [i32; 2])> {
         pick_inspection(self.bounds, blocks, point, Default::default())
     }

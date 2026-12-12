@@ -140,6 +140,7 @@ impl Controls {
 }
 
 /// Source provenance is retained separately from this modern host attachment.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Attachment {
     Fresh,
@@ -152,7 +153,9 @@ pub(super) struct Initial {
     pub normal_return: Option<Controls>,
     imported: Option<Capture>,
     mode: u32,
+    #[cfg(test)]
     pub provenance: Attachment,
+    #[cfg(test)]
     pub metadata: Option<u32>,
 }
 impl Initial {
@@ -173,6 +176,7 @@ impl Initial {
                 Capture::from_records(rows)
             };
             let raw_kind = u32::from_le_bytes(capture.records()[0][..4].try_into().unwrap());
+            #[cfg(test)]
             let (mode, provenance) = match metadata {
                 Some(mode) => {
                     coherent(capture, mode, false)?;
@@ -180,6 +184,15 @@ impl Initial {
                 }
                 None if raw_kind == 4 => (3, Attachment::LegacyRawKind4),
                 None => (0, Attachment::LegacyOrdinary),
+            };
+            #[cfg(not(test))]
+            let mode = match metadata {
+                Some(mode) => {
+                    coherent(capture, mode, false)?;
+                    mode
+                }
+                None if raw_kind == 4 => 3,
+                None => 0,
             };
             // LegacyRawKind4 is an explicit modern compatibility attachment.
             // It does not rewrite the absent input metadata or either raw row.
@@ -200,7 +213,9 @@ impl Initial {
                 normal_return: normal_return.ok().flatten(),
                 imported: Some(capture),
                 mode,
+                #[cfg(test)]
                 provenance,
+                #[cfg(test)]
                 metadata,
             })
         } else {
@@ -212,7 +227,9 @@ impl Initial {
                 normal_return: None,
                 imported: None,
                 mode: 0,
+                #[cfg(test)]
                 provenance: Attachment::Fresh,
+                #[cfg(test)]
                 metadata,
             })
         }
@@ -229,6 +246,7 @@ impl Initial {
     }
 }
 
+#[cfg(test)]
 pub(super) struct Navigation {
     pub active: Controls,
     pub normal_return: Option<Controls>,
@@ -285,6 +303,7 @@ impl Core {
             Ok(decoded)
         }
     }
+    #[cfg(test)]
     pub(super) fn navigate(
         &mut self,
         current: Controls,
@@ -350,7 +369,9 @@ impl From<CommitError> for String {
 }
 
 pub(super) struct Producer {
+    #[cfg(test)]
     attachment: Attachment,
+    #[cfg(test)]
     input_metadata: Option<u32>,
     core: Core,
     publisher: Publisher,
@@ -376,7 +397,9 @@ impl Producer {
             owner.restore(capture);
         }
         let mut value = Self {
+            #[cfg(test)]
             attachment: initial.provenance,
+            #[cfg(test)]
             input_metadata: initial.metadata,
             core: Core::new(owner),
             publisher,
@@ -415,9 +438,11 @@ impl Producer {
         self.core.script_driven |= writes;
         Ok(result)
     }
+    #[cfg(test)]
     pub(super) fn attachment(&self) -> Attachment {
         self.attachment
     }
+    #[cfg(test)]
     pub(super) fn input_metadata(&self) -> Option<u32> {
         self.input_metadata
     }
@@ -505,6 +530,7 @@ impl Producer {
         }
         CommitError::Refused(error)
     }
+    #[cfg(test)]
     pub(super) fn navigate(
         &mut self,
         current: Controls,
@@ -781,9 +807,11 @@ pub(super) fn admit(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)]
 pub(super) enum Post {
     TutorialLink,
     TutorialControl(u32),
+    #[cfg(test)]
     TutorialPick(crate::tutorial_two_interaction::Pick),
 }
 pub(super) struct Receipt(Option<std::sync::mpsc::Sender<Result<Vec<Post>, String>>>);
@@ -1446,6 +1474,7 @@ pub(super) fn enqueue_with_picks(
 /// Actual UI completion seam. All fallible preparation precedes raw/UI writes;
 /// closure is an infallible local UI commit, never a reciprocal worker call.
 /// Receipt follows BOTH the published raw cut and the real UI fields.
+#[cfg(test)]
 pub(super) fn complete_event(
     producer: &mut Producer,
     current: &mut View,
@@ -1466,6 +1495,7 @@ pub(super) fn complete_event(
         publish_ui,
     )
 }
+#[allow(clippy::too_many_arguments)]
 pub(super) fn complete_with_posts(
     producer: &mut Producer,
     current: &mut View,
@@ -1614,6 +1644,7 @@ fn joined_custody(
 }
 /// This join runs off the UI thread and includes all TLS/shared destructors.
 /// A failed joiner spawn leaves a disconnected receipt: it never reports clean.
+#[cfg(test)]
 pub(super) fn supervise(
     worker: std::thread::JoinHandle<()>,
     failures: ExitFailures,
@@ -1681,6 +1712,7 @@ fn supervise_worker<T: Send + 'static>(
         end_failure: None,
     }
 }
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_session(
     name: &str,
@@ -1766,6 +1798,7 @@ pub(super) fn run_posts(
         let result = match post {
             Post::TutorialLink => host.tutorial_link_event(session, assets),
             Post::TutorialControl(id) => host.tutorial_event(session, assets, id),
+            #[cfg(test)]
             Post::TutorialPick(pick) => host.tutorial_pick(session, assets, pick).map(|_| ()),
         };
         if let Err(error) = result {

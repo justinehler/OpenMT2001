@@ -424,6 +424,7 @@ pub(crate) const SHARED_TAGS: [u16; 15] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1
 /// State each peer keeps for itself in the original too is blanked in the
 /// captured records (`per_peer_players`, `own_demolition_marks`, tag 3
 /// allocator, tag 8 deck, tag 12 dispatch block).
+#[cfg(test)]
 pub(crate) fn shared_state(
     session: &mut crate::fresh_city::Session<'_>,
     image: &openmt2001::pe::PeImage<'_>,

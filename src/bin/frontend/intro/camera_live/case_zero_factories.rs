@@ -1,18 +1,22 @@
 //! Moves real subtype products once after native construction/layout.
 //! The font manager is borrowed from the common process owner, never moved
 //! into case0. Missing containing process dispatch remains explicitly gated.
+#[cfg(test)]
 use super::{
     case_zero::{List, State},
-    case_zero_text::{Fonts, Literals, Text},
-    process_image::Cells,
+    case_zero_text::{Fonts, Literals},
     property_child::Selector,
 };
+use super::{case_zero_text::Text, process_image::Cells};
+#[cfg(test)]
 use std::collections::BTreeMap;
+#[cfg(test)]
 pub struct CaseZeroContent {
     pub lists: BTreeMap<u32, List>,
     pub texts: BTreeMap<u32, Text>,
     pub selectors: BTreeMap<u32, Selector>,
 }
+#[cfg(test)]
 pub fn case_zero(
     c: &Cells,
     content: &mut CaseZeroContent,
@@ -121,6 +125,7 @@ pub fn case_zero(
 ///Actualbusiness and child5 reset owners from the same completed factories.
 ///Owned subtype products MUST be supplied by the actual layout constructors;
 ///this adapter only moves them, preserving pointer aliases by address.
+#[cfg(test)]
 pub fn other_resets(
     c: &Cells,
     nodes: &mut BTreeMap<u32, super::other_child_resets::Node>,
@@ -391,119 +396,6 @@ pub fn text_owner(c: &Cells, p: u32) -> Result<Text, String> {
     })
 }
 
-///Actual initialized manager8b22cc. Font counts are the registration loader's
-///real counts for its actual0..31 slots; they cannot be guessed from a name.
-pub fn font_manager(
-    c: &Cells,
-    registered_counts: &BTreeMap<u32, u32>,
-    scratch: Vec<super::case_zero_text::ScratchByte>,
-    error: super::case_zero_text::ErrorWord,
-) -> Result<Fonts, String> {
-    use super::case_zero_text::{FontData, Group};
-    let p = c.word(0x8b22cc)?;
-    if p == 0 {
-        return Err("actual font manager8b22cc absent".into());
-    }
-    //Scratch is moved from the actual font-constructor/map-sample producer.
-    //Unwritten slots retain unknown native bytes; no zero-heap fiction.
-    if scratch.len() != 1024 {
-        return Err("actual font manager scratch span differs from native1024".into());
-    }
-    let mut fonts = BTreeMap::new();
-    for (&id, &count) in registered_counts {
-        if id >= 32 {
-            return Err("actual font registration index outside native32 slots".into());
-        }
-        let ptr = c.word(p + 0x410 + id * 4)?;
-        let mut table = count.to_le_bytes().to_vec();
-        table.extend_from_slice(c.read(ptr, count as usize * 44)?);
-        openmt2001::font::Font::parse(&table)?;
-        fonts.insert(
-            id,
-            FontData {
-                table,
-                baseline: c.word(p + 0x4b0 + id * 4)? as i32,
-                scale: c.float(p + 0x530 + id * 4)?,
-            },
-        );
-    }
-    let count = c.word(p + 0x5b0)?;
-    let offsets = c.word(p)?;
-    let bytes = c.word(p + 4)?;
-    let mut lengths = Vec::new();
-    let mut at = 0u32;
-    for i in 0..count {
-        let n = c.half(offsets + i * 2)?;
-        lengths.extend_from_slice(&n.to_le_bytes());
-        at = at
-            .checked_add(u32::from(n))
-            .ok_or("actual packed language length overflow")?;
-    }
-    let language = super::ui_text_resources::PackedLanguage::parse(
-        &lengths,
-        c.read(bytes, at as usize)?.to_vec(),
-    )?;
-    let g = p + 0x5cc;
-    let nc = c.word(g)?;
-    let nb = c.word(g + 4)?;
-    let gp = c.word(g + 8)?;
-    let op = c.word(g + 12)?;
-    let mut offsets = Vec::new();
-    for i in 0..nc {
-        offsets.push(c.word(op + i * 4)?)
-    }
-    let formatted = Group {
-        bytes: if nb == 0 {
-            Vec::new()
-        } else {
-            c.read(gp, nb as usize)?.to_vec()
-        },
-        offsets,
-        count: c.word(g + 16)?,
-    };
-    //The caller moves observed error provenance. Do not read unwritten5b4.
-    Ok(Fonts {
-        fonts,
-        language,
-        current: c.word(p + 0x5e0)?,
-        gap: c.word(p + 0x5ec)? as i32,
-        line_mode: c.byte(p + 0x5e8)?,
-        scratch,
-        formatted,
-        temporary: group(c, p + 0x5b8)?,
-        error,
-        selector: super::case_zero_text::SelectorState {
-            source_available: true,
-            cached: c.word(0x6aad08)?,
-            pending: [c.word(0x6aad00)?, c.word(0x6aad0c)?],
-            notify: c.word(p + 0x5f4)?,
-        },
-        context: c.word(p + 0x5e4)?,
-        glyph_callback: c.word(p + 0x5f0)?,
-        ready_callback: c.word(p + 0x5f8)?,
-        four_callback: c.word(p + 0x5fc)?,
-        pair: [c.word(p + 0x600)?, c.word(p + 0x604)?],
-        tail: Some(c.word(p + 0x608)?),
-    })
-}
-
-///Replace only property factory's former controls.widget(a+4b8) expression.
-///The caption storage itself was moved by other_resets into main.info_text.
-pub fn property_title(
-    c: &Cells,
-    caption: super::property_child::Caption,
-) -> Result<super::property_child::Title, String> {
-    let p = c.word(0x58e3c0 + 0x4b8)?;
-    if p == 0 {
-        return Err("actual shared report title node absent".into());
-    }
-    Ok(super::property_child::Title {
-        shown: c.byte(p + 0x1c)?,
-        caption,
-    })
-    //Projection comes from the actual typed text producer at this boundary.
-}
-
 #[cfg(test)]
 mod binding_retention_regressions {
     use super::super::{main_panel::regression_tests as fixture, other_child_resets::Node};
@@ -707,7 +599,7 @@ mod binding_retention_regressions {
                     text: fixture::text(),
                 },
             ),
-            (LIST, Node::List(fixture::list(LIST))),
+            (LIST, Node::List(Box::new(fixture::list(LIST)))),
         ]);
         (c, nodes, BTreeMap::from([(SELECTOR, fixture::selector())]))
     }

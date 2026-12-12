@@ -1,10 +1,11 @@
 //! 43cc60 /4918c0 /434120 actual bind-and-register order, not head order.
-use super::{navigation::Group, process_image::Cells, ui_graph::PanelId};
+use super::{navigation::Group, ui_graph::PanelId};
 use openmt2001::game_data::interface::PanelModels;
 #[derive(Clone, Copy, Debug)]
 pub enum Descriptor {
     Model(u8),
-    Special(u32),
+    // Preserves special static descriptor address metadata in PRIMARY table.
+    Special(#[allow(dead_code)] u32),
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Entry {
@@ -144,42 +145,6 @@ pub fn group_address(group: Group) -> u32 {
         Group::Secondary => 0x86d670,
         Group::Tertiary => 0x565b58,
     }
-}
-///43c600 insertion/promotion over the same source-owned links. Registration
-///MUST happen after each bind/layout returns, at its actual call boundary.
-pub fn promote(c: &mut Cells, group: Group, p: u32) -> Result<(), String> {
-    let g = group_address(group);
-    let head = c.word(g + 8)?;
-    if head == 0 {
-        c.set_word(g + 12, p)?;
-        c.set_word(g + 8, p)?;
-        c.set_word(p + 0x384, 0)?;
-        c.set_word(p + 0x380, 0)?;
-        return Ok(());
-    }
-    let previous = c.word(p + 0x384)?;
-    if previous != 0 {
-        let next = c.word(p + 0x380)?;
-        if next != 0 {
-            c.set_word(previous + 0x380, next)?;
-            let next = c.word(p + 0x380)?;
-            let previous = c.word(p + 0x384)?;
-            c.set_word(next + 0x384, previous)?;
-        } else {
-            c.set_word(previous + 0x380, 0)?;
-            let previous = c.word(p + 0x384)?;
-            c.set_word(g + 12, previous)?;
-        }
-    }
-    let head = c.word(g + 8)?;
-    if head != p {
-        c.set_word(head + 0x384, p)?;
-        let head = c.word(g + 8)?;
-        c.set_word(p + 0x380, head)?;
-        c.set_word(g + 8, p)?;
-        c.set_word(p + 0x384, 0)?;
-    }
-    Ok(())
 }
 /// Exact supplied model name for a descriptor; G/A share an asset name but
 /// native calls create separate bound descriptors and model copies.

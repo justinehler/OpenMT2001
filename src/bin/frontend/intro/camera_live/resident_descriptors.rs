@@ -141,11 +141,14 @@ impl Registry {
         ParticipantDescriptor::from_registered(value, self)
     }
     pub fn validate_selected(&self, value: Selected) -> Result<()> {
-        let SelectionKey::ResidentDescriptor(handle) = value.key else {
-            return Err("selection is not actual resident auxiliary origin".into());
-        };
-        self.binding(handle)?;
-        Ok(())
+        match value.key {
+            SelectionKey::ResidentDescriptor(handle) => {
+                self.binding(handle)?;
+                Ok(())
+            }
+            #[cfg(test)]
+            _ => Err("selection is not actual resident auxiliary origin".into()),
+        }
     }
     #[cfg(test)]
     pub(crate) fn identity(&self) -> (u64, u64) {

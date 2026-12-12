@@ -555,7 +555,6 @@ fn caller_process_access_keeps_divergent_cache_current_and_active_page() {
         let packets = main_panel::paint_notice(
             &mut access,
             &case_zero::Input {
-                pointer: [0; 2],
                 placement: [0.; 2],
                 tick: 0,
             },

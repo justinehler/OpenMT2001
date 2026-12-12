@@ -92,12 +92,16 @@ pub enum Event {
     Fault(String),
     Stop,
 }
+// Retained construction journal entries asserted by construction tests.
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct Journal {
     pub source: u32,
     pub node: NodeId,
     pub event: Event,
 }
+// Mirrors native Visual442600 fields; populated during construction and inspected in tests.
+#[allow(dead_code)]
 pub struct Visual {
     pub caption: Text,
     pub images: [Option<ImageId>; 5],
@@ -124,6 +128,8 @@ pub struct ListProduct {
     pub list: List<NodeId>,
     pub indicator: Option<NodeId>,
 }
+// Mirrors native Selector43f510 fields; populated during construction and inspected in tests.
+#[allow(dead_code)]
 pub struct SelectorProduct {
     pub body: [f32; 5],
     pub slider: [f32; 5],
@@ -146,6 +152,8 @@ pub enum Subtype {
     ConstructingList,
     ///Caption stays in Navigator's SAME primitive owner; this is an alias.
     Panel {
+        // Retained native caption source address metadata.
+        #[allow(dead_code)]
         caption_source: u32,
     },
     Text(Text),
@@ -153,6 +161,8 @@ pub enum Subtype {
     List3Texts(ListProduct),
     Selector2Arrows(SelectorProduct),
 }
+// Mirrors native UI node fields; populated during construction and asserted by tests.
+#[allow(dead_code)]
 pub struct Node {
     pub id: NodeId,
     pub label: Label,
@@ -174,6 +184,8 @@ pub struct Node {
     pub embedded_text_contexts24: Vec<Field<u32>>,
     pub subtype: Subtype,
 }
+// Retained construction provenance asserted by child0 construction tests.
+#[allow(dead_code)]
 pub struct ChildZero {
     pub source: u32,
     pub parent: NodeId,
@@ -190,7 +202,7 @@ struct Product {
     child2: Option<property::ChildTwo>,
     phase: MainPhase,
     owner: u64,
-    nodes: Vec<Box<Node>>,
+    nodes: Vec<Node>,
     journal: Vec<Journal>,
     root: NodeId,
     aliases: BTreeMap<u32, NodeId>,
@@ -202,7 +214,9 @@ struct Product {
     main_window: [f32; 5],
     scrollbar_width: f32,
     child0: Option<ChildZero>,
+    #[allow(dead_code)] // Asserted via static_preimage() in construction tests.
     source_static_preimage: Vec<u8>,
+    #[allow(dead_code)] // Retained preimage snapshot for child0 construction invariants.
     child0_preimage: Vec<u8>,
 }
 ///Move-only retained incomplete product. It has no path to graph/register or
@@ -210,6 +224,7 @@ struct Product {
 pub struct AwaitingOtherMainChildren {
     inner: Box<Product>,
 }
+#[cfg(test)]
 impl AwaitingOtherMainChildren {
     pub fn phase(&self) -> MainPhase {
         self.inner.phase
@@ -221,7 +236,7 @@ impl AwaitingOtherMainChildren {
         self.inner.node(id)
     }
     pub fn nodes(&self) -> impl Iterator<Item = &Node> {
-        self.inner.nodes.iter().map(Box::as_ref)
+        self.inner.nodes.iter()
     }
     pub fn journal(&self) -> &[Journal] {
         &self.inner.journal
@@ -251,9 +266,6 @@ impl AwaitingOtherMainChildren {
     pub fn mode_metadata(&self) -> &[PanelMode] {
         &self.inner.mode_metadata
     }
-    pub fn regions(&self) -> &[([f32; 5], [u32; 4])] {
-        &self.inner.regions
-    }
     pub fn main_window(&self) -> [f32; 5] {
         self.inner.main_window
     }
@@ -262,9 +274,6 @@ impl AwaitingOtherMainChildren {
     }
     pub fn static_preimage(&self) -> &[u8] {
         &self.inner.source_static_preimage
-    }
-    pub fn child0_preimage(&self) -> &[u8] {
-        &self.inner.child0_preimage
     }
     pub fn require_full_main(&self) -> Result<(), String> {
         Err("41e70b incomplete: child1+390/4055f0, child5+394/409ec0, child2+398/408da0, parent tail,43bed0/184/43c600/41eb40 remain unconstructed".into())
@@ -439,7 +448,6 @@ impl Product {
         }
         self.nodes
             .get(id.slot)
-            .map(Box::as_ref)
             .ok_or_else(|| "typed node identity not allocated".into())
     }
     fn node_mut(&mut self, id: NodeId) -> Result<&mut Node, String> {
@@ -448,7 +456,6 @@ impl Product {
         }
         self.nodes
             .get_mut(id.slot)
-            .map(Box::as_mut)
             .ok_or_else(|| "typed node identity not allocated".into())
     }
     fn allocate(
@@ -468,7 +475,7 @@ impl Product {
             Family::List3Texts | Family::SpecialList3Texts => 3,
             _ => 0,
         };
-        self.nodes.push(Box::new(Node {
+        self.nodes.push(Node {
             id,
             label,
             family,
@@ -486,7 +493,7 @@ impl Product {
             padding1e: Field::Unknown,
             embedded_text_contexts24: vec![Field::Unknown; contexts],
             subtype,
-        }));
+        });
         self.record(source, id, Event::Allocate(family));
         id
     }
@@ -917,6 +924,7 @@ impl Product {
     }
     ///43f510 vertical successful domain, including both concrete431f50
     ///arrow Visual allocations. Range/show is shared with existing Selector.
+    #[allow(clippy::too_many_arguments)]
     fn make_selector(
         &mut self,
         label: Label,

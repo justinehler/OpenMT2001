@@ -4,12 +4,10 @@
 use super::{
     super::Inspection,
     cursor::Cursor,
-    navigation::Group,
-    owned_factories::Content,
-    process_image::Cells,
-    registration,
     ui_graph::{Panel, PanelId, WidgetId, WidgetKind},
 };
+#[cfg(test)]
+use super::{navigation::Group, process_image::Cells};
 use crate::navigator::upper::{Geometry, Message, Pointer, State};
 use openmt2001::{
     native_input::{RetainedCells, StagedInput},
@@ -32,12 +30,14 @@ pub struct PanelCells {
     pub velocity_z: f32,
     pub title164: [f32; 4],
     pub caption18c: [f32; 4],
+    #[cfg(test)]
     pub caption_region340: u32,
     ///Identity/reference only. Panel.position is THE live descriptor X/Y
     ///authority used by renderer, hit, animation/layout and this controller.
     pub descriptor: Option<u32>,
     pub reference: Option<u32>,
 }
+#[cfg(test)]
 impl PanelCells {
     pub fn capture(c: &Cells, p: u32) -> Result<Self> {
         if p != 0x58cdb0 || c.word(p)? != 0x525578 {
@@ -77,47 +77,6 @@ pub struct Models {
     pub slots: BTreeMap<u32, ModelSlot>,
 }
 impl Models {
-    fn capture(c: &Cells, p: &PanelCells) -> Result<Self> {
-        let manager = c.word(0x940cb0)?;
-        let mut out = Self {
-            manager,
-            references: BTreeMap::new(),
-            slots: BTreeMap::new(),
-        };
-        if let Some(reference) = p.reference {
-            let handle = c.word(reference)?;
-            out.references.insert(reference, handle);
-            if manager != 0 {
-                let available = c.byte(
-                    manager
-                        .checked_add(0x5dc3)
-                        .and_then(|v| v.checked_add(handle))
-                        .ok_or("model availability address overflow")?,
-                )?;
-                let model = if available == 0 {
-                    None
-                } else {
-                    let index = handle
-                        .checked_sub(1)
-                        .ok_or("available model handle0 outside finite directory")?;
-                    let address = manager
-                        .checked_add(index.checked_mul(4).ok_or("model index overflow")?)
-                        .ok_or("model directory address overflow")?;
-                    let model = c.word(address)?;
-                    if model == 0 {
-                        None
-                    } else {
-                        Some((
-                            model,
-                            c.half(model.checked_add(4).ok_or("model address overflow")?)?,
-                        ))
-                    }
-                };
-                out.slots.insert(handle, ModelSlot { available, model });
-            }
-        }
-        Ok(out)
-    }
     fn frames(&self, p: &PanelCells) -> Result<u16> {
         p.descriptor
             .ok_or("F opening reached null bound descriptor")?;
@@ -155,85 +114,6 @@ pub struct Shared {
     pub override590504: Option<WidgetId>,
     pub models: Models,
     pub frame_parents: Vec<(WidgetId, Option<PanelId>)>,
-}
-fn panel_from_raw(raw: u32) -> Option<PanelId> {
-    [Group::Primary, Group::Secondary, Group::Tertiary]
-        .into_iter()
-        .flat_map(registration::entries)
-        .find(|e| e.object == raw)
-        .map(|e| e.id)
-}
-fn widget_from_raw(content: &Content, raw: u32) -> Result<WidgetId> {
-    if let Some(panel) = panel_from_raw(raw) {
-        Ok(WidgetId {
-            panel,
-            kind: WidgetKind::Panel,
-        })
-    } else {
-        content.id(raw)
-    }
-}
-impl Shared {
-    ///Move the already source-produced public native_input owner exactly
-    ///once. No constructor/refresh seeds a second mouse/keyboard/CHAR owner.
-    pub fn capture(
-        c: &Cells,
-        content: &Content,
-        input: StagedInput,
-        p: &PanelCells,
-    ) -> Result<Self> {
-        let raw = c.word(0x590504)?;
-        let override590504 = if raw == 0 {
-            None
-        } else {
-            Some(widget_from_raw(content, raw)?)
-        };
-        let mut frame_parents: Vec<(WidgetId, Option<PanelId>)> = Vec::new();
-        let all = content
-            .identities
-            .iter()
-            .map(|(&raw, &id)| (raw, id))
-            .chain(
-                [Group::Primary, Group::Secondary, Group::Tertiary]
-                    .into_iter()
-                    .flat_map(registration::entries)
-                    .map(|e| {
-                        (
-                            e.object,
-                            WidgetId {
-                                panel: e.id,
-                                kind: WidgetKind::Panel,
-                            },
-                        )
-                    }),
-            );
-        for (raw, id) in all {
-            let parent = c.word(raw + 0x24)?;
-            let parent = if parent == 0 {
-                None
-            } else {
-                Some(
-                    panel_from_raw(parent)
-                        .ok_or("actual frame-parent lacks retained panel identity")?,
-                )
-            };
-            if let Some((_, old)) = frame_parents.iter().find(|(candidate, _)| *candidate == id) {
-                if *old != parent {
-                    return Err(
-                        "one widget identity aliases inconsistent native frame-parent cells".into(),
-                    );
-                }
-            } else {
-                frame_parents.push((id, parent));
-            }
-        }
-        Ok(Self {
-            input,
-            override590504,
-            models: Models::capture(c, p)?,
-            frame_parents,
-        })
-    }
 }
 fn graph(v: &Inspection) -> Result<&super::ui_graph::UiGraphState> {
     v.ui_graph.as_ref().ok_or_else(|| "F graph absent".into())
@@ -276,6 +156,7 @@ fn contains(geometry: Geometry, rect: [f32; 4], pointer: Pointer, p: &Panel) -> 
     .contains(pointer, p.position)
 }
 ///+20 means recompute, not retain. No input/mouse-down retention policy.
+#[cfg(test)]
 pub fn slot20() -> u8 {
     1
 }
@@ -296,6 +177,7 @@ pub fn slot2c(v: &Inspection) -> Result<bool> {
     )
 }
 ///+24: after base hit, F's actual child-head proof admits panel itself.
+#[cfg(test)]
 pub fn slot24(v: &Inspection) -> Result<Option<WidgetId>> {
     if !slot2c(v)? {
         return Ok(None);
@@ -587,9 +469,6 @@ fn evaluate(mut plan: Plan, event: u32, parameter: i32, specialized: bool) -> Re
 fn prepare(v: &Inspection, event: u32, parameter: i32, specialized: bool) -> Result<Plan> {
     evaluate(Plan::from_view(v)?, event, parameter, specialized)
 }
-pub fn check_message(v: &Inspection, event: u32, parameter: i32) -> Result<()> {
-    prepare(v, event, parameter, false).map(|_| ())
-}
 pub fn message(v: &mut Inspection, event: u32, parameter: i32) -> Result<()> {
     prepare(v, event, parameter, false)?.commit(v);
     Ok(())
@@ -597,6 +476,7 @@ pub fn message(v: &mut Inspection, event: u32, parameter: i32) -> Result<()> {
 pub fn check_specialized(v: &Inspection, event: u32, parameter: i32) -> Result<()> {
     prepare(v, event, parameter, true).map(|_| ())
 }
+#[cfg(test)]
 pub fn specialized_message(v: &mut Inspection, event: u32, parameter: i32) -> Result<()> {
     prepare(v, event, parameter, true)?.commit(v);
     Ok(())

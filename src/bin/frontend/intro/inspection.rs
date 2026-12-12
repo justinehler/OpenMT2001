@@ -634,11 +634,6 @@ impl Inspection {
     pub(super) fn graph_body(&self, id: camera_live::ui_graph::PanelId) -> bool {
         self.ui_graph.as_ref().is_some_and(|graph| graph.body(id))
     }
-    pub(super) fn graph_group(&self, group: camera_live::navigation::Group) -> bool {
-        self.ui_graph
-            .as_ref()
-            .is_some_and(|graph| graph.group_enabled(group))
-    }
     pub(super) fn normal_star_detail(&self) -> Option<u8> {
         (self.result.is_none()
             && self.result_pending.is_none()
@@ -1750,20 +1745,6 @@ impl Inspection {
             }
         });
         utility_report_category(selected, blocks, self.block_information.as_ref())
-    }
-    pub(super) fn world_picking(&self) -> openmt2001::tutorial_two_interaction::State {
-        let mut picking = self
-            .live_status
-            .as_ref()
-            .map_or(Default::default(), |s| s.tutorial_interaction);
-        if self
-            .live_status
-            .as_ref()
-            .is_some_and(|s| s.tutorial_controls.picking_disabled)
-        {
-            picking.disable_all_picking();
-        }
-        picking
     }
 
     pub(super) fn world_caption_pointer(

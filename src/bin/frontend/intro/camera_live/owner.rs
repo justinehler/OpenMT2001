@@ -1,8 +1,10 @@
 //! Event-thread camera authority. No timer, wall clock, worker or render cache
 //! owns another evolving numeric record. Installation/refresh move this value.
+#[cfg(test)]
+use openmt2001::camera::bank::StrategicTransition;
 use openmt2001::camera::{
-    bank::{Bank, Capture, RawRecord, SelectedActorInput, StrategicTransition},
-    primary::{BlockInitialization, CursorRequest, FlightInput, Mode12Input, Mode13Input, Primary},
+    bank::{Bank, Capture, RawRecord},
+    primary::{CursorRequest, FlightInput, Mode12Input, Mode13Input, Primary},
 };
 use openmt2001::x87::portable_trig::PortableTrig;
 
@@ -84,6 +86,7 @@ impl Owner {
             property_failure: None,
         }
     }
+    #[cfg(test)]
     pub fn install_ui_selection(
         &mut self,
         value: super::ui_selection::SelectionState,
@@ -123,6 +126,7 @@ impl Owner {
             ) {
                 self.resident_descriptors()?.validate_selected(selected)?;
             }
+            #[cfg(test)]
             if matches!(
                 selected.key,
                 super::ui_selection::SelectionKey::PropertyDescriptor(_)
@@ -156,6 +160,7 @@ impl Owner {
     pub fn published_ui_selected(&self) -> Result<Option<super::ui_selection::Selected>, String> {
         self.validate_ui_selected(self.ui_selection()?.published)
     }
+    #[cfg(test)]
     pub fn transient_ui_selected(&self) -> Result<Option<super::ui_selection::Selected>, String> {
         self.validate_ui_selected(self.ui_selection()?.transient)
     }
@@ -205,6 +210,7 @@ impl Owner {
     }
     /// Move the ONE actual pool into this SAME process owner once. This does
     /// not construct a pool from defaults or copy Content.selected/Scene.
+    #[cfg(test)]
     pub fn install_property_descriptors(
         &mut self,
         pool: super::property_descriptors::Pool,
@@ -320,6 +326,7 @@ impl Owner {
             self.property_failure = Some(error);
         }
     }
+    #[cfg(test)]
     pub fn property_descriptors(&self) -> Result<&super::property_descriptors::Pool, String> {
         if let Some(error) = &self.property_failure {
             return Err(error.clone());
@@ -328,6 +335,7 @@ impl Owner {
             .as_ref()
             .ok_or_else(|| "actual property pool not installed".into())
     }
+    #[cfg(test)]
     pub fn property_descriptors_mut(
         &mut self,
     ) -> Result<&mut super::property_descriptors::Pool, String> {
@@ -338,6 +346,7 @@ impl Owner {
             .as_mut()
             .ok_or_else(|| "actual property pool not installed".into())
     }
+    #[cfg(test)]
     pub fn property_lookup_current(&mut self, index: i32) -> Result<(), String> {
         if let Some(error) = &self.property_failure {
             return Err(error.clone());
@@ -352,6 +361,7 @@ impl Owner {
             .ok_or("actual selection not installed")?;
         pool.lookup_publish_current(selection, index)
     }
+    #[cfg(test)]
     pub fn property_lookup_transient(&mut self, index: i32) -> Result<(), String> {
         if let Some(error) = &self.property_failure {
             return Err(error.clone());
@@ -366,23 +376,6 @@ impl Owner {
             .ok_or("actual selection not installed")?;
         pool.lookup_publish_transient(selection, index)
     }
-    pub fn property_current_camera(
-        &self,
-        input: &crate::navigator::upper::Inputs,
-        model: &super::property_descriptors::PavementModel,
-        assets: &crate::selection::Assets,
-        height: u32,
-        radius: u32,
-    ) -> Result<BlockInitialization, String> {
-        self.property_descriptors()?.current_camera_from_protected(
-            self.ui_selection()?,
-            input,
-            model,
-            assets,
-            height,
-            radius,
-        )
-    }
     ///43d108 direct logic eye93af64/6c and yaw93afdc (primary base93af60).
     ///Read after actual43d290 focus/material consumers; never infer yaw.
     pub fn upper_logic_words(&self) -> ([u32; 2], u32) {
@@ -392,6 +385,7 @@ impl Owner {
     }
     /// Central4ba8f7..902 source target words, primary+34/+38/+3c.
     /// This is a live raw read, distinct from current eye or sampled pose.
+    #[cfg(test)]
     pub(super) fn continuation_target_word(&self, axis: usize) -> Result<u32, String> {
         if axis >= 3 {
             return Err("central target axis outside source domain".into());
@@ -410,6 +404,7 @@ impl Owner {
     pub fn kind(&self) -> u32 {
         self.bank.primary_kind()
     }
+    #[cfg(test)]
     pub fn kind_dirty(&self) -> u8 {
         self.kind_dirty
     }
@@ -541,19 +536,7 @@ impl Owner {
     pub fn immediate(&mut self, eye: [u32; 3]) -> Result<(), String> {
         self.bank.set_immediate_words(eye).map_err(str::to_owned)
     }
-    pub fn initialize_block(&mut self, input: BlockInitialization) -> Result<(), String> {
-        self.bank
-            .try_update_primary(|raw| {
-                *raw = Primary::initialize_block_words(*raw, input, &mut PortableTrig)?;
-                Ok::<_, &'static str>(())
-            })
-            .map_err(str::to_owned)
-    }
-    pub fn initialize_actor(&mut self, input: SelectedActorInput) -> Result<(), String> {
-        self.bank
-            .initialize_selected_actor(input, &mut PortableTrig)
-            .map_err(str::to_owned)
-    }
+    #[cfg(test)]
     pub fn strategic_after_ui_clear(&mut self) -> StrategicTransition {
         self.bank.strategic_after_ui_clear(&mut self.kind_dirty)
     }

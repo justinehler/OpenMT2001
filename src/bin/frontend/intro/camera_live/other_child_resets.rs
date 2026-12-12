@@ -1,18 +1,25 @@
 //! Required suffixes of41eb40, independent of selected mode0:
 //!409d20 child2 with actual590f60 null,409f00 child5 +24=0.
 //!This does NOT install child2/5 enter/activate/full business operations.
+#[cfg(test)]
 use super::case_zero::List;
+#[cfg(test)]
 use super::case_zero_text::{Fonts, Text};
+#[cfg(test)]
+use super::owner::Owner;
+#[cfg(test)]
 use super::property_child::{Caption, Selector, Title, Widget};
-use super::{owner::Owner, ui_selection::Selected};
+#[cfg(test)]
 use std::collections::BTreeMap;
 
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub enum Node {
     Visual(Widget),
-    List(List),
+    List(Box<List>),
     Text { shown: u8, text: Text },
 }
+#[cfg(test)]
 impl Node {
     fn hide(&mut self) {
         match self {
@@ -39,6 +46,7 @@ impl Node {
         }
     }
 }
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub struct LinkedSelector {
     pub owner: Selector,
@@ -87,6 +95,7 @@ impl Currency {
         Ok(out)
     }
 }
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub struct Business {
     ///Actual pointer fields retained by offset; multiple offsets may name
@@ -102,6 +111,7 @@ pub struct Business {
     pub cacheb4: u32,
     pub currency: Currency,
 }
+#[cfg(test)]
 struct Parts<'a> {
     controls: &'a mut [Widget; 6],
     infos: &'a mut [Widget; 5],
@@ -111,6 +121,7 @@ struct Parts<'a> {
     expanded: u8,
     pending: u8,
 }
+#[cfg(test)]
 impl Business {
     fn pointer(&self, offset: u32) -> Result<u32, String> {
         self.pointers
@@ -126,13 +137,6 @@ impl Business {
         self.nodes
             .get_mut(&p)
             .ok_or_else(|| format!("business actual subtype{p:08x} not bound"))
-    }
-    fn hide(&mut self, offset: u32, optional: bool) -> Result<(), String> {
-        if optional && self.pointer(offset)? == 0 {
-            return Ok(());
-        }
-        self.node(offset)?.hide();
-        Ok(())
     }
     fn selector_hide(&mut self) -> Result<(), String> {
         let Some(mut selector) = self.selector.take() else {
@@ -215,12 +219,14 @@ impl Business {
         })
     }
 }
+#[cfg(test)]
 fn check_null(owner: &Owner) -> Result<(), String> {
     if owner.ui_selection()?.selected_building.is_some() {
         return Err("business409d20 selected590f60 branch unsupported".into());
     }
     Ok(())
 }
+#[cfg(test)]
 pub(super) fn business_owned(
     view: &mut super::main_panel::Prospective,
     owner: &Owner,
@@ -240,78 +246,10 @@ pub(super) fn business_owned(
         pending: m.transition_pending,
     })
 }
-pub fn business_check(
-    view: &impl super::main_panel::Access,
-    owner: &Owner,
-    current: Option<Selected>,
-) -> Result<(), String> {
-    let mut plan = super::main_panel::Prospective::capture(view, current)?;
-    business_owned(&mut plan, owner)
-}
-pub fn business_reset(
-    view: &mut impl super::main_panel::Access,
-    owner: &mut Owner,
-) -> Result<(), String> {
-    let current = owner.ui_selection()?.current;
-    super::main_panel::transact(view, current, |p| business_owned(p, owner))
-}
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub struct Five {
     pub state24: u32,
-}
-pub fn five_check(
-    view: &impl super::main_panel::Access,
-    _: &Owner,
-    _: Option<Selected>,
-) -> Result<(), String> {
-    let _ = view.main()?;
-    Ok(())
-}
-pub fn five_reset(view: &mut impl super::main_panel::Access, _: &mut Owner) -> Result<(), String> {
-    if let Some(five) = &mut view.main_mut()?.five_reset {
-        five.state24 = 0;
-    }
-    Ok(())
-}
-pub fn business_step() -> super::main_panel::Step {
-    super::main_panel::Step {
-        check: process_business_check,
-        apply: process_business_reset,
-    }
-}
-pub fn five_step() -> super::main_panel::Step {
-    super::main_panel::Step {
-        check: process_five_check,
-        apply: process_five_reset,
-    }
-}
-
-//Concrete stored callback ABI; forwards once to the same finite owned transaction.
-fn process_business_check(
-    view: &super::main_panel::ProcessTextAccess<'_>,
-    owner: &Owner,
-    current: Option<Selected>,
-) -> Result<(), String> {
-    business_check(view, owner, current)
-}
-fn process_business_reset(
-    view: &mut super::main_panel::ProcessTextAccess<'_>,
-    owner: &mut Owner,
-) -> Result<(), String> {
-    business_reset(view, owner)
-}
-fn process_five_check(
-    view: &super::main_panel::ProcessTextAccess<'_>,
-    owner: &Owner,
-    current: Option<Selected>,
-) -> Result<(), String> {
-    five_check(view, owner, current)
-}
-fn process_five_reset(
-    view: &mut super::main_panel::ProcessTextAccess<'_>,
-    owner: &mut Owner,
-) -> Result<(), String> {
-    five_reset(view, owner)
 }
 
 ///Common409d20/408a50/407890 finite null-590f60 algorithm. Both adapters
@@ -384,10 +322,12 @@ pub(super) fn null_reset(v: &mut impl NullReset) -> Result<(), String> {
     v.info_visibility()?;
     v.mode_zero()
 }
+#[cfg(test)]
 struct LegacyNull<'a, 'b> {
     business: &'a mut Business,
     parts: &'a mut Parts<'b>,
 }
+#[cfg(test)]
 impl NullReset for LegacyNull<'_, '_> {
     fn scalar(&mut self, o: u32, v: u32, byte: bool) -> Result<(), String> {
         match (o, byte) {

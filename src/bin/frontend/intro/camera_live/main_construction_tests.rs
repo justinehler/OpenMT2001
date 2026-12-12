@@ -13,7 +13,6 @@ fn path(key: &str) -> PathBuf {
 }
 struct Inputs {
     exe: Vec<u8>,
-    directory: Vec<u8>,
     archive: Vec<u8>,
     index: ArchiveIndex,
     installer: PathBuf,
@@ -27,7 +26,6 @@ impl Inputs {
         let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
         Self {
             exe,
-            directory,
             archive,
             index,
             installer: path("OPENMT2001_INSTALLER"),

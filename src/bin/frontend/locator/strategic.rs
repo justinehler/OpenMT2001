@@ -78,6 +78,7 @@ pub enum EnabledBufferProvenance {
 ///Only the final430a70 operation; earlier row rebuilding and later show/event11
 ///work are not elided. The existing one-selected-row representation is retained.
 ///Disabled/known-negative skip and all errors leave selection/effects untouched.
+#[allow(clippy::too_many_arguments)]
 fn update_commodity_selection(
     rows: &[ListRow],
     requested: u32,
@@ -996,6 +997,7 @@ impl Locator {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn move_strategic_from(&mut self, old: &mut Self) -> Result<(), String> {
         if self.strategic_state.is_some() {
             return Err("Scene refresh constructed replacement C lifecycle".into());
@@ -1013,13 +1015,7 @@ impl Locator {
         }
         Ok(())
     }
-    pub(crate) fn refresh_strategic_from(
-        &mut self,
-        old: &mut Self,
-        scene: &openmt2001::render_scene::Scene,
-    ) -> Result<(), String> {
-        self.refresh_strategic_buildings_from(old, &scene.inspection_buildings)
-    }
+    #[cfg(test)]
     fn refresh_strategic_buildings_from(
         &mut self,
         old: &mut Self,
@@ -1356,12 +1352,14 @@ impl Prior {
 pub mod selector_boundary_tests {
     use super::*;
     use crate::compatibility::Mode;
+    #[cfg(test)]
     fn normal(path: NormalAllocationPath) -> EnabledBufferProvenance {
         EnabledBufferProvenance::NormalLive(
             NormalLiveEnabledBuffer::from_live_unadjusted_684_allocation(0x940a38, 4, 16, path)
                 .unwrap(),
         )
     }
+    #[cfg(test)]
     fn existing_effects() -> Effects {
         Effects {
             close: true,
@@ -1371,6 +1369,7 @@ pub mod selector_boundary_tests {
             report_mode: Some(4),
         }
     }
+    #[cfg(test)]
     fn unchanged(e: &Effects) {
         assert!(e.close);
         assert!(!e.clear_current);

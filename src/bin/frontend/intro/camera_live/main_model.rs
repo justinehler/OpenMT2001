@@ -1,8 +1,9 @@
 //! Concrete41fae0/41fc60 model/overlay lifecycle over supplied actual mesh.
 //!43b5f0 prepare changes target/seeking and bounds; never snaps current frame.
 use super::main_panel::Access;
-use super::{owner::Owner, ui_selection::Selected};
-use openmt2001::{game_data::interface::PANEL_LAYOUT, mesh::CachedMesh, pe::PeImage};
+use super::owner::Owner;
+#[cfg(test)]
+use super::ui_selection::Selected;
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub parent: [f32; 4],
@@ -13,114 +14,6 @@ pub struct Frame {
 #[derive(Clone, Debug)]
 pub struct Geometry {
     pub frames: Vec<Frame>,
-}
-fn part_bounds(
-    mesh: &CachedMesh<'_>,
-    positions: &[[f32; 3]],
-    part: usize,
-) -> Result<[f32; 4], String> {
-    let part = mesh
-        .parts
-        .get(part)
-        .ok_or("actual A region part outside bound mesh")?;
-    //Native starts these extrema even with an empty index list.
-    let mut b = [99999f32, 99999f32, -99999f32, -99999f32];
-    for index in part.vertex_indices() {
-        let p = positions
-            .get(index)
-            .ok_or("A region vertex outside actual mesh")?;
-        if !p[0].is_finite() || !p[1].is_finite() {
-            return Err("unsupported nonfinite A model geometry".into());
-        }
-        if p[0] < b[0] {
-            b[0] = p[0];
-        }
-        if p[0] > b[2] {
-            b[2] = p[0];
-        }
-        //Native negates the winning Y AFTER choosing extrema.
-        if p[1] > -b[1] {
-            b[1] = -p[1];
-        }
-        if p[1] < -b[3] {
-            b[3] = -p[1];
-        }
-    }
-    Ok(b)
-}
-impl Geometry {
-    /// main/caption are actual bound native part ids, not name ordinals. The
-    /// toggle name is the supplied panel layout's overlay name. Missing named
-    /// toggle is native zero-extent+0.5; missing bound regions retain cells.
-    pub fn from_mesh(
-        mesh: &CachedMesh<'_>,
-        main: Option<usize>,
-        caption: Option<usize>,
-        image: &PeImage<'_>,
-    ) -> Result<Self, String> {
-        let layout = image
-            .game_data()?
-            .get(PANEL_LAYOUT)
-            .map_err(|e| e.to_string())?;
-        let desired = layout.names.overlay.as_slice();
-        let mut toggle = None;
-        for record in mesh.opaque_records_35.as_chunks::<35>().0 {
-            let end = record[..33]
-                .iter()
-                .position(|&b| b == 0)
-                .ok_or("A bound region name unterminated")?;
-            let upper: Vec<_> = record[..end].iter().map(u8::to_ascii_uppercase).collect();
-            if upper == desired {
-                toggle = Some(usize::from(record[33]));
-                break;
-            }
-        }
-        let mut frames = Vec::with_capacity(mesh.frames);
-        for frame in 0..mesh.frames {
-            let positions = mesh.positions(frame)?;
-            //43b5f0 visits every vertex and has a distinct max/min ordering.
-            let mut parent = [99999f32, 99999f32, -99999f32, -99999f32];
-            for p in &positions {
-                if !p[0].is_finite() || !p[1].is_finite() {
-                    return Err("unsupported nonfinite A parent vertex".into());
-                }
-                if p[0] < parent[0] {
-                    parent[0] = p[0];
-                }
-                if p[0] > parent[2] {
-                    parent[2] = p[0];
-                }
-                if p[1] > -parent[1] {
-                    parent[1] = -p[1];
-                }
-                if p[1] < -parent[3] {
-                    parent[3] = -p[1];
-                }
-            }
-            let main = main
-                .map(|part| part_bounds(mesh, &positions, part))
-                .transpose()?;
-            let caption = caption
-                .map(|part| part_bounds(mesh, &positions, part))
-                .transpose()?;
-            let toggle = if let Some(part) = toggle {
-                let [l, t, r, b] = part_bounds(mesh, &positions, part)?;
-                [l, t, r, b, 0.5]
-            } else {
-                [0., 0., 0., 0., 0.5]
-            };
-            frames.push(Frame {
-                parent,
-                main,
-                caption,
-                toggle,
-            });
-        }
-        if frames.is_empty() {
-            return Err("A bound model has no actual frames".into());
-        }
-        Ok(Self { frames })
-    }
 }
 #[derive(Clone, Debug)]
 pub struct State {
@@ -141,9 +34,6 @@ fn main(view: &impl Access) -> Result<&super::main_panel::State, String> {
 }
 fn main_mut(view: &mut impl Access) -> Result<&mut super::main_panel::State, String> {
     view.main_mut()
-}
-fn recognized(mode: u32) -> bool {
-    matches!(mode, 0 | 1 | 2 | 5)
 }
 pub fn check_prepare(view: &impl Access, frames: u32) -> Result<(), String> {
     let p = view.panel()?;
@@ -201,6 +91,7 @@ fn check_overlay(view: &impl Access) -> Result<(), String> {
 }
 /// Preflight the MODE THAT WILL BE LIVE after41f290 stores requested. The
 /// older generic Step.check saw the old mode here and could miss child1 exit.
+#[cfg(test)]
 pub fn check_for(
     view: &impl Access,
     mode: u32,
@@ -212,6 +103,7 @@ pub fn check_for(
     plan.main.mode = mode;
     refresh_owned(&mut plan, owner)
 }
+#[cfg(test)]
 pub fn check(
     view: &impl super::main_panel::Access,
     owner: &Owner,
@@ -235,6 +127,7 @@ fn overlay(view: &mut impl Access, open: bool) -> Result<(), String> {
     m.overlay_animation = if open { 2 } else { 1 };
     Ok(())
 }
+#[cfg(test)]
 pub fn refresh(view: &mut impl Access, owner: &mut Owner) -> Result<(), String> {
     let current = owner.current_ui_selected()?;
     super::main_panel::transact(view, current, |plan| refresh_owned(plan, owner))
@@ -253,6 +146,7 @@ pub fn ensure_expanded(view: &mut impl Access, _: &Owner) -> Result<(), String> 
 }
 /// Same finite refresh as the live model, with child exits bound to actual
 /// owned child0/1 algorithms instead of invoking arbitrary callbacks.
+#[cfg(test)]
 pub(super) fn refresh_owned(
     view: &mut super::main_panel::Prospective,
     owner: &Owner,
@@ -279,6 +173,7 @@ pub(super) fn refresh_owned(
     overlay(view, false)?;
     prepare(view, 1)
 }
+#[cfg(test)]
 pub fn step() -> super::main_panel::Step {
     super::main_panel::Step {
         check: process_check,
@@ -287,6 +182,7 @@ pub fn step() -> super::main_panel::Step {
 }
 
 //Concrete stored callback ABI; forwards once to the same finite owned transaction.
+#[cfg(test)]
 fn process_check(
     view: &super::main_panel::ProcessTextAccess<'_>,
     owner: &Owner,
@@ -294,6 +190,7 @@ fn process_check(
 ) -> Result<(), String> {
     check(view, owner, current)
 }
+#[cfg(test)]
 fn process_refresh(
     view: &mut super::main_panel::ProcessTextAccess<'_>,
     owner: &mut Owner,

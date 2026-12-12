@@ -527,7 +527,7 @@ impl Intro {
                         };
                         // Borrow distinct production fields so the exact
                         // GPU-independent transaction also serves the tests.
-                        let mut old = refresh::Owners {
+                        let old = refresh::Owners {
                             locator: &mut previous.locator, adjustment: &mut previous.adjustment,
                             graph: &mut previous.ui_graph, ui: &mut previous.camera_ui,
                             navigation: &mut previous.camera_navigation, focus: &mut previous.camera_focus,
@@ -549,7 +549,7 @@ impl Intro {
                             icon_tooltip_dwell: &mut view.icon_tooltip_dwell,
                             city_click: &mut view.city_click,
                         };
-                        Some(refresh::prepare(&mut old, &mut next, inputs,
+                        Some(refresh::prepare(&old, &mut next, inputs,
                             menu.adjustment_assets(), &mut self.refresh_retry)?)
                     } else { None };
                     if let Some(initial) = camera_initial {
@@ -771,20 +771,18 @@ impl Intro {
                                     ));
                             }
                             self.refresh_retry.complete();
-                            if !refreshing && view.camera_producer.is_some() {
-                                if let Some(sender) = &view._fresh_session {
-                                    let (reply, result) = mpsc::channel();
-                                    if let Err(error) = sender.stall_send(
-                                        FreshRequest::UiCameraReady { reply },
-                                        openmt2001::stall_site!("channel send"),
-                                    ) {
-                                        view.camera_producer
-                                            .as_mut()
-                                            .expect("attached producer")
-                                            .invalidate(error.to_string());
-                                    }
-                                    view.camera_ready = Some(result);
+                            if !refreshing
+                                && let Some(producer) = view.camera_producer.as_mut()
+                                && let Some(sender) = &view._fresh_session
+                            {
+                                let (reply, result) = mpsc::channel();
+                                if let Err(error) = sender.stall_send(
+                                    FreshRequest::UiCameraReady { reply },
+                                    openmt2001::stall_site!("channel send"),
+                                ) {
+                                    producer.invalidate(error.to_string());
                                 }
+                                view.camera_ready = Some(result);
                             }
                             if !refreshing {
                                 if let Some(process) = &self.process_frontend {

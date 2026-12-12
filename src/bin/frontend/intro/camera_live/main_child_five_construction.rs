@@ -6,6 +6,8 @@ const FIVE: u32 = 0x5608e8;
 ///The full owner, distinct from the finite reset's state24 projection. The
 ///three embedded Texts and all retained rows live in the SAME arena's list.
 ///Known(None) records genuinely NULL arguments, never missing allocation.
+// Retained construction provenance asserted by child5 construction tests.
+#[allow(dead_code)]
 pub struct ChildFive {
     pub source: u32,
     pub parent: NodeId,
@@ -37,9 +39,11 @@ impl Deref for AwaitingChild2 {
     }
 }
 impl AwaitingChild2 {
+    #[cfg(test)]
     pub fn phase(&self) -> MainPhase {
         self.prefix.phase()
     }
+    #[cfg(test)]
     pub fn child5(&self) -> &ChildFive {
         self.prefix
             .prefix
@@ -48,10 +52,12 @@ impl AwaitingChild2 {
             .as_ref()
             .expect("successful409ec0 owns child5")
     }
+    #[cfg(test)]
     pub fn require_full_main(&self) -> Result<(), String> {
         Err("41e73f incomplete: child2+398/408da0, parent tail/switch1,43bed0,184,43c600 and41eb40 remain".into())
     }
     ///409f00 does not clear rows or invoke42f510. No font/image/model access.
+    #[cfg(test)]
     pub fn reset_child5(&mut self, p: &mut Primitives) -> Result<(), String> {
         let product = &mut self.prefix.prefix.inner;
         if product.phase != MainPhase::AwaitingChild2 || product.child5.is_none() {

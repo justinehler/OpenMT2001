@@ -28,13 +28,6 @@ pub trait Provider {
     }
     fn continuation_byte(&mut self, v: &mut Inspection, o: &mut Owner, cell: Byte) -> Result<u8>;
     fn continuation_word(&mut self, v: &mut Inspection, o: &mut Owner, cell: Word) -> Result<u32>;
-    fn continuation_write_word(
-        &mut self,
-        v: &mut Inspection,
-        o: &mut Owner,
-        cell: Word,
-        value: u32,
-    ) -> Result<()>;
     fn continuation_quit(&mut self, v: &mut Inspection, o: &mut Owner) -> Result<()>;
     fn continuation_busy48dbf0(&mut self, v: &mut Inspection, o: &mut Owner) -> Result<u8>;
     fn continuation_receiver(&mut self, v: &mut Inspection, o: &mut Owner) -> Result<Receiver>;
@@ -472,36 +465,11 @@ impl<'a, 'operation> SessionPort<'a, 'operation> {
     pub fn quit93442c(&mut self) -> Result<()> {
         self.completed(crate::live_host::camera_bridge::SessionCall::Quit93442c)
     }
-    pub fn source_effect(&mut self, effect: Effect) -> Result<()> {
-        use crate::live_host::camera_bridge::{MissingFamily as M, SessionCall};
-        let call = match effect {
-            Effect::Media4b9210 => SessionCall::Media4b9210,
-            Effect::Sequence4b1980 => SessionCall::Sequence4b1980,
-            Effect::Graph4baf10 => SessionCall::Missing(M::Graph),
-            Effect::Menu491720 => SessionCall::Missing(M::Menu),
-            Effect::Pause43e5f0 => SessionCall::Missing(M::Pause43e5f0),
-            Effect::DebugCommand4ba9f0_450490 => SessionCall::Missing(M::DebugCommand),
-            Effect::Participant481a50(_) => {
-                return Err(
-                    "resident481a50 requires SAME Owner binding; use resident_effect".into(),
-                );
-            }
-            Effect::Capture458af0Zero => SessionCall::Missing(M::Screenshot),
-            Effect::Selection4c3a20Zero => SessionCall::Missing(M::Selection),
-            Effect::Action4c3b80 => SessionCall::Missing(M::Action),
-            Effect::Script4bc9d0Map | Effect::Script4d62b0MapOne => SessionCall::Missing(M::Script),
-            _ => return Err("UI/Owner effect must use SAME actual owner".into()),
-        };
-        self.completed(call)
-    }
     fn completed(&mut self, call: crate::live_host::camera_bridge::SessionCall) -> Result<()> {
         match self.services.call(call).map_err(|e| e.to_string())? {
             crate::live_host::camera_bridge::SessionReply::Completed => Ok(()),
             _ => Err("process completion reply mismatch".into()),
         }
-    }
-    pub fn busy48dbf0(&mut self) -> Result<u8> {
-        self.services.busy48dbf0().map_err(|e| e.to_string())
     }
     // Pause43e5f0 is deliberately NOT mapped to pause4bac90. Its actual graph/
     // menu/toggle ordering has not been joined. Real callers of the established

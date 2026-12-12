@@ -18,8 +18,9 @@ use std::{collections::VecDeque, sync::mpsc};
 /// choices. Caller must supply their actual values; no Default or mode guess.
 #[derive(Clone, Copy)]
 pub struct Globals {
-    pub legacy_yaw: bool,           // 8b23c3
-    pub low_height: bool,           // standalone fixture snapshot only; production reads process
+    pub legacy_yaw: bool, // 8b23c3
+    #[cfg(test)]
+    pub low_height: bool, // standalone fixture snapshot only; production reads process
     pub force_default_cursor: bool, // 8b22d8 && 8b22dc && !86d675
 }
 
@@ -35,8 +36,11 @@ impl Globals {
         policy: OriginalGraphicsPolicy,
         force_default_cursor: bool,
     ) -> Self {
+        #[cfg(not(test))]
+        let _ = policy;
         Self {
             legacy_yaw: false,
+            #[cfg(test)]
             low_height: matches!(policy, OriginalGraphicsPolicy::NormalD3d),
             force_default_cursor,
         }
@@ -59,17 +63,8 @@ pub struct State {
 /// Only this FIFO or an ordered Operation::Apply may mutate Owner. GUI event
 /// handlers enqueue intents; they never borrow Owner while Host logic runs.
 pub enum Intent {
+    #[cfg(test)]
     Navigation,
-    /// Original selection/script prelude must already be completed at its
-    /// proper producer boundary. This is the explicit camera suffix only.
-    BlockCameraSuffix {
-        category_id: u32,
-        caller: super::selection::BlockCaller,
-    },
-    /// No dynamic record is smuggled in from an earlier render snapshot.
-    SelectBusiness {
-        business_slot: u32,
-    },
     /// A by-value raw camera cut, not a camera/world atomic save barrier.
     CaptureSave {
         reply: mpsc::Sender<Result<Capture, String>>,
@@ -99,16 +94,16 @@ impl State {
     /// A stopped Host cannot issue another CentralTail. Complete all queued
     /// save replies here without dispatch, sample, or raw-record fallback.
     pub fn reject_save_captures(&mut self, reason: &str) {
-        self.intents.retain(|intent| {
-            if let Intent::CaptureSave { reply } = intent {
+        self.intents.retain(|intent| match intent {
+            Intent::CaptureSave { reply } => {
                 let _ = reply.stall_send(
                     Err(reason.to_owned()),
                     openmt2001::stall_site!("channel send"),
                 );
                 false
-            } else {
-                true
             }
+            #[cfg(test)]
+            Intent::Navigation => true,
         });
         for (reply, _) in self.captured_saves.drain(..) {
             let _ = reply.stall_send(
@@ -156,18 +151,20 @@ impl State {
 /// functions or the route errors. They MUST NOT send a FreshRequest, wait on
 /// a worker, mutate a clock, or stage scheduler effects during Apply.
 /// No function is installed here under an invented successful default.
+pub type PrimaryClearJoin = fn(&mut Inspection, &mut Assets, &mut Owner) -> Result<(), String>;
+pub type NavigationJoin = fn(
+    &mut Inspection,
+    &mut super::ui_text_resources::UiTextResources,
+    NavigationUi,
+    &mut Owner,
+) -> Result<(), String>;
+pub type TutorialJoin =
+    fn(&mut Inspection, &mut Assets, NativeOperation, &mut Owner) -> Result<(), String>;
+
 pub struct UiJoins {
-    pub primary_clear: Option<fn(&mut Inspection, &mut Assets, &mut Owner) -> Result<(), String>>,
-    pub navigation: Option<
-        fn(
-            &mut Inspection,
-            &mut super::ui_text_resources::UiTextResources,
-            NavigationUi,
-            &mut Owner,
-        ) -> Result<(), String>,
-    >,
-    pub tutorial:
-        Option<fn(&mut Inspection, &mut Assets, NativeOperation, &mut Owner) -> Result<(), String>>,
+    pub primary_clear: Option<PrimaryClearJoin>,
+    pub navigation: Option<NavigationJoin>,
+    pub tutorial: Option<TutorialJoin>,
 }
 pub enum NavigationUi {
     /// Hide G/H/B, enable A and save visibility before the camera setters.
@@ -182,6 +179,7 @@ pub enum NavigationUi {
 #[derive(Clone, Copy)]
 pub enum SoundBoundary {
     /// Kept for callers which do not require a listener boundary.
+    #[cfg(test)]
     Existing2d,
     RequireOriginalListener,
 }
@@ -235,6 +233,7 @@ impl<'a> UiContext<'a> {
     /// Run inside CentralTail processing before input, camera callback and
     /// common completion. Intents retain their event order.
     pub fn pre_camera(&mut self, owner: &mut Owner, admission: &Admission) -> Result<(), String> {
+        #[cfg(test)]
         use super::endpoint::Context;
         if let Some(error) = &self.state().upper_input_error {
             return Err(error.clone());
@@ -250,28 +249,9 @@ impl<'a> UiContext<'a> {
         }
         while let Some(intent) = self.state().intents.pop_front() {
             match intent {
+                #[cfg(test)]
                 Intent::Navigation => {
                     self.navigate(owner)?;
-                }
-                Intent::BlockCameraSuffix {
-                    category_id,
-                    caller,
-                } => {
-                    super::selection::initialize_block(
-                        owner,
-                        &self.assets.selection,
-                        category_id,
-                        caller,
-                    )?;
-                    self.view.strategic = false;
-                    self.view.return_camera = None;
-                    self.view.title_state = None;
-                    self.view.reframe_pending = true;
-                }
-                Intent::SelectBusiness { business_slot } => {
-                    return Err(format!(
-                        "Queued business {business_slot} requires an ordered current producer payload; worker query/Scene fallback forbidden"
-                    ));
                 }
                 Intent::CaptureSave { reply } => {
                     // No sampling, view projection or worker command. Delay
@@ -627,11 +607,15 @@ impl super::endpoint::Context for UiContext<'_> {
             );
         }
         for intent in state.intents.drain(..) {
-            if let Intent::CaptureSave { reply } = intent {
-                let _ = reply.stall_send(
-                    Err("Camera boundary failed before queued save cut".into()),
-                    openmt2001::stall_site!("channel send"),
-                );
+            match intent {
+                Intent::CaptureSave { reply } => {
+                    let _ = reply.stall_send(
+                        Err("Camera boundary failed before queued save cut".into()),
+                        openmt2001::stall_site!("channel send"),
+                    );
+                }
+                #[cfg(test)]
+                Intent::Navigation => {}
             }
         }
     }

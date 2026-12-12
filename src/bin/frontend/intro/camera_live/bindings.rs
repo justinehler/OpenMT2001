@@ -5,37 +5,7 @@ use super::{
     context::UiJoins,
     navigation,
     owner::Owner,
-    ui_graph::{self, UiGraphState},
-    ui_selection::SelectionState,
 };
-pub struct ModeValues {
-    pub mode: i32,
-    pub shadow: i32,
-    pub previous: i32,
-    pub saved: [u8; 3],
-}
-pub fn install(
-    view: &mut Inspection,
-    owner: &mut Owner,
-    mut graph: UiGraphState,
-    values: ModeValues,
-    selection: SelectionState,
-) -> Result<(), String> {
-    if view.ui_graph.is_some() || view.camera_navigation.is_some() {
-        return Err("UI graph installation would replace retained process state".into());
-    }
-    super::strategic_panel::install(&mut graph.families);
-    owner.install_ui_selection(selection)?;
-    view.ui_graph = Some(graph);
-    view.camera_navigation = Some(navigation::State::new(
-        values.mode,
-        values.shadow,
-        values.previous,
-        values.saved,
-        Some(ui_graph::consumers()),
-    ));
-    Ok(())
-}
 pub type Tutorial = fn(
     &mut Inspection,
     &mut Assets,

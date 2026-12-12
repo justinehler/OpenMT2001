@@ -4,13 +4,6 @@ use openmt2001::camera::{bank::SelectedActorInput, primary::BlockInitialization}
 
 pub use openmt2001::camera::script_api::SelectedBuilding;
 
-/// Ordinary selection does not reset yaw. Only the strategic double-click
-/// 4c3c24 caller adds ResetYaw before the SAME block initializer.
-pub enum BlockCaller {
-    SelectionDispatch,
-    StrategicDoubleClick,
-}
-
 pub fn block(
     assets: &crate::selection::Assets,
     category_id: u32,
@@ -55,38 +48,4 @@ pub fn actor(
         entrance: selected.entrance_words.map(f32::from_bits),
         auto_rotate,
     })
-}
-
-/// Camera suffix only, AFTER the producer has completed the applicable
-/// Picked3D/selection/UI prelude and reloaded the resulting selected actor.
-pub fn initialize_block(
-    owner: &mut Owner,
-    assets: &crate::selection::Assets,
-    category_id: u32,
-    caller: BlockCaller,
-) -> Result<(), String> {
-    let input = block(
-        assets,
-        category_id,
-        openmt2001::gameplay_values::camera::BLOCK_CAMERA_HEIGHT.to_bits(),
-        openmt2001::gameplay_values::camera::BLOCK_CAMERA_RADIUS.to_bits(),
-    )?;
-    if matches!(caller, BlockCaller::StrategicDoubleClick) {
-        owner.reset_yaw();
-    }
-    owner.initialize_block(input)?;
-    owner.set_kind(12);
-    Ok(())
-}
-
-pub fn initialize_actor(
-    owner: &mut Owner,
-    assets: &crate::selection::Assets,
-    selected: SelectedBuilding,
-    auto_rotate: bool,
-) -> Result<(), String> {
-    let input = actor(owner, assets, selected, auto_rotate)?;
-    owner.initialize_actor(input)?;
-    owner.set_kind(13);
-    Ok(())
 }

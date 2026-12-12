@@ -1,11 +1,16 @@
 //! Source-only43c8e0 core. Every borrow ends before a callback; no preflight,
 //! cloned group, deferred commit or callback replay. Errors retain prior effects.
+use super::ui_graph::PanelId;
+#[cfg(test)]
 use super::{
     navigation::Group,
-    ui_graph::{Panel, PanelId, PointerGroup, WidgetId, WidgetKind},
+    ui_graph::{Panel, PointerGroup, WidgetId, WidgetKind},
 };
+#[cfg(test)]
 use openmt2001::native_input::StagedInput;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::BTreeSet;
 pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +29,7 @@ pub struct Links {
 impl Links {
     ///Actual+8/+c/+380/+384 producer supplies every operand. Validation is
     ///structural and read-only, before any arbitrary callback is admitted.
+    #[cfg(test)]
     pub fn from_source(
         head: Option<PanelId>,
         tail: Option<PanelId>,
@@ -33,9 +39,11 @@ impl Links {
         out.validate()?;
         Ok(out)
     }
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
+    #[cfg(test)]
     pub fn identities(&self) -> impl Iterator<Item = PanelId> + '_ {
         self.nodes.keys().copied()
     }
@@ -50,11 +58,13 @@ impl Links {
             .get(&id)
             .ok_or_else(|| format!("live link owner lacks {id:?}"))
     }
+    #[cfg(test)]
     fn link_mut(&mut self, id: PanelId) -> Result<&mut Link> {
         self.nodes
             .get_mut(&id)
             .ok_or_else(|| format!("live link owner lacks {id:?}"))
     }
+    #[cfg(test)]
     pub fn validate(&self) -> Result<()> {
         let mut seen = BTreeSet::new();
         let mut current = self.head;
@@ -77,6 +87,7 @@ impl Links {
     }
     ///43c600 on an already registered node. No callbacks intervene between
     ///these stores. Missing identity rejects instead of allocating a fake node.
+    #[cfg(test)]
     pub fn promote(&mut self, id: PanelId) -> Result<()> {
         self.link(id)?;
         let Some(first) = self.head else {
@@ -117,6 +128,7 @@ impl Links {
         Self::from_source(draw.last().copied(), draw.first().copied(), nodes).unwrap()
     }
 }
+#[cfg(test)]
 pub fn panel(id: PanelId) -> WidgetId {
     WidgetId {
         panel: id,
@@ -128,6 +140,7 @@ pub fn panel(id: PanelId) -> WidgetId {
 ///read the SAME retained graph, shared override, focus and public StagedInput.
 ///Callbacks can mutate all of them synchronously. Returned errors are partial
 ///boundaries, not a rollback promise. Synthetic implementations are test-only.
+#[cfg(test)]
 pub trait Dispatch {
     fn group(&self, g: Group) -> Result<&PointerGroup>;
     fn group_mut(&mut self, g: Group) -> Result<&mut PointerGroup>;
@@ -153,10 +166,12 @@ pub trait Dispatch {
 ///The exact retained PE43c8e0 sequence, including its unusual CHAR double take.
 ///On an unsupplied callback, effects before that boundary stay applied. Root
 ///must not retry the pass as though it were unstarted or certified atomic.
+#[cfg(test)]
 pub fn advance<C: Dispatch>(c: &mut C, g: Group) -> Result<()> {
     advance_inner(c, g)
         .map_err(|e| format!("43c8e0 {g:?} interrupted; prior effects retained: {e}"))
 }
+#[cfg(test)]
 fn advance_inner<C: Dispatch>(c: &mut C, g: Group) -> Result<()> {
     if c.group(g)?.enabled == 0 {
         return Ok(());
@@ -305,6 +320,7 @@ fn advance_inner<C: Dispatch>(c: &mut C, g: Group) -> Result<()> {
     Ok(())
 }
 ///43c840 and the no-selected43cae8 branch share the same live dwell reload.
+#[cfg(test)]
 pub fn reset_dwell<C: Dispatch>(c: &mut C, g: Group) -> Result<()> {
     if let Some(target) = c.group(g)?.dwell {
         c.generic14(target, 3, 0, 0)?;
@@ -318,6 +334,7 @@ pub fn reset_dwell<C: Dispatch>(c: &mut C, g: Group) -> Result<()> {
 }
 ///43c880: old4439d0 returns BEFORE the supplied target is published. There is
 ///no invented warm key clear and no bypass for replacement with the same id.
+#[cfg(test)]
 pub fn replace_key_target<C: Dispatch>(c: &mut C, g: Group, new: Option<WidgetId>) -> Result<()> {
     if let Some(old) = c.group(g)?.key_target {
         c.reset_old_key4439d0(old)?;
@@ -326,6 +343,7 @@ pub fn replace_key_target<C: Dispatch>(c: &mut C, g: Group, new: Option<WidgetId
     Ok(())
 }
 ///43c810 startup/activity broadcast ignores enabled, with live next reload.
+#[cfg(test)]
 pub fn broadcast11<C: Dispatch>(c: &mut C, g: Group) -> Result<()> {
     let mut at = c.group(g)?.links.head;
     while let Some(id) = at {
@@ -337,16 +355,14 @@ pub fn broadcast11<C: Dispatch>(c: &mut C, g: Group) -> Result<()> {
 
 ///Linear source-phase token. Production construction occurs only after this
 ///module completes the group prefix; not a central/tail/save acknowledgment.
+#[cfg(test)]
 #[derive(Debug)]
 #[must_use = "Pass this SAME operation to its continuation; prefix alone is incomplete"]
 pub struct PrefixComplete {
     _private: (),
 }
+#[cfg(test)]
 impl PrefixComplete {
-    pub fn phase(&self) -> super::continuation::Phase {
-        super::continuation::Phase::PrefixComplete
-    }
-    #[cfg(test)]
     pub(super) fn synthetic() -> Self {
         Self { _private: () }
     }
@@ -356,6 +372,7 @@ impl PrefixComplete {
 ///Same context lets a callback change repeat, G-prelude flag and other gates.
 ///The continuation is REQUIRED: prefix completion alone cannot acknowledge a
 ///whole central callback or move groups after device polls/camera-tail.
+#[cfg(test)]
 pub trait Central: Dispatch {
     fn increment_update822d38(&mut self) -> Result<()>;
     fn suppressed8b0700(&mut self) -> Result<u8>;
@@ -372,6 +389,7 @@ pub trait Central: Dispatch {
     ) -> Result<super::continuation::BeforeTail>;
 }
 ///Exposed for a root-owned split acknowledgment. No polls/tail are implied.
+#[cfg(test)]
 pub fn central_prefix<C: Central>(c: &mut C) -> Result<()> {
     c.increment_update822d38()?;
     if c.suppressed8b0700()? == 0 && c.signed8b22d3()? <= 0 {
@@ -395,6 +413,7 @@ pub fn central_prefix<C: Central>(c: &mut C) -> Result<()> {
     Ok(())
 }
 /// Typed before-tail receipt: cannot serve as a completed central/save ack.
+#[cfg(test)]
 pub fn central_source_boundary<C: Central>(c: &mut C) -> Result<super::continuation::BeforeTail> {
     central_prefix(c)?;
     c.after_groups4ba5eb(PrefixComplete { _private: () })
@@ -411,10 +430,12 @@ mod tests;
 ///43cb40 reverse draw traversal. A renderer must consume these SAME links,
 ///rereading previous only AFTER each concrete slot08 returns. Cursor finish
 ///is a required actual image-receiver call, never a successful default noop.
+#[cfg(test)]
 pub trait Presentation: Dispatch {
     fn draw08(&mut self, id: PanelId) -> Result<()>;
     fn finish_cursor9c(&mut self) -> Result<()>;
 }
+#[cfg(test)]
 pub fn draw_group<C: Presentation>(c: &mut C, g: Group) -> Result<()> {
     if c.group(g)?.enabled == 0 {
         return Ok(());

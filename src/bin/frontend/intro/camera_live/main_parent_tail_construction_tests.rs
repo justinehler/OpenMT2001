@@ -722,18 +722,6 @@ fn actual_assets_retains_layout_and_process_runtime_activity_then_rejects_failed
     );
     assert!(moved.reordered_main().unwrap().require_full_main().is_err());
 }
-//Avoid Debug bounds on move-only successful products while asserting errors.
-trait ErrorText {
-    fn unwrap_err_text(self) -> String;
-}
-impl<T> ErrorText for Result<T, String> {
-    fn unwrap_err_text(self) -> String {
-        match self {
-            Err(e) => e,
-            Ok(_) => panic!("expected source rejection"),
-        }
-    }
-}
 #[test]
 #[ignore = "supplied originals; stored old mode dispatch and conditional selection obey actual owner fields"]
 fn old_mode_five_exit_and_conditional_mode_store_read_actual_fields() {

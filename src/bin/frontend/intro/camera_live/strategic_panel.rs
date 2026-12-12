@@ -3,7 +3,11 @@
 use super::{
     super::Inspection,
     owner::Owner,
-    ui_graph::{Families, Family, PanelId, WidgetKind},
+    ui_graph::{PanelId, WidgetKind},
+};
+#[cfg(test)]
+use super::{
+    ui_graph::{Families, Family},
     ui_selection::Selected,
 };
 fn graph(view: &Inspection) -> Result<&super::ui_graph::UiGraphState, String> {
@@ -39,6 +43,7 @@ fn input_effects(view: &mut Inspection, owner: &mut Owner) -> Result<(), String>
         .take_selection_effects();
     effects(owner, pending)
 }
+#[cfg(test)]
 pub fn install(families: &mut Families) {
     families.c_show = Some(Family {
         check: check_show,
@@ -61,6 +66,7 @@ fn project(view: &mut Inspection, owner: &Owner, rebuild_owned: bool) -> Result<
     let reset = rebuild_owned && state.tab == 2 && state.business_page == 0;
     locator.project_strategic_owned(&view.scene, reset)
 }
+#[cfg(test)]
 fn check_show(
     view: &Inspection,
     owner: &Owner,
@@ -71,6 +77,7 @@ fn check_show(
 /// Same read-only C admission body used by the installed family and direct
 /// show. The raw prospective facade is unused: C reads its own Locator/list
 /// suppliers, not selection kind/category/key.
+#[cfg(test)]
 pub(super) fn check_show_owner(
     g: &super::ui_graph::UiGraphState,
     locator: &crate::locator::Locator,
@@ -96,6 +103,7 @@ pub(super) fn check_show_owner(
     }
     Ok(())
 }
+#[cfg(test)]
 pub fn show(view: &mut Inspection, owner: &mut Owner) -> Result<(), String> {
     check_show(view, owner, owner.ui_selection()?.current)?;
     input_effects(view, owner)?;
@@ -177,9 +185,7 @@ pub fn check_phase11(view: &Inspection, id: PanelId, owner: &Owner) -> Result<()
 pub fn phase11(view: &mut Inspection, id: PanelId, owner: &mut Owner) -> Result<(), String> {
     message(view, id, owner, 11)
 }
-pub fn check_visible1(view: &Inspection, id: PanelId, owner: &Owner) -> Result<(), String> {
-    check_message(view, id, owner, 1)
-}
+#[cfg(test)]
 pub fn visible1(view: &mut Inspection, id: PanelId, owner: &mut Owner) -> Result<(), String> {
     message(view, id, owner, 1)
 }

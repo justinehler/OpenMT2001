@@ -1,11 +1,11 @@
 //! Finite44faf0 pavement descriptor owner and4dfba0 lookup.
 //! No renderer/picking/F transaction.
+#[cfg(test)]
 use super::ui_selection::{Selected, SelectionKey, SelectionState};
 use crate::selection::pavement_resource::{ReferenceRole, ResolvedBinding};
-use openmt2001::{
-    camera::primary::BlockInitialization, game_data::interface::PROPERTY_RESET,
-    level_startup::World, pe::PeImage,
-};
+#[cfg(test)]
+use openmt2001::{camera::primary::BlockInitialization, level_startup::World};
+use openmt2001::{game_data::interface::PROPERTY_RESET, pe::PeImage};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 type Result<T> = std::result::Result<T, String>;
@@ -41,9 +41,11 @@ impl Bits {
             known: (self.known & keep) | !keep | set,
         }
     }
+    #[cfg(test)]
     pub fn exact_value(self) -> Option<u8> {
         (self.known == 0xff).then_some(self.value)
     }
+    #[cfg(test)]
     pub fn bit(self, mask: u8) -> Option<bool> {
         (self.known & mask == mask).then_some(self.value & mask == mask)
     }
@@ -106,9 +108,11 @@ impl Descriptor {
             self.put_word(0x44 + i * 4, word(definition, i * 4));
         }
     }
+    #[cfg(test)]
     pub fn byte(&self, at: usize) -> Option<Bits> {
         self.bytes.get(at).copied()
     }
+    #[cfg(test)]
     pub fn word(&self, at: usize) -> Result<u32> {
         let bytes = self
             .bytes
@@ -122,6 +126,7 @@ impl Descriptor {
         }
         Ok(u32::from_le_bytes(result))
     }
+    #[cfg(test)]
     pub fn kind(&self) -> Result<i16> {
         let lo = self.bytes[0x30]
             .exact_value()
@@ -131,6 +136,7 @@ impl Descriptor {
             .ok_or("unknown descriptor kind")?;
         Ok(i16::from_le_bytes([lo, hi]))
     }
+    #[cfg(test)]
     pub fn translation(&self) -> Result<[u32; 3]> {
         Ok([self.word(4)?, self.word(8)?, self.word(0xc)?])
     }
@@ -186,6 +192,7 @@ impl PavementModel {
 
 /// Explicitly tagged MODERN allocation identity, never native pointer bits.
 /// Slot equals append offset only INSIDE its pool/allocation generation.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Handle {
     pool: u64,
@@ -263,6 +270,7 @@ impl Pool {
         self.source_epoch = Some(input.epoch());
         Ok(())
     }
+    #[cfg(test)]
     pub fn build(world: &World, model: &PavementModel, reset: &ResetTransform) -> Result<Self> {
         let mut pool = Self::from_rows(
             &world.categories,
@@ -278,6 +286,7 @@ impl Pool {
     /// Event-thread path: reuse the EXISTING protected World capture carried
     /// by the acknowledged upper supplier. This is an immutable input, not
     /// another descriptor/selection authority or a request to the worker.
+    #[cfg(test)]
     pub fn build_from_protected(
         input: &crate::navigator::upper::Inputs,
         model: &PavementModel,
@@ -309,6 +318,7 @@ impl Pool {
     }
     /// Call at actual44faf0 writer, never on every UI refresh. Prior handles
     /// retire even on an unsupported replacement input/allocation failure.
+    #[cfg(test)]
     pub fn rebuild(
         &mut self,
         world: &World,
@@ -326,6 +336,7 @@ impl Pool {
         self.source_epoch = Some(epoch);
         Ok(())
     }
+    #[cfg(test)]
     pub fn rebuild_from_protected(
         &mut self,
         input: &crate::navigator::upper::Inputs,
@@ -341,6 +352,7 @@ impl Pool {
     /// BEFORE this call's own allocation invalidation can rebuild at equality.
     /// Explicit retirement or a failed replacement cannot convey that authority
     /// through a detached capture. Invalidate before any fallible replacement.
+    #[cfg(test)]
     fn begin_source_rebuild(
         &mut self,
         epoch: crate::live_host::camera_bridge::PropertyEpoch,
@@ -433,6 +445,7 @@ impl Pool {
         self.records = Some(records);
         Ok(())
     }
+    #[cfg(test)]
     pub fn count(&self) -> Result<usize> {
         self.model.definition()?;
         Ok(self
@@ -443,6 +456,7 @@ impl Pool {
     }
     ///4dfba0's signed index<count is unsafe for negatives. This is an explicit
     ///safe admission domain, NOT a claim that native negatives yield null.
+    #[cfg(test)]
     pub fn lookup(&self, index: i32) -> Result<Option<Handle>> {
         let index = u32::try_from(index).map_err(|_| "negative4dfba0 index outside safe domain")?;
         if index as usize >= self.count()? {
@@ -454,6 +468,7 @@ impl Pool {
             slot: index,
         }))
     }
+    #[cfg(test)]
     pub fn resolve(&self, handle: Handle) -> Result<&Descriptor> {
         self.model.definition()?; // old descriptor aliases cannot outlive occupied resource
         if handle.pool != self.id || handle.allocation != self.allocation {
@@ -467,6 +482,7 @@ impl Pool {
     }
     /// A kind/category facade for existing A/property algorithms; identity is
     /// typed. No native-key conversion or display hit is fabricated.
+    #[cfg(test)]
     pub fn selected(&self, handle: Handle) -> Result<Selected> {
         let d = self.resolve(handle)?;
         Ok(Selected {
@@ -476,6 +492,7 @@ impl Pool {
             hit: None,
         })
     }
+    #[cfg(test)]
     pub fn resolve_selected(&self, selected: Selected) -> Result<&Descriptor> {
         let SelectionKey::PropertyDescriptor(handle) = selected.key else {
             return Err("current selection is outside property descriptor pool".into());
@@ -488,11 +505,13 @@ impl Pool {
     }
     /// A single actual write to ROOT's current822d50. Call twice with a fresh
     ///selector/read and the distinct transient method at native F sites.
+    #[cfg(test)]
     pub fn lookup_publish_current(&self, selection: &mut SelectionState, index: i32) -> Result<()> {
         let value = self.lookup(index)?.map(|h| self.selected(h)).transpose()?;
         selection.current = value;
         Ok(())
     }
+    #[cfg(test)]
     pub fn lookup_publish_transient(
         &self,
         selection: &mut SelectionState,
@@ -502,59 +521,8 @@ impl Pool {
         selection.transient = value;
         Ok(())
     }
-    /// Call only AFTER mode0 has actually completed. Reloads ROOT's current,
-    /// never transient/hovered/cached pre-mode state. Does not mutate camera.
-    pub fn current_camera(
-        &self,
-        selection: &SelectionState,
-        world: &World,
-        model: &PavementModel,
-        assets: &crate::selection::Assets,
-        height: u32,
-        radius: u32,
-    ) -> Result<BlockInitialization> {
-        if self.source_epoch.is_some_and(|epoch| {
-            epoch != crate::live_host::camera_bridge::PropertyEpoch::World(world.topology.epoch())
-        }) {
-            return Err("property camera World epoch mismatch".into());
-        }
-        self.camera_rows(
-            selection.current,
-            &world.categories,
-            world.topology.count617624(),
-            model,
-            assets,
-            height,
-            radius,
-        )
-    }
-    /// Existing immutable upper payload at the SAME suspended Host boundary;
-    /// do not reconstruct it from Scene or reuse one from a prior boundary.
-    pub fn current_camera_from_protected(
-        &self,
-        selection: &SelectionState,
-        input: &crate::navigator::upper::Inputs,
-        model: &PavementModel,
-        assets: &crate::selection::Assets,
-        height: u32,
-        radius: u32,
-    ) -> Result<BlockInitialization> {
-        if self
-            .source_epoch
-            .is_some_and(|epoch| epoch != input.source_epoch)
-        {
-            return Err("property camera protected World epoch mismatch".into());
-        }
-        self.camera_rows(
-            selection.current,
-            &input.rows,
-            input.count,
-            model,
-            assets,
-            height,
-            radius,
-        )
-    }
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
     fn camera_rows(
         &self,
         current: Option<Selected>,

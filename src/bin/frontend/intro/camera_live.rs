@@ -3,23 +3,24 @@
 pub(crate) mod construction_data;
 #[path = "camera_live/native_initializers.rs"]
 pub(crate) mod native_initializers;
-#[path = "camera_live/owned_factories.rs"]
-pub(crate) mod owned_factories;
-#[path = "camera_live/process_install.rs"]
-pub(crate) mod process_install;
+#[cfg(test)]
 #[path = "camera_live/process_lifetime.rs"]
 pub(crate) mod process_lifetime;
 #[path = "camera_live/registration.rs"]
 pub(crate) mod registration;
+#[cfg(test)]
 #[path = "camera_live/strategic_factory.rs"]
 pub(crate) mod strategic_factory;
 
+#[cfg(test)]
 #[path = "camera_live/chat_ring.rs"]
 pub(crate) mod chat_ring;
 #[path = "camera_live/continuation.rs"]
 pub(crate) mod continuation;
+#[cfg(test)]
 #[path = "camera_live/continuation_bridge.rs"]
 pub(crate) mod continuation_bridge;
+#[cfg(test)]
 #[path = "camera_live/group_bridge.rs"]
 pub(crate) mod group_bridge;
 #[path = "camera_live/group_dispatch.rs"]
@@ -47,6 +48,7 @@ pub(crate) mod upper_f;
 
 #[path = "camera_live/audio.rs"]
 pub(super) mod audio;
+#[cfg(test)]
 #[path = "camera_live/bindings.rs"]
 pub(crate) mod bindings;
 #[path = "camera_live/context.rs"]
@@ -61,8 +63,6 @@ pub(crate) mod flight;
 pub(crate) mod focus;
 #[path = "camera_live/input.rs"]
 mod input;
-#[path = "camera_live/live_inputs.rs"]
-pub(crate) mod live_inputs;
 #[path = "camera_live/main_model.rs"]
 pub(crate) mod main_model;
 #[path = "camera_live/main_panel.rs"]
@@ -110,9 +110,6 @@ pub(crate) use crate::ui_text::images as process_images;
 #[cfg(test)]
 #[path = "camera_live/process_owner_tests.rs"]
 mod process_owner_tests;
-
-#[path = "camera_live/visual_construction.rs"]
-pub(crate) mod visual_construction;
 
 #[cfg(test)]
 #[path = "camera_live/host_primary_containing_tests.rs"]

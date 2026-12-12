@@ -101,7 +101,6 @@ pub struct Assets {
     offer_arrows: [[Surface; 4]; 2],
     period_arrows: [[[Surface; 3]; 2]; 3],
     pub period_bounds: [[f32; 4]; 2],
-    amount_bounds: [f32; 4],
     pub amount_arrow_bounds: [[f32; 4]; 2],
     pub offer_button_bounds: [f32; 4],
     pub rights_button_bounds: [f32; 4],
@@ -796,7 +795,6 @@ impl Assets {
                 .try_into()
                 .map_err(|_| "period arrow bank count")?,
             period_bounds,
-            amount_bounds,
             amount_arrow_bounds,
             offer_button_bounds,
             rights_button_bounds: report_text::offer_button_bounds(
@@ -2767,6 +2765,7 @@ impl Assets {
     }
     ///C body and D world/report producers have separate actual owners.
     ///Tint keys are original600-building slot identities, not render indices.
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare_graph(
         &self,
         renderer: &Renderer,
@@ -3742,6 +3741,7 @@ impl Assets {
         );
         Some(marker)
     }
+    #[cfg(test)]
     fn footprints(&self, state: &Locator, scene: &Scene) -> Result<Surface, String> {
         self.footprints_graph(state, scene, None)
     }
@@ -7675,6 +7675,7 @@ pub mod refresh_ui_tests {
             }],
         }
     }
+    #[cfg(test)]
     fn rows(ids: &[u32]) -> Vec<Row> {
         ids.iter()
             .map(|&kind| Row {
@@ -8688,7 +8689,6 @@ impl Assets {
                 std::array::from_fn(|_| crate::ui::Surface::solid())
             }),
             period_bounds: std::array::from_fn(|_| std::array::from_fn(|_| Default::default())),
-            amount_bounds: std::array::from_fn(|_| Default::default()),
             amount_arrow_bounds: std::array::from_fn(|_| {
                 std::array::from_fn(|_| Default::default())
             }),

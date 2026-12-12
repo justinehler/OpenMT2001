@@ -4,6 +4,8 @@ use super::super::super::super::other_child_resets::{self, Currency, NullReset};
 use super::*;
 const BUSINESS: u32 = 0x560930;
 
+// Retained construction provenance asserted by child2 construction tests.
+#[allow(dead_code)]
 pub struct ChildTwo {
     pub source: u32,
     pub parent: NodeId,
@@ -20,9 +22,11 @@ impl ChildTwo {
             .copied()
             .ok_or_else(|| format!("business+{offset:x} actual owner absent"))
     }
+    #[cfg(test)]
     pub fn global(&self, address: u32) -> Option<NodeId> {
         self.globals.get(&address).copied()
     }
+    #[cfg(test)]
     pub fn require_selected_business(&self) -> Result<(), String> {
         Err("selected590f60 business/report/input families are not implemented".into())
     }
@@ -37,9 +41,11 @@ impl Deref for AwaitingParentTail {
     }
 }
 impl AwaitingParentTail {
+    #[cfg(test)]
     pub fn phase(&self) -> MainPhase {
         self.prefix.phase()
     }
+    #[cfg(test)]
     pub fn child2(&self) -> &ChildTwo {
         self.prefix
             .prefix
@@ -49,6 +55,7 @@ impl AwaitingParentTail {
             .as_ref()
             .expect("successful408da0 owns child2")
     }
+    #[cfg(test)]
     pub fn require_full_main(&self) -> Result<(), String> {
         Err("41e759 incomplete: parent tail/switch1,43bed0,184,43c600/full41eb40 and group/Graph/input/timers remain".into())
     }
