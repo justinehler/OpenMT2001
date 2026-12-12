@@ -548,7 +548,7 @@ impl GpuDraw {
                 .is_some_and(|first| first.checked_add(total + next.count).is_some())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "capture"))]
     fn texture(&self) -> &wgpu::Texture {
         &self
             .resources
@@ -557,7 +557,7 @@ impl GpuDraw {
             .texture
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "capture"))]
     fn sampler(&self) -> &wgpu::Sampler {
         &self
             .resources
@@ -566,7 +566,7 @@ impl GpuDraw {
             .sampler
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "capture"))]
     fn secondary_texture(&self) -> Option<&wgpu::Texture> {
         self.resources
             .as_ref()

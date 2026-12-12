@@ -513,10 +513,7 @@ pub fn bind(
 
 #[cfg(test)]
 mod tests {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/building_image.rs"
-    ));
+    use crate::test_building_image::fixture;
 
     #[test]
     fn landscape_attachment_retains_the_product_until_the_category_store() {

@@ -287,6 +287,9 @@ pub mod window_texture;
 
 #[cfg(test)]
 mod account_posting_test_support;
+#[cfg(test)]
+#[path = "../tests/support/building_image.rs"]
+pub(crate) mod test_building_image;
 
 /// Feature-level notices for optional user-supplied content.
 pub mod content_notice;

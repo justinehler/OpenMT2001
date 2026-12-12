@@ -107,7 +107,7 @@ struct Entry {
 }
 enum Occupancy {
     Vacant,
-    Occupied(Entry),
+    Occupied(Box<Entry>),
 }
 struct State {
     id: DirectoryId,
@@ -204,10 +204,10 @@ impl Directory {
             generation: state.generation,
             slot: PavementSlot::Definition,
         };
-        state.occupancy = Occupancy::Occupied(Entry {
+        state.occupancy = Occupancy::Occupied(Box::new(Entry {
             handle,
             resource: loaded,
-        });
+        }));
         self.binding = Some(ResolvedBinding {
             handle,
             directory: Arc::downgrade(&self.state),

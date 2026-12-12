@@ -1695,7 +1695,16 @@ pub fn open(
     event: impl FnMut(Event) -> Result<(), String>,
 ) -> Result<usize, String> {
     open_readonly(
-        command, city, roster, counts, utilities, messages, context, event,
+        command,
+        OpenState {
+            city,
+            roster,
+            counts,
+            utilities,
+            messages,
+        },
+        context,
+        event,
     )
 }
 
@@ -1841,16 +1850,27 @@ fn open_with_tutorial(
     counts.age = age;
     result.map(|slot| slot as usize)
 }
+struct OpenState<'a> {
+    city: &'a mut City,
+    roster: &'a mut Roster,
+    counts: &'a mut crate::player_metrics::BusinessCounts,
+    utilities: &'a mut economy::Utilities,
+    messages: &'a mut crate::player_messages::Context,
+}
+
 fn open_readonly(
     command: &OpenBusiness,
-    city: &mut City,
-    roster: &mut Roster,
-    counts: &mut crate::player_metrics::BusinessCounts,
-    utilities: &mut economy::Utilities,
-    messages: &mut crate::player_messages::Context,
+    state: OpenState<'_>,
     context: &Context<'_, '_>,
     mut event: impl FnMut(Event) -> Result<(), String>,
 ) -> Result<usize, String> {
+    let OpenState {
+        city,
+        roster,
+        counts,
+        utilities,
+        messages,
+    } = state;
     let mut command = command.clone();
     let mut age = counts.age;
     let result = crate::business_open::apply(
