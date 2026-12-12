@@ -1,5 +1,5 @@
 use crate::frame_profile::{Phase, Profile};
-use crate::render_settings::{FrameLayout, PresentFilter, RenderSettings};
+use crate::render_settings::{FpsCap, FrameLayout, PresentFilter, RenderSettings};
 use std::{
     cell::{Cell, RefCell},
     sync::{
@@ -10,6 +10,55 @@ use std::{
 };
 use wgpu::util::DeviceExt;
 use winit::window::Window;
+
+/// Choose a supported `wgpu::PresentMode` for the requested `FpsCap`.
+/// `Vsync` retains `Fifo` (guaranteed supported by wgpu). Software-paced caps
+/// (`Cap60`, `Cap120`) prefer tear-free `Mailbox` or `Immediate` so monotonic
+/// frame-interval pacing controls cadence; `Unlimited` prefers `Immediate` /
+/// `AutoNoVsync` / `Mailbox` with graceful `Fifo` fallback.
+pub(crate) fn select_present_mode(
+    fps_cap: FpsCap,
+    supported: &[wgpu::PresentMode],
+) -> wgpu::PresentMode {
+    use wgpu::PresentMode;
+    match fps_cap {
+        FpsCap::Vsync => {
+            if supported.contains(&PresentMode::Fifo) {
+                PresentMode::Fifo
+            } else if supported.contains(&PresentMode::AutoVsync) {
+                PresentMode::AutoVsync
+            } else {
+                supported.first().copied().unwrap_or(PresentMode::Fifo)
+            }
+        }
+        FpsCap::Cap60 | FpsCap::Cap120 => {
+            for preferred in [
+                PresentMode::Mailbox,
+                PresentMode::Immediate,
+                PresentMode::AutoNoVsync,
+                PresentMode::Fifo,
+            ] {
+                if supported.contains(&preferred) {
+                    return preferred;
+                }
+            }
+            PresentMode::Fifo
+        }
+        FpsCap::Unlimited => {
+            for preferred in [
+                PresentMode::Immediate,
+                PresentMode::AutoNoVsync,
+                PresentMode::Mailbox,
+                PresentMode::Fifo,
+            ] {
+                if supported.contains(&preferred) {
+                    return preferred;
+                }
+            }
+            PresentMode::Fifo
+        }
+    }
+}
 
 /// Keep the requested opt-in count only when color, depth and resolve support it.
 /// Unsupported or invalid requests retain the Original single-sample path.
@@ -266,18 +315,16 @@ impl Presenter {
             .get_default_config(&adapter, width, height)
             .ok_or("No surface configuration")?;
         // Original image values are already display encoded; avoid a second sRGB transfer.
-        config.format = surface
-            .get_capabilities(&adapter)
+        let capabilities = surface.get_capabilities(&adapter);
+        config.format = capabilities
             .formats
             .iter()
             .copied()
             .find(|f| !f.is_srgb())
             .unwrap_or(config.format);
-        // Use display-paced presentation explicitly. The adapter's default
-        // Mailbox mode can discard completed frames and lets redraws outrun
-        // the desktop. Allow CPU/GPU overlap; a requested latency of one can
-        // serialize them and miss display intervals on this DX12 adapter.
-        config.present_mode = wgpu::PresentMode::Fifo;
+        // Default Vsync uses Fifo explicitly so redraws stay display-paced.
+        // Opt-in Cap60 / Cap120 / Unlimited select an unblocked mode when supported.
+        config.present_mode = select_present_mode(settings.fps_cap, &capabilities.present_modes);
         config.desired_maximum_frame_latency = 2;
         surface.configure(&device, &config);
         let mut blit = Blit::with_filter(&device, config.format, settings.present_filter);
@@ -312,6 +359,23 @@ impl Presenter {
 
     pub fn sample_count(&self) -> u32 {
         self.sample_count
+    }
+
+    /// Reconfigure the surface present mode live when the player changes `fps_cap`.
+    pub fn set_fps_cap(&self, fps_cap: FpsCap) {
+        let capabilities = self.surface.borrow().get_capabilities(&self.adapter);
+        let next_mode = select_present_mode(fps_cap, &capabilities.present_modes);
+        let mut config = self.config.borrow_mut();
+        if config.present_mode != next_mode {
+            config.present_mode = next_mode;
+            if config.width > 0 && config.height > 0 {
+                self.surface.borrow().configure(&self.device, &config);
+            }
+            eprintln!(
+                "Graphics: presentation mode updated to {:?} (fps_cap={fps_cap})",
+                next_mode
+            );
+        }
     }
 
     /// Queue completion is distinct from physical display scanout. Keep this
@@ -1524,5 +1588,46 @@ mod surface_recovery_tests {
         let message = device_lost_message(&loss.reason().unwrap());
         assert!(message.contains("driver reset"));
         assert!(message.contains("autosave.sav"));
+    }
+
+    #[test]
+    fn select_present_mode_maps_fps_caps_and_falls_back_cleanly() {
+        use wgpu::PresentMode;
+        let all = [
+            PresentMode::Fifo,
+            PresentMode::Mailbox,
+            PresentMode::Immediate,
+        ];
+        assert_eq!(select_present_mode(FpsCap::Vsync, &all), PresentMode::Fifo);
+        assert_eq!(
+            select_present_mode(FpsCap::Cap60, &all),
+            PresentMode::Mailbox
+        );
+        assert_eq!(
+            select_present_mode(FpsCap::Cap120, &all),
+            PresentMode::Mailbox
+        );
+        assert_eq!(
+            select_present_mode(FpsCap::Unlimited, &all),
+            PresentMode::Immediate
+        );
+
+        // When only Fifo is exposed by the surface, every cap falls back safely to Fifo.
+        let fifo_only = [PresentMode::Fifo];
+        for cap in [
+            FpsCap::Vsync,
+            FpsCap::Cap60,
+            FpsCap::Cap120,
+            FpsCap::Unlimited,
+        ] {
+            assert_eq!(select_present_mode(cap, &fifo_only), PresentMode::Fifo);
+        }
+
+        // Unlimited prefers AutoNoVsync when Immediate is absent.
+        let auto_no_vsync = [PresentMode::Fifo, PresentMode::AutoNoVsync];
+        assert_eq!(
+            select_present_mode(FpsCap::Unlimited, &auto_no_vsync),
+            PresentMode::AutoNoVsync
+        );
     }
 }

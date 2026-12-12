@@ -57,6 +57,7 @@ impl Intro {
             }
             WindowEvent::CursorLeft { .. } => {
                 self.engine_settings_ui.pointer(None);
+                self.camera_physical.set_edge_pointer(None, [0, 0]);
                 return self.engine_settings_ui.visible();
             }
             _ => (),
@@ -75,6 +76,29 @@ impl Intro {
             let apply = self
                 .engine_settings_ui
                 .toggle_fps_overlay(&self.engine_store);
+            self.apply_engine_live(presenter, size, apply);
+            return true;
+        }
+        // Global quick-mute hotkey (F8 or Alt+Shift+M, works anywhere).
+        if let WindowEvent::KeyboardInput {
+            event,
+            is_synthetic: false,
+            ..
+        } = event
+            && event.state == ElementState::Pressed
+            && !event.repeat
+            && ((event.physical_key == PhysicalKey::Code(KeyCode::F8)
+                || event.logical_key == Key::Named(NamedKey::F8))
+                && !self.camera_physical.alt_held()
+                && !self.camera_physical.shift_held()
+                && !self.camera_physical.left_ctrl()
+                || (event.physical_key == PhysicalKey::Code(KeyCode::KeyM)
+                    && self.camera_physical.alt_held()
+                    && self.camera_physical.shift_held()))
+        {
+            let apply = self
+                .engine_settings_ui
+                .toggle_audio_muted(&self.engine_store);
             self.apply_engine_live(presenter, size, apply);
             return true;
         }
@@ -127,6 +151,17 @@ impl Intro {
                         | (_, Key::Named(NamedKey::ArrowRight)) => Some(KeyAction::Right),
                         (PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter), _)
                         | (_, Key::Named(NamedKey::Enter)) => Some(KeyAction::Confirm),
+                        (PhysicalKey::Code(KeyCode::Tab), _) | (_, Key::Named(NamedKey::Tab)) => {
+                            Some(if self.camera_physical.shift_held() {
+                                KeyAction::PrevTab
+                            } else {
+                                KeyAction::NextTab
+                            })
+                        }
+                        (PhysicalKey::Code(KeyCode::PageUp), _)
+                        | (_, Key::Named(NamedKey::PageUp)) => Some(KeyAction::PrevTab),
+                        (PhysicalKey::Code(KeyCode::PageDown), _)
+                        | (_, Key::Named(NamedKey::PageDown)) => Some(KeyAction::NextTab),
                         _ => None,
                     };
                     if let Some(action) = action {
@@ -174,6 +209,9 @@ impl Intro {
         if let Some(mode) = apply.window_mode {
             self.pending_window_mode = Some(mode);
         }
+        if let Some(fps_cap) = apply.fps_cap {
+            self.pending_fps_cap = Some(fps_cap);
+        }
         if let Some(post_aa) = apply.post_aa {
             self.post_aa = post_aa;
             self.frame_target.set_post_aa(&self.renderer, post_aa);
@@ -215,6 +253,17 @@ impl Intro {
         }
         if let Some(enabled) = apply.modern_camera {
             self.set_modern_camera(enabled);
+        }
+        if let Some(speed) = apply.camera_speed {
+            self.set_camera_speed(speed);
+        }
+        if let Some(edge_scroll) = apply.edge_scroll {
+            self.set_edge_scroll(edge_scroll);
+        }
+        if apply.audio_mixer_changed() {
+            let mixer =
+                crate::audio_bus::AudioMixer::from_settings(&self.engine_settings_ui.settings);
+            self.set_audio_mixer(mixer);
         }
     }
     /// Record a window key event in the city's physical key history and say
@@ -647,6 +696,7 @@ impl Intro {
         }
     }
     pub fn inspection_cursor(&mut self, position: [f64; 2], size: [u32; 2]) {
+        self.camera_physical.set_edge_pointer(Some(position), size);
         if let Some(view) = &mut self.inspection {
             if view.adjustment.is_none()
                 && !view.options_visible()

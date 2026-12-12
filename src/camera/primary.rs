@@ -393,6 +393,44 @@ impl Primary {
         *self = next;
         Ok(effects)
     }
+    /// Extra keyboard-basis translation step for opt-in Modern Camera speeds above 100%.
+    pub fn apply_extra_key_pan(&mut self, keys: [bool; 4]) -> Result<()> {
+        if !matches!(self.word(0) as i32, 11..=13) || !keys.into_iter().any(|k| k) {
+            return Ok(());
+        }
+        let mut next = self.clone();
+        for (active, xcache, zcache, xsub, zsub) in [
+            (keys[0], 0x88, 0x90, true, false),
+            (keys[1], 0x88, 0x90, false, true),
+            (keys[2], 0x90, 0x88, false, false),
+            (keys[3], 0x90, 0x88, true, true),
+        ] {
+            if active {
+                for (at, cache, subtract) in [(0xb4, xcache, xsub), (0xbc, zcache, zsub)] {
+                    let mut displacement = next.ext(cache)?;
+                    displacement.add(displacement);
+                    let mut value = next.ext(at)?;
+                    value.add(if subtract {
+                        displacement.negated()
+                    } else {
+                        displacement
+                    });
+                    next.store(at, value)?;
+                }
+            }
+        }
+        for at in [0xb4, 0xbc] {
+            let value = next.ext(at)?;
+            if value.compare(Sum::from_i32(-500)) == Ordering::Less {
+                next.store(at, Sum::from_i32(-500))?;
+            } else if value.compare(Sum::from_i32(500)) == Ordering::Greater {
+                next.store(at, Sum::from_i32(500))?;
+            }
+        }
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
     /// 483610 followed by the parameter exchange at 464b46. The owner selects
     /// kind 16 separately, through the ordinary set-kind boundary.
     pub fn initialize_auction(&mut self) {

@@ -1925,7 +1925,10 @@ pub struct Intro {
     quicksave_banner: autosave_notice::QuickSaveBanner,
     engine_settings_ui: crate::engine_settings_ui::EngineSettingsUi,
     engine_store: crate::render_settings::storage::Store,
+    audio_mixer: crate::audio_bus::AudioMixer,
     pending_window_mode: Option<crate::render_settings::WindowMode>,
+    pending_fps_cap: Option<crate::render_settings::FpsCap>,
+    pending_audio_mixer: Option<crate::audio_bus::AudioMixer>,
     fps_overlay: crate::fps_overlay::FpsOverlay,
     started: Instant,
     city_ui_clock: crate::menu::front_main::Clock,
@@ -2125,6 +2128,7 @@ impl Intro {
             window,
             self.audio_levels,
         )?;
+        process.borrow().audio.set_engine_mixer(self.audio_mixer);
         self.install_focus_effects(Box::new(process_frontend::Provider(process.clone())))?;
         self.process_frontend = Some(process);
         Ok(())
@@ -2435,6 +2439,9 @@ impl Intro {
         let fps_overlay = crate::fps_overlay::FpsOverlay::new(settings.show_fps_overlay);
         let mut camera_physical = camera_live::PhysicalInput::default();
         camera_physical.set_modern_camera(settings.modern_camera);
+        camera_physical.set_camera_speed(settings.camera_speed);
+        camera_physical.set_edge_scroll(settings.edge_scroll);
+        let audio_mixer = crate::audio_bus::AudioMixer::from_settings(settings);
         Ok(Self {
             software_cursor,
             camera_worker: None,
@@ -2470,7 +2477,10 @@ impl Intro {
             quicksave_banner: Default::default(),
             engine_settings_ui,
             engine_store: engine_store.clone(),
+            audio_mixer,
             pending_window_mode: None,
+            pending_fps_cap: None,
+            pending_audio_mixer: None,
             fps_overlay,
             started: Instant::now(),
             city_ui_clock: Default::default(),
@@ -2574,6 +2584,12 @@ impl Intro {
         &mut self,
     ) -> Option<crate::render_settings::WindowMode> {
         self.pending_window_mode.take()
+    }
+    pub(crate) fn take_pending_fps_cap(&mut self) -> Option<crate::render_settings::FpsCap> {
+        self.pending_fps_cap.take()
+    }
+    pub(crate) fn take_pending_audio_mixer(&mut self) -> Option<crate::audio_bus::AudioMixer> {
+        self.pending_audio_mixer.take()
     }
     fn draw_engine_page(&mut self) -> Result<(), String> {
         self.engine_settings_ui.draw(
@@ -2874,6 +2890,22 @@ impl Intro {
         self.camera_physical.set_modern_camera(enabled);
     }
 
+    pub(crate) fn set_camera_speed(&mut self, speed: u8) {
+        self.camera_physical.set_camera_speed(speed);
+    }
+
+    pub(crate) fn set_edge_scroll(&mut self, enabled: bool) {
+        self.camera_physical.set_edge_scroll(enabled);
+    }
+
+    pub(crate) fn set_audio_mixer(&mut self, mixer: crate::audio_bus::AudioMixer) {
+        self.audio_mixer = mixer;
+        self.pending_audio_mixer = Some(mixer);
+        if let Some(process) = &self.process_frontend {
+            process.borrow().audio.set_engine_mixer(mixer);
+        }
+    }
+
     pub(crate) fn set_turbo_speed_enabled(&mut self, enabled: bool) {
         self.turbo_speed_enabled = enabled;
         if !enabled
@@ -2924,7 +2956,10 @@ impl Intro {
             let blocked = view.modern_camera_blocked();
             if blocked {
                 self.camera_physical.clear_modern_transient();
-            } else if code == winit::keyboard::KeyCode::KeyM && self.camera_physical.alt_held() {
+            } else if code == winit::keyboard::KeyCode::KeyM
+                && self.camera_physical.alt_held()
+                && !self.camera_physical.shift_held()
+            {
                 let next = !self.camera_physical.modern_camera();
                 self.set_modern_camera(next);
             } else if let Some(action) = self.turbo_hotkey_action(code)
@@ -3068,7 +3103,9 @@ impl Intro {
         resident_busy: Option<u8>,
     ) -> Result<(), process_frontend::PhysicalInputError> {
         if camera_keys::is_tab(sample) {
-            let active = !self.focus_pending() && self.loading.is_none();
+            let active = !self.focus_pending()
+                && self.loading.is_none()
+                && !self.engine_settings_ui.visible();
             let suppressed =
                 pause_keys::suppressed(&self.assets.process_runtime).map_err(|cause| {
                     process_frontend::PhysicalInputError::GateRead {
@@ -3332,6 +3369,8 @@ impl Intro {
                     view.mouse_buttons
                 };
                 let mut drag = view.drag;
+                let mut modern_pan_keys = [false; 4];
+                let mut extra_pan_steps = 0u8;
                 if self.camera_physical.modern_camera()
                     && !self.engine_settings_ui.visible()
                     && !view.modern_camera_blocked()
@@ -3342,11 +3381,15 @@ impl Intro {
                     let wheel_dy = self
                         .camera_physical
                         .wheel_zoom_delta(false, gameplay.invert_vertical);
+                    modern_pan_keys = self.camera_physical.modern_pan_keys(false);
+                    let pan_steps = self.camera_physical.modern_pan_steps();
+                    extra_pan_steps = pan_steps.saturating_sub(1);
                     for i in 0..4 {
                         keys[i] |= modern_keys[i];
                     }
                     if buttons == [false, false] && modern_buttons != [false, false] {
                         buttons = modern_buttons;
+                        drag = self.camera_physical.scale_modern_delta(drag);
                         if buttons == [false, true] {
                             drag[1] = drag[1].saturating_add(wheel_dy);
                         }
@@ -3387,6 +3430,11 @@ impl Intro {
                     );
                     raw_input.mode13.district_keys = self.camera_physical.district_keys();
                     producer.raw_central(raw_input)?;
+                    if !input_disabled && extra_pan_steps > 0 {
+                        for _ in 0..extra_pan_steps {
+                            producer.apply_extra_key_pan(modern_pan_keys)?;
+                        }
+                    }
                     self.camera_physical.consumed();
                     view.drag = [0; 2];
                     view.taps = [false; 4];
@@ -3407,6 +3455,15 @@ impl Intro {
                     gameplay.invert_vertical,
                     low_height,
                 )?;
+                if !input_disabled
+                    && extra_pan_steps > 0
+                    && !view.building_camera
+                    && view.planning.is_none()
+                {
+                    for _ in 0..extra_pan_steps {
+                        view.controls.pan_keys_extra(modern_pan_keys);
+                    }
+                }
                 view.drag = [0; 2];
                 view.taps = [false; 4];
                 if self.process_frontend.is_some() {

@@ -10,7 +10,6 @@ use winit::{
 /// Snapshot of physical camera arrows `[R, L, D, U]`, mouse buttons `[L, R]`, and relative `[dx, dy]`.
 pub type CameraSnapshot = ([bool; 4], [bool; 2], [i32; 2]);
 
-#[derive(Default)]
 pub struct PhysicalInput {
     left_shift: bool,
     held: [bool; 8],
@@ -23,6 +22,17 @@ pub struct PhysicalInput {
     /// Opt-in modern camera controls (WASD pan, middle-mouse orbit/pan, wheel zoom).
     /// Always `false` in the default Original preset.
     modern_camera: bool,
+    /// Opt-in Modern Camera sensitivity percentage (`50..=200`, default `100`).
+    /// 100% no-op when `modern_camera` is false.
+    camera_speed: u8,
+    /// Opt-in screen-edge camera panning toggle (`true` by default; active only
+    /// when `modern_camera` is enabled).
+    edge_scroll: bool,
+    /// Active screen-edge pan directions in `[Right, Left, Down, Up]` order.
+    edge_pan: [bool; 4],
+    /// Fractional accumulator (`0..100`, initialized to `50` for rounded half-step
+    /// first-tick response) used to pace WASD / edge-scroll pan speed cleanly.
+    modern_pan_accum: u16,
     /// Physical W/A/S/D state in `[Right(D), Left(A), Down(S), Up(W)]` order.
     wasd_held: [bool; 4],
     wasd_taps: [bool; 4],
@@ -33,6 +43,78 @@ pub struct PhysicalInput {
     wheel_zoom_pending: i32,
 }
 
+impl Default for PhysicalInput {
+    fn default() -> Self {
+        Self {
+            left_shift: false,
+            held: [false; 8],
+            taps: [false; 8],
+            modifiers: [false; 4],
+            buttons: [false; 2],
+            delta: [0; 2],
+            remainder: [0.; 2],
+            error: None,
+            modern_camera: false,
+            camera_speed: 100,
+            edge_scroll: true,
+            edge_pan: [false; 4],
+            modern_pan_accum: 50,
+            wasd_held: [false; 4],
+            wasd_taps: [false; 4],
+            middle_button: false,
+            alt_held: [false; 2],
+            wheel_zoom_pending: 0,
+        }
+    }
+}
+
+/// Scale an integer camera delta/impulse by `speed_percent` (`50..=200`),
+/// returning `base` verbatim at `100%` and preserving sign for non-zero inputs.
+pub fn scale_camera_value(base: i32, speed_percent: u8) -> i32 {
+    let speed = i32::from(speed_percent.clamp(50, 200));
+    if base == 0 || speed == 100 {
+        return base;
+    }
+    let numerator = i64::from(base) * i64::from(speed);
+    let rounded = if numerator >= 0 {
+        (numerator + 50) / 100
+    } else {
+        (numerator - 50) / 100
+    };
+    let clamped = rounded.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    if clamped == 0 { base.signum() } else { clamped }
+}
+
+/// Compute screen-edge pan directions `[Right, Left, Down, Up]` from window
+/// cursor coordinates and window pixel dimensions.
+pub fn edge_pan_directions(pointer: Option<[f64; 2]>, size: [u32; 2], margin: f64) -> [bool; 4] {
+    let Some([x, y]) = pointer else {
+        return [false; 4];
+    };
+    if size[0] == 0 || size[1] == 0 || !x.is_finite() || !y.is_finite() {
+        return [false; 4];
+    }
+    let w = f64::from(size[0]);
+    let h = f64::from(size[1]);
+    if x < 0.0 || y < 0.0 || x > w || y > h {
+        return [false; 4];
+    }
+    let margin = margin.max(0.0);
+    let mut right = x >= (w - margin).max(0.0);
+    let mut left = x <= margin;
+    if left && right {
+        left = false;
+        right = false;
+    }
+    let mut down = y >= (h - margin).max(0.0);
+    let mut up = y <= margin;
+    if up && down {
+        up = false;
+        down = false;
+    }
+    [right, left, down, up]
+}
+
 impl PhysicalInput {
     /// Zoom impulse added per scroll wheel notch when `modern_camera` is enabled.
     pub const WHEEL_ZOOM_PER_NOTCH: i32 = 18;
@@ -40,6 +122,8 @@ impl PhysicalInput {
     pub const WHEEL_ZOOM_MAX_PENDING: i32 = 72;
     /// Smooth per-50Hz-tick zoom slice drained from `wheel_zoom_pending`.
     pub const WHEEL_ZOOM_STEP_PER_TICK: i32 = 6;
+    /// Window-edge margin (in physical pixels) that activates opt-in edge scrolling.
+    pub const EDGE_SCROLL_MARGIN: f64 = 12.0;
 
     pub fn set_modern_camera(&mut self, enabled: bool) {
         self.modern_camera = enabled;
@@ -50,6 +134,37 @@ impl PhysicalInput {
 
     pub fn modern_camera(&self) -> bool {
         self.modern_camera
+    }
+
+    pub fn set_camera_speed(&mut self, speed_percent: u8) {
+        self.camera_speed = speed_percent.clamp(50, 200);
+    }
+
+    #[cfg(test)]
+    pub fn camera_speed(&self) -> u8 {
+        self.camera_speed
+    }
+
+    pub fn set_edge_scroll(&mut self, enabled: bool) {
+        self.edge_scroll = enabled;
+        if !enabled {
+            self.edge_pan = [false; 4];
+        }
+    }
+
+    #[cfg(test)]
+    pub fn edge_scroll(&self) -> bool {
+        self.edge_scroll
+    }
+
+    /// Update screen-edge pan flags from window pointer coordinates and size.
+    /// Always suppressed when `edge_scroll` or `modern_camera` is false.
+    pub fn set_edge_pointer(&mut self, pointer: Option<[f64; 2]>, size: [u32; 2]) {
+        if !self.modern_camera || !self.edge_scroll {
+            self.edge_pan = [false; 4];
+            return;
+        }
+        self.edge_pan = edge_pan_directions(pointer, size, Self::EDGE_SCROLL_MARGIN);
     }
 
     pub fn middle_button(&self) -> bool {
@@ -64,10 +179,47 @@ impl PhysicalInput {
         self.alt_held[0] || self.alt_held[1]
     }
 
-    /// Clear transient modern camera impulses (WASD taps and pending wheel zoom)
-    /// without losing physical key release tracking.
+    /// Scale a middle-mouse drag delta by `camera_speed` when `modern_camera` is
+    /// active; 100% no-op when `modern_camera` is false or `camera_speed == 100`.
+    pub fn scale_modern_delta(&self, delta: [i32; 2]) -> [i32; 2] {
+        if !self.modern_camera || self.camera_speed == 100 {
+            return delta;
+        }
+        [
+            scale_camera_value(delta[0], self.camera_speed),
+            scale_camera_value(delta[1], self.camera_speed),
+        ]
+    }
+
+    /// Active modern pan directions (WASD plus screen-edge scroll when enabled
+    /// and not dragging) in `[Right, Left, Down, Up]` order.
+    pub fn modern_pan_keys(&self, blocked: bool) -> [bool; 4] {
+        if !self.modern_camera || blocked {
+            return [false; 4];
+        }
+        let allow_edge = self.edge_scroll && self.buttons == [false, false] && !self.middle_button;
+        std::array::from_fn(|i| {
+            self.wasd_held[i] || self.wasd_taps[i] || (allow_edge && self.edge_pan[i])
+        })
+    }
+
+    /// Number of modern pan steps (`0`, `1`, or `2`) to apply on the current
+    /// 50 Hz tick according to `camera_speed`. Returns `1` whenever
+    /// `modern_camera` is disabled or `camera_speed == 100`.
+    pub fn modern_pan_steps(&self) -> u8 {
+        if !self.modern_camera || self.camera_speed == 100 {
+            return 1;
+        }
+        let speed = u16::from(self.camera_speed.clamp(50, 200));
+        ((self.modern_pan_accum + speed) / 100) as u8
+    }
+
+    /// Clear transient modern camera impulses (WASD taps, edge pan, and pending
+    /// wheel zoom) without losing physical key release tracking.
     pub fn clear_modern_transient(&mut self) {
         self.wasd_taps = [false; 4];
+        self.edge_pan = [false; 4];
+        self.modern_pan_accum = 50;
         self.wheel_zoom_pending = 0;
     }
 
@@ -77,20 +229,18 @@ impl PhysicalInput {
         if !self.modern_camera || scroll_delta == 0 {
             return;
         }
-        let impulse = scroll_delta
-            .clamp(-4, 4)
-            .saturating_mul(-Self::WHEEL_ZOOM_PER_NOTCH);
+        let per_notch = scale_camera_value(Self::WHEEL_ZOOM_PER_NOTCH, self.camera_speed);
+        let max_pending = scale_camera_value(Self::WHEEL_ZOOM_MAX_PENDING, self.camera_speed);
+        let impulse = scroll_delta.clamp(-4, 4).saturating_mul(-per_notch);
         self.wheel_zoom_pending = self
             .wheel_zoom_pending
             .saturating_add(impulse)
-            .clamp(-Self::WHEEL_ZOOM_MAX_PENDING, Self::WHEEL_ZOOM_MAX_PENDING);
+            .clamp(-max_pending, max_pending);
     }
 
     fn wheel_zoom_step(&self) -> i32 {
-        self.wheel_zoom_pending.clamp(
-            -Self::WHEEL_ZOOM_STEP_PER_TICK,
-            Self::WHEEL_ZOOM_STEP_PER_TICK,
-        )
+        let step = scale_camera_value(Self::WHEEL_ZOOM_STEP_PER_TICK, self.camera_speed);
+        self.wheel_zoom_pending.clamp(-step, step)
     }
 
     /// Per-tick wheel zoom `dy` delta (sign-compensated for `invert_vertical`),
@@ -226,13 +376,14 @@ impl PhysicalInput {
         if !self.modern_camera || blocked {
             return Ok((keys, buttons, delta));
         }
-        for (slot, (&held, &tap)) in keys
-            .iter_mut()
-            .zip(self.wasd_held.iter().zip(&self.wasd_taps))
-        {
-            *slot |= held || tap;
+        let modern_keys = self.modern_pan_keys(false);
+        if self.modern_pan_steps() > 0 {
+            for (slot, active) in keys.iter_mut().zip(modern_keys) {
+                *slot |= active;
+            }
         }
         if buttons == [false, false] && self.middle_button {
+            delta = self.scale_modern_delta(delta);
             if self.shift_held() {
                 buttons = [true, true];
             } else {
@@ -278,6 +429,15 @@ impl PhysicalInput {
     /// Exactly one successful central consumes edges/delta, even mode4/6 or
     /// a disabled callback. Later catchup callbacks retain held input only.
     pub fn consumed(&mut self) {
+        if self.modern_camera && self.camera_speed != 100 {
+            let any_pan = self.modern_pan_keys(false).into_iter().any(|k| k);
+            if any_pan {
+                let speed = u16::from(self.camera_speed.clamp(50, 200));
+                self.modern_pan_accum = (self.modern_pan_accum + speed) % 100;
+            } else {
+                self.modern_pan_accum = 50;
+            }
+        }
         self.taps = [false; 8];
         self.wasd_taps = [false; 4];
         self.delta = [0; 2];
@@ -291,6 +451,8 @@ impl PhysicalInput {
         self.taps = [false; 8];
         self.wasd_held = [false; 4];
         self.wasd_taps = [false; 4];
+        self.edge_pan = [false; 4];
+        self.modern_pan_accum = 50;
         self.modifiers = [false; 4];
         self.alt_held = [false; 2];
         self.buttons = [false; 2];
@@ -642,5 +804,123 @@ mod modern_camera_tests {
         input.wheel_zoom(-2);
         input.set_modern_camera(false);
         assert_eq!(input.wheel_zoom_delta(false, false), 0);
+    }
+
+    #[test]
+    fn camera_speed_scales_modern_pan_middle_drag_and_wheel_zoom_and_is_noop_when_off() {
+        // Pure scaling helper checks.
+        assert_eq!(scale_camera_value(10, 50), 5);
+        assert_eq!(scale_camera_value(10, 100), 10);
+        assert_eq!(scale_camera_value(10, 150), 15);
+        assert_eq!(scale_camera_value(10, 200), 20);
+        assert_eq!(scale_camera_value(-10, 50), -5);
+        assert_eq!(scale_camera_value(1, 50), 1);
+        assert_eq!(scale_camera_value(0, 200), 0);
+
+        // When modern_camera = false, camera_speed has zero effect on any input.
+        let mut off = PhysicalInput::default();
+        off.set_camera_speed(200);
+        assert_eq!(off.camera_speed(), 200);
+        assert_eq!(off.scale_modern_delta([10, -4]), [10, -4]);
+        assert_eq!(off.modern_pan_steps(), 1);
+        off.button(MouseButton::Right, true);
+        off.motion([10., -4.]);
+        assert_eq!(
+            off.camera_snapshot(false, false).unwrap(),
+            ([false; 4], [false, true], [10, -4])
+        );
+
+        // With modern_camera = true, middle-drag scales cleanly by camera_speed.
+        let mut on = PhysicalInput::default();
+        on.set_modern_camera(true);
+        on.set_camera_speed(150);
+        on.button(MouseButton::Middle, true);
+        on.motion([10., -4.]);
+        let (_, buttons, delta) = on.camera_snapshot(false, false).unwrap();
+        assert_eq!(buttons, [false, true]);
+        assert_eq!(delta, [15, -6]);
+
+        // Wheel zoom scales by camera_speed (50% vs 200%).
+        let mut slow_zoom = PhysicalInput::default();
+        slow_zoom.set_modern_camera(true);
+        slow_zoom.set_camera_speed(50);
+        slow_zoom.wheel_zoom(-1);
+        assert_eq!(slow_zoom.wheel_zoom_delta(false, false), 3);
+
+        let mut fast_zoom = PhysicalInput::default();
+        fast_zoom.set_modern_camera(true);
+        fast_zoom.set_camera_speed(200);
+        fast_zoom.wheel_zoom(-1);
+        assert_eq!(fast_zoom.wheel_zoom_delta(false, false), 12);
+
+        // WASD pan step pacing averages exact 50%, 100%, 150%, 200% over ticks.
+        for (speed, expected_total) in [(50u8, 10u32), (100, 20), (150, 30), (200, 40)] {
+            let mut paced = PhysicalInput::default();
+            paced.set_modern_camera(true);
+            paced.set_camera_speed(speed);
+            paced.key(PhysicalKey::Code(KeyCode::KeyW), true);
+            let mut total_steps = 0u32;
+            for _ in 0..20 {
+                let steps = paced.modern_pan_steps();
+                let (keys, _, _) = paced.camera_snapshot(false, false).unwrap();
+                assert_eq!(keys[3], steps > 0);
+                total_steps += u32::from(steps);
+                paced.consumed();
+            }
+            assert_eq!(total_steps, expected_total, "speed={speed}%");
+        }
+    }
+
+    #[test]
+    fn edge_scroll_toggle_suppresses_edge_pan_while_preserving_keyboard_and_drag() {
+        assert_eq!(
+            edge_pan_directions(Some([4.0, 240.0]), [640, 480], 12.0),
+            [false, true, false, false]
+        );
+        assert_eq!(
+            edge_pan_directions(Some([635.0, 5.0]), [640, 480], 12.0),
+            [true, false, false, true]
+        );
+        assert_eq!(
+            edge_pan_directions(Some([320.0, 240.0]), [640, 480], 12.0),
+            [false; 4]
+        );
+        // Outside window bounds (e.g. another monitor) never triggers edge scroll.
+        assert_eq!(
+            edge_pan_directions(Some([-5.0, 240.0]), [640, 480], 12.0),
+            [false; 4]
+        );
+
+        let mut input = PhysicalInput::default();
+        assert!(input.edge_scroll());
+        // With modern_camera = false, edge pointer never moves the camera (original parity).
+        input.set_edge_pointer(Some([2.0, 240.0]), [1280, 720]);
+        assert_eq!(input.camera_snapshot(false, false).unwrap().0, [false; 4]);
+
+        // With modern_camera = true and edge_scroll = true, left edge pans left.
+        input.set_modern_camera(true);
+        input.set_edge_pointer(Some([2.0, 240.0]), [1280, 720]);
+        assert_eq!(
+            input.camera_snapshot(false, false).unwrap().0,
+            [false, true, false, false]
+        );
+        // Blocked during modals/text entry.
+        assert_eq!(input.camera_snapshot(true, false).unwrap().0, [false; 4]);
+
+        // Disabling edge_scroll immediately suppresses edge panning while keeping
+        // keyboard (WASD/Arrows) and middle-mouse drag working cleanly!
+        input.set_edge_scroll(false);
+        input.set_edge_pointer(Some([2.0, 240.0]), [1280, 720]);
+        assert_eq!(input.camera_snapshot(false, false).unwrap().0, [false; 4]);
+        input.key(PhysicalKey::Code(KeyCode::KeyD), true);
+        assert_eq!(
+            input.camera_snapshot(false, false).unwrap().0,
+            [true, false, false, false]
+        );
+        input.button(MouseButton::Middle, true);
+        input.motion([8., 2.]);
+        let (_, buttons, delta) = input.camera_snapshot(false, false).unwrap();
+        assert_eq!(buttons, [false, true]);
+        assert_eq!(delta, [8, 2]);
     }
 }

@@ -114,6 +114,28 @@ impl BlockCamera {
         self.center[2] = self.center[2].clamp(-500., 500.);
         (eye, target)
     }
+    /// Extra keyboard-basis pan step for opt-in Modern Camera speeds above 100%.
+    pub fn pan_keys_extra(&mut self, keys: [bool; 4]) {
+        if !keys.into_iter().any(|k| k) {
+            return;
+        }
+        let angle = f64::from(self.angle);
+        let sin = f64::from(angle.sin() as f32);
+        let cos = f64::from(angle.cos() as f32);
+        for (enabled, dx, dz) in [
+            (keys[0], -sin * 2., cos * 2.),
+            (keys[1], sin * 2., -cos * 2.),
+            (keys[2], cos * 2., sin * 2.),
+            (keys[3], -cos * 2., -sin * 2.),
+        ] {
+            if enabled {
+                self.center[0] = (f64::from(self.center[0]) + dx) as f32;
+                self.center[2] = (f64::from(self.center[2]) + dz) as f32;
+            }
+        }
+        self.center[0] = self.center[0].clamp(-500., 500.);
+        self.center[2] = self.center[2].clamp(-500., 500.);
+    }
 }
 
 /// Mode12 inertia initialized by00482580: both axes enabled, denominator20,

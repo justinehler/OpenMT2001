@@ -120,17 +120,7 @@ fn apply_fields(
             .as_str()
             .and_then(Preset::parse)
             .ok_or("Invalid engine preset in configuration; file left unchanged")?;
-        let preserved = (
-            settings.window_size,
-            settings.window_mode,
-            settings.show_fps_overlay,
-        );
-        settings = RenderSettings::from_preset(preset);
-        (
-            settings.window_size,
-            settings.window_mode,
-            settings.show_fps_overlay,
-        ) = preserved;
+        settings = settings.with_preset_preserving_host_prefs(preset);
     }
     let preset = settings.preset;
     for (key, _) in RenderSettings::original().values() {

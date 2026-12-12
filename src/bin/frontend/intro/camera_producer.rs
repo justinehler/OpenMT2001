@@ -440,6 +440,9 @@ impl Producer {
     pub(super) fn raw_central(&mut self, input: camera_live::owner::Input) -> Result<(), String> {
         self.core.owner.central(input).map(|_| ())
     }
+    pub(super) fn apply_extra_key_pan(&mut self, keys: [bool; 4]) -> Result<(), String> {
+        self.core.owner.apply_extra_key_pan(keys)
+    }
     pub(super) fn flight_central(
         &mut self,
         input: openmt2001::camera::primary::FlightInput,

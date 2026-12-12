@@ -27,6 +27,8 @@ struct Voice {
     listener: Rc<Cell<Listener>>,
     gains: std::sync::Arc<Gains>,
     sink: rodio::Sink,
+    base_gain: Cell<f32>,
+    sfx_scale: Rc<Cell<f32>>,
     stopped: Cell<bool>,
 }
 /// A returned handle does not own playback. The frontend retains voices even
@@ -34,6 +36,17 @@ struct Voice {
 #[derive(Clone)]
 pub struct Handle(Rc<Voice>);
 impl Handle {
+    pub fn set_volume(&self, gain: f32) {
+        self.0.base_gain.set(gain);
+        self.refresh_volume();
+    }
+    pub(crate) fn refresh_volume(&self) {
+        let base = self.0.base_gain.get();
+        let scale = self.0.sfx_scale.get();
+        self.0
+            .sink
+            .set_volume(if scale == 1.0 { base } else { base * scale });
+    }
     pub fn set_spatial(&self, emitter: Emitter) {
         *self.0.spatial.borrow_mut() = Some(emitter);
         self.refresh_spatial();
@@ -66,11 +79,14 @@ impl Deref for Handle {
 #[cfg(any(test, feature = "test-support"))]
 impl From<rodio::Sink> for Handle {
     fn from(sink: rodio::Sink) -> Self {
+        let base_gain = sink.volume();
         Self(Rc::new(Voice {
             spatial: RefCell::new(None),
             listener: Rc::default(),
             gains: Gains::shared(),
             sink,
+            base_gain: Cell::new(base_gain),
+            sfx_scale: Rc::new(Cell::new(1.0)),
             stopped: Cell::new(false),
         }))
     }
@@ -80,12 +96,22 @@ struct Entry {
     handle: Handle,
     age: i32,
 }
-#[derive(Default)]
 pub struct Owner {
     listener: Rc<Cell<Listener>>,
+    sfx_scale: Rc<Cell<f32>>,
     // Cached voices compete only within their case-sensitive sample group.
     cached: HashMap<String, [Option<Entry>; 4]>,
     streamed: [Option<Entry>; 10],
+}
+impl Default for Owner {
+    fn default() -> Self {
+        Self {
+            listener: Rc::default(),
+            sfx_scale: Rc::new(Cell::new(1.0)),
+            cached: HashMap::new(),
+            streamed: Default::default(),
+        }
+    }
 }
 impl Owner {
     /// The caller has already decoded the resource from its supplied file.
@@ -103,6 +129,18 @@ impl Owner {
         .path();
         self.cached.entry(path).or_default();
         true
+    }
+    pub fn set_sfx_scale(&mut self, scale: f32) {
+        self.sfx_scale.set(scale);
+        for entry in self
+            .cached
+            .values()
+            .flatten()
+            .chain(self.streamed.iter())
+            .flatten()
+        {
+            entry.handle.refresh_volume();
+        }
     }
     pub fn set_listener(&mut self, listener: Listener) {
         self.listener.set(listener);
@@ -205,7 +243,8 @@ impl Owner {
             previous.handle.stop();
         }
         let sink = rodio::Sink::connect_new(mixer);
-        sink.set_volume(gain);
+        let scale = self.sfx_scale.get();
+        sink.set_volume(if scale == 1.0 { gain } else { gain * scale });
         let source = rodio::buffer::SamplesBuffer::new(1, 22_050, samples.to_vec());
         let gains = Gains::shared();
         // Repeat raw PCM, not rendered stereo: rodio buffers repeat input,
@@ -224,6 +263,8 @@ impl Owner {
             listener: self.listener.clone(),
             gains,
             sink,
+            base_gain: Cell::new(gain),
+            sfx_scale: self.sfx_scale.clone(),
             stopped: Cell::new(false),
         });
         slots[index] = Some(Entry {

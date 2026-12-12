@@ -9,7 +9,10 @@
 //! `post_aa = off|fxaa`, `anisotropy = 1|2|4|8|16` (integer bounds clamp to 1..=16),
 //! `present_filter = linear|nearest|sharp-bilinear`, `ui_filter = original|mmpx2x`,
 //! `draw_distance_scale = 1.0..=2.0`, `texture_overrides = true|false`, `fog = true|false`,
-//! `turbo_speed = true|false`, `modern_camera = true|false`, `show_fps_overlay = true|false`.
+//! `turbo_speed = true|false`, `modern_camera = true|false`, `show_fps_overlay = true|false`,
+//! `master_volume = 0..=100`, `music_volume = 0..=100`, `sfx_volume = 0..=100`,
+//! `audio_muted = true|false`, `camera_speed = 50..=200`, `edge_scroll = true|false`,
+//! `fps_cap = vsync|60|120|unlimited`.
 //! The last preset in a file selects its base; other keys override that base.
 use std::{fmt, fs, path::Path};
 
@@ -51,6 +54,23 @@ impl FrameLayout {
 named_values!(PostAa { Off => "off", Fxaa => "fxaa" });
 named_values!(PresentFilter { Linear => "linear", Nearest => "nearest", SharpBilinear => "sharp-bilinear" });
 named_values!(UiFilter { Original => "original", Mmpx2x => "mmpx2x" });
+named_values!(FpsCap {
+    Vsync => "vsync",
+    Cap60 => "60",
+    Cap120 => "120",
+    Unlimited => "unlimited",
+});
+impl FpsCap {
+    /// Target frame interval for software pacing (`Cap60` / `Cap120`), or `None`
+    /// when VSync or uncapped presentation controls the frame cadence.
+    pub fn frame_interval(self) -> Option<std::time::Duration> {
+        match self {
+            Self::Vsync | Self::Unlimited => None,
+            Self::Cap60 => Some(std::time::Duration::from_nanos(1_000_000_000 / 60)),
+            Self::Cap120 => Some(std::time::Duration::from_nanos(1_000_000_000 / 120)),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RenderScale {
@@ -97,6 +117,20 @@ pub struct RenderSettings {
     pub modern_camera: bool,
     /// Optional corner FPS and frame-time HUD (OFF by default).
     pub show_fps_overlay: bool,
+    /// Master engine audio volume percentage (`0..=100`, default `100`).
+    pub master_volume: u8,
+    /// Music engine mixer volume percentage (`0..=100`, default `100`).
+    pub music_volume: u8,
+    /// Sound effects engine mixer volume percentage (`0..=100`, default `100`).
+    pub sfx_volume: u8,
+    /// Quick-mute toggle for all frontend audio (OFF by default).
+    pub audio_muted: bool,
+    /// Opt-in Modern Camera pan/orbit/zoom sensitivity percentage (`50..=200`, default `100`).
+    pub camera_speed: u8,
+    /// Screen-edge camera panning toggle when Modern Camera is active (ON by default).
+    pub edge_scroll: bool,
+    /// Frame pacing & surface presentation policy (`Vsync` by default).
+    pub fps_cap: FpsCap,
 }
 impl Default for RenderSettings {
     fn default() -> Self {
@@ -122,6 +156,13 @@ impl RenderSettings {
             turbo_speed: false,
             modern_camera: false,
             show_fps_overlay: false,
+            master_volume: 100,
+            music_volume: 100,
+            sfx_volume: 100,
+            audio_muted: false,
+            camera_speed: 100,
+            edge_scroll: true,
+            fps_cap: FpsCap::Vsync,
         }
     }
     pub fn enhanced() -> Self {
@@ -224,19 +265,37 @@ impl RenderSettings {
         }
         settings
     }
+    /// Apply a graphics preset while keeping host-local display/HUD/audio preferences.
+    pub fn with_preset_preserving_host_prefs(&self, preset: Preset) -> Self {
+        let mut next = match preset {
+            Preset::Original => Self::original(),
+            Preset::Enhanced => Self::enhanced(),
+            Preset::Custom => Self {
+                preset: Preset::Custom,
+                ..self.clone()
+            },
+        };
+        next.window_size = self.window_size;
+        next.window_mode = self.window_mode;
+        next.show_fps_overlay = self.show_fps_overlay;
+        next.master_volume = self.master_volume;
+        next.music_volume = self.music_volume;
+        next.sfx_volume = self.sfx_volume;
+        next.audio_muted = self.audio_muted;
+        next
+    }
     /// CLI precedence: file, then the selected preset, then overrides in order.
     pub fn apply_cli(&mut self, preset: Option<&str>, overrides: &[String]) {
         if let Some(value) = preset {
-            let preserved = (self.window_size, self.window_mode, self.show_fps_overlay);
-            *self = match value {
-                "original" => Self::original(),
-                "enhanced" => Self::enhanced(),
+            let target = match value {
+                "original" => Preset::Original,
+                "enhanced" => Preset::Enhanced,
                 _ => {
                     eprintln!("Render settings: invalid CLI preset {value:?}; using Original");
-                    Self::original()
+                    Preset::Original
                 }
             };
-            (self.window_size, self.window_mode, self.show_fps_overlay) = preserved;
+            *self = self.with_preset_preserving_host_prefs(target);
         }
         for entry in overrides {
             let result = match entry.split_once('=') {
@@ -312,6 +371,12 @@ impl RenderSettings {
             "fog" => assign!(fog, value.parse::<bool>().ok()),
             "turbo_speed" => assign!(turbo_speed, value.parse::<bool>().ok()),
             "modern_camera" => assign!(modern_camera, value.parse::<bool>().ok()),
+            "camera_speed" => assign!(
+                camera_speed,
+                value.parse::<u32>().ok().map(|v| v.clamp(50, 200) as u8)
+            ),
+            "edge_scroll" => assign!(edge_scroll, value.parse::<bool>().ok()),
+            "fps_cap" => assign!(fps_cap, FpsCap::parse(value)),
             "show_fps_overlay" => match value.parse::<bool>().ok() {
                 Some(show) => {
                     self.show_fps_overlay = show;
@@ -322,12 +387,52 @@ impl RenderSettings {
                     return Err(format!("invalid show_fps_overlay={value:?}"));
                 }
             },
+            "master_volume" => match value.parse::<u32>().ok().map(|v| v.clamp(0, 100) as u8) {
+                Some(level) => {
+                    self.master_volume = level;
+                    return Ok(());
+                }
+                None => {
+                    self.master_volume = original.master_volume;
+                    return Err(format!("invalid master_volume={value:?}"));
+                }
+            },
+            "music_volume" => match value.parse::<u32>().ok().map(|v| v.clamp(0, 100) as u8) {
+                Some(level) => {
+                    self.music_volume = level;
+                    return Ok(());
+                }
+                None => {
+                    self.music_volume = original.music_volume;
+                    return Err(format!("invalid music_volume={value:?}"));
+                }
+            },
+            "sfx_volume" => match value.parse::<u32>().ok().map(|v| v.clamp(0, 100) as u8) {
+                Some(level) => {
+                    self.sfx_volume = level;
+                    return Ok(());
+                }
+                None => {
+                    self.sfx_volume = original.sfx_volume;
+                    return Err(format!("invalid sfx_volume={value:?}"));
+                }
+            },
+            "audio_muted" => match value.parse::<bool>().ok() {
+                Some(muted) => {
+                    self.audio_muted = muted;
+                    return Ok(());
+                }
+                None => {
+                    self.audio_muted = original.audio_muted;
+                    return Err(format!("invalid audio_muted={value:?}"));
+                }
+            },
             _ => return Err(format!("unknown key {key:?}; ignored")),
         }
         self.preset = Preset::Custom;
         Ok(())
     }
-    fn values(&self) -> [(&'static str, String); 15] {
+    fn values(&self) -> [(&'static str, String); 22] {
         [
             ("render_scale", self.render_scale.to_string()),
             ("msaa", self.msaa.to_string()),
@@ -344,6 +449,13 @@ impl RenderSettings {
             ("turbo_speed", self.turbo_speed.to_string()),
             ("modern_camera", self.modern_camera.to_string()),
             ("show_fps_overlay", self.show_fps_overlay.to_string()),
+            ("master_volume", self.master_volume.to_string()),
+            ("music_volume", self.music_volume.to_string()),
+            ("sfx_volume", self.sfx_volume.to_string()),
+            ("audio_muted", self.audio_muted.to_string()),
+            ("camera_speed", self.camera_speed.to_string()),
+            ("edge_scroll", self.edge_scroll.to_string()),
+            ("fps_cap", self.fps_cap.to_string()),
         ]
     }
     pub fn startup_line(&self) -> String {
@@ -473,20 +585,12 @@ impl EnginePage {
         let s = &mut self.settings;
         match self.selected {
             0 => {
-                let preserved = (s.window_size, s.window_mode, s.show_fps_overlay);
-                *s = match next(
+                let target = next(
                     s.preset,
                     &[Preset::Original, Preset::Enhanced, Preset::Custom],
                     direction,
-                ) {
-                    Preset::Original => RenderSettings::original(),
-                    Preset::Enhanced => RenderSettings::enhanced(),
-                    Preset::Custom => RenderSettings {
-                        preset: Preset::Custom,
-                        ..s.clone()
-                    },
-                };
-                (s.window_size, s.window_mode, s.show_fps_overlay) = preserved;
+                );
+                *s = s.with_preset_preserving_host_prefs(target);
                 return;
             }
             1 => {
@@ -909,6 +1013,9 @@ mod tests {
             ("fog", vec!["true", "false"]),
             ("turbo_speed", vec!["true", "false"]),
             ("modern_camera", vec!["true", "false"]),
+            ("camera_speed", vec!["50", "100", "150", "200"]),
+            ("edge_scroll", vec!["true", "false"]),
+            ("fps_cap", vec!["vsync", "60", "120", "unlimited"]),
         ] {
             for value in values {
                 let settings = RenderSettings::parse(&format!("{key} = {value} # comment"));
@@ -1013,6 +1120,13 @@ mod tests {
             ("window_size", "not-a-size"),
             ("window_mode", "exclusive"),
             ("show_fps_overlay", "yes"),
+            ("master_volume", "-1"),
+            ("music_volume", "loud"),
+            ("sfx_volume", "NaN"),
+            ("audio_muted", "yes"),
+            ("camera_speed", "fast"),
+            ("edge_scroll", "maybe"),
+            ("fps_cap", "144"),
         ] {
             let mut warnings = Vec::new();
             let settings = RenderSettings::parse_with_warning(
@@ -1123,5 +1237,83 @@ mod tests {
         assert_eq!(settings.msaa, 4);
         assert_eq!(settings.window_size, None);
         assert_eq!(settings.window_mode, WindowMode::Windowed);
+    }
+    #[test]
+    fn audio_camera_and_fps_cap_defaults_clamping_and_round_trips() {
+        let orig = RenderSettings::original();
+        assert_eq!(orig.master_volume, 100);
+        assert_eq!(orig.music_volume, 100);
+        assert_eq!(orig.sfx_volume, 100);
+        assert!(!orig.audio_muted);
+        assert_eq!(orig.camera_speed, 100);
+        assert!(orig.edge_scroll);
+        assert_eq!(orig.fps_cap, FpsCap::Vsync);
+        assert_eq!(RenderSettings::enhanced().master_volume, 100);
+        assert_eq!(RenderSettings::enhanced().camera_speed, 100);
+        assert!(RenderSettings::enhanced().edge_scroll);
+        assert_eq!(RenderSettings::enhanced().fps_cap, FpsCap::Vsync);
+
+        // Out-of-bounds integer inputs clamp cleanly without warnings.
+        let mut warnings = Vec::new();
+        let clamped = RenderSettings::parse_with_warning(
+            "master_volume=250\nmusic_volume=0\nsfx_volume=135\ncamera_speed=10\n",
+            |w| warnings.push(w),
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(clamped.master_volume, 100);
+        assert_eq!(clamped.music_volume, 0);
+        assert_eq!(clamped.sfx_volume, 100);
+        assert_eq!(clamped.camera_speed, 50);
+
+        let high_speed = RenderSettings::parse_with_warning("camera_speed=999\n", |w| {
+            warnings.push(w);
+        });
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(high_speed.camera_speed, 200);
+
+        // Full INI + JSON round-trip with unknown key ignored gracefully.
+        let parsed = RenderSettings::parse(
+            "preset=enhanced\nmaster_volume=80\nmusic_volume=60\nsfx_volume=40\naudio_muted=true\ncamera_speed=150\nedge_scroll=false\nfps_cap=120\nfuture_unknown=xyz\n",
+        );
+        assert_eq!(parsed.master_volume, 80);
+        assert_eq!(parsed.music_volume, 60);
+        assert_eq!(parsed.sfx_volume, 40);
+        assert!(parsed.audio_muted);
+        assert_eq!(parsed.camera_speed, 150);
+        assert!(!parsed.edge_scroll);
+        assert_eq!(parsed.fps_cap, FpsCap::Cap120);
+        assert_eq!(RenderSettings::parse(&parsed.to_ini()), parsed);
+
+        // Host audio preferences round-trip cleanly without clobbering the active preset.
+        for (key, vals) in [
+            ("master_volume", &["0", "50", "100"][..]),
+            ("music_volume", &["0", "75", "100"][..]),
+            ("sfx_volume", &["0", "25", "100"][..]),
+            ("audio_muted", &["true", "false"][..]),
+        ] {
+            for value in vals {
+                let s = RenderSettings::parse(&format!("{key} = {value} # comment"));
+                assert_eq!(s.preset, Preset::Original, "{key}={value}");
+                assert_eq!(
+                    s.values().into_iter().find(|(k, _)| *k == key).unwrap().1,
+                    *value
+                );
+                assert_eq!(RenderSettings::parse(&s.to_ini()), s, "{key}={value}");
+            }
+        }
+
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("f10-audio-camera-fpscap");
+        let path = scratch.0.join("config.json");
+        storage::save(&path, &parsed).unwrap();
+        assert_eq!(storage::load(&scratch.0, &path).unwrap(), parsed);
+
+        // FpsCap frame interval durations.
+        assert_eq!(FpsCap::Vsync.frame_interval(), None);
+        assert_eq!(FpsCap::Unlimited.frame_interval(), None);
+        let i60 = FpsCap::Cap60.frame_interval().unwrap();
+        let i120 = FpsCap::Cap120.frame_interval().unwrap();
+        assert!((i60.as_secs_f64() - 1.0 / 60.0).abs() < 1e-6);
+        assert!((i120.as_secs_f64() - 1.0 / 120.0).abs() < 1e-6);
+        assert!(i120 < i60);
     }
 }
