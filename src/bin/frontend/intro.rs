@@ -1913,6 +1913,7 @@ pub struct Intro {
     frame_target: FrameTarget,
     render_scale: crate::render_settings::RenderScale,
     frame_layout: crate::render_settings::FrameLayout,
+    ui_filter: crate::render_settings::UiFilter,
     post_aa: crate::render_settings::PostAa,
     fog_enabled: bool,
     turbo_speed_enabled: bool,
@@ -1927,6 +1928,8 @@ pub struct Intro {
     engine_store: crate::render_settings::storage::Store,
     pending_window_mode: Option<crate::render_settings::WindowMode>,
     fps_overlay: crate::fps_overlay::FpsOverlay,
+    screenshot_toast: crate::screenshot_toast::ScreenshotToast,
+    screenshot_toast_overlay: crate::screenshot_toast::ScreenshotToastOverlay,
     started: Instant,
     city_ui_clock: crate::menu::front_main::Clock,
     city_ui_updated: Instant,
@@ -2455,6 +2458,7 @@ impl Intro {
             frame_target,
             render_scale: settings.render_scale,
             frame_layout: settings.frame_layout,
+            ui_filter: settings.ui_filter,
             post_aa: settings.post_aa,
             fog_enabled: settings.fog,
             turbo_speed_enabled: settings.turbo_speed,
@@ -2472,6 +2476,8 @@ impl Intro {
             engine_store: engine_store.clone(),
             pending_window_mode: None,
             fps_overlay,
+            screenshot_toast: Default::default(),
+            screenshot_toast_overlay: Default::default(),
             started: Instant::now(),
             city_ui_clock: Default::default(),
             city_ui_updated: Instant::now(),
@@ -2586,7 +2592,33 @@ impl Intro {
     pub(crate) fn capabilities(&self) -> openmt2001::executable::notice::Report {
         self.assets.inputs.capabilities.clone()
     }
+    pub(crate) fn frame_layout(&self) -> crate::render_settings::FrameLayout {
+        self.frame_layout
+    }
+    pub(crate) fn ui_filter(&self) -> crate::render_settings::UiFilter {
+        self.ui_filter
+    }
+    pub(crate) fn queue_screenshot(&mut self) {
+        self.screenshot.request();
+    }
+    pub(crate) fn any_text_focused(&self) -> bool {
+        self.text_focused()
+            || self
+                .menu
+                .as_ref()
+                .is_some_and(crate::menu::Menu::is_editing)
+    }
     fn present_frame(&mut self, presenter: &Presenter) -> Result<(), String> {
+        // 0x458af0 captures the fully painted frame, interface included, strictly
+        // BEFORE engine HUD toasts are drawn so the toast is never in the capture.
+        if self.screenshot.take_pending() {
+            self.renderer.flush_batch();
+            let _ = crate::screenshot_toast::capture_then_toast(
+                &mut self.screenshot_toast,
+                Instant::now,
+                || screenshot::capture(presenter, &self.frame_target.binding),
+            );
+        }
         self.content_notice.draw(
             &self.assets.inputs.capabilities,
             self.started.elapsed().as_secs(),
@@ -2635,6 +2667,13 @@ impl Intro {
             &self.frame_target,
         )?;
         self.fps_overlay.draw(
+            &self.assets.settings_menu,
+            &self.renderer,
+            &self.frame_target,
+        )?;
+        self.screenshot_toast_overlay.draw(
+            &self.screenshot_toast,
+            Instant::now(),
             &self.assets.settings_menu,
             &self.renderer,
             &self.frame_target,

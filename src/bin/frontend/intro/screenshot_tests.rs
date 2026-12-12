@@ -137,6 +137,18 @@ fn focus_changes_neither_press_nor_hold_keys() {
     assert!(!input.take_pending());
 }
 
+#[test]
+fn direct_request_queues_single_capture_without_affecting_alt_f5() {
+    let mut input = Input::default();
+    input.request();
+    assert!(input.take_pending());
+    assert!(!input.take_pending());
+    // Alt+F5 still works immediately after an F12 request.
+    input.sample(key(KeyCode::AltLeft, true, false), true);
+    input.sample(key(KeyCode::F5, true, false), true);
+    assert!(input.take_pending());
+}
+
 /// A 1280x960 frame (the city frame texture's internal size) with one colour
 /// per quadrant: red, green / blue, white.
 fn quadrant_frame(device: &wgpu::Device, queue: &wgpu::Queue, blit: &Blit) -> wgpu::BindGroup {

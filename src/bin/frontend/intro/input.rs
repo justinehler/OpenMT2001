@@ -195,6 +195,7 @@ impl Intro {
             self.renderer.set_surface_anisotropy(anisotropy);
         }
         if let Some(ui_filter) = apply.ui_filter {
+            self.ui_filter = ui_filter;
             self.renderer
                 .set_ui_mmpx(ui_filter == crate::render_settings::UiFilter::Mmpx2x);
         }

@@ -248,9 +248,11 @@ class PackagingTests(unittest.TestCase):
         contents = source.read_text()
         self.assertTrue(contents.startswith("[Desktop Entry]\n"))
         keys = dict(line.split("=", 1) for line in contents.splitlines() if "=" in line)
-        for key, value in {"Type": "Application", "Name": "OpenMT2001", "Terminal": "false",
-                           "Categories": "Game;Simulation;", "StartupWMClass": "openmt2001",
-                           "Icon": "openmt2001"}.items():
+        for key, value in {"Type": "Application", "Name": "OpenMT2001",
+                           "GenericName": "City-Building Strategy Game", "Terminal": "false",
+                           "Categories": "Game;Simulation;StrategyGame;",
+                           "Keywords": "city;tycoon;strategy;simulation;game;",
+                           "StartupWMClass": "openmt2001", "Icon": "openmt2001"}.items():
             self.assertEqual(keys[key], value)
         self.assertTrue(keys["Comment"].strip())
         if validator := shutil.which("desktop-file-validate"):

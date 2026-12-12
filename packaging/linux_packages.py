@@ -19,10 +19,12 @@ BIN_LINK = "../lib/openmt2001/openmt2001"
 DESKTOP = """[Desktop Entry]
 Type=Application
 Name=OpenMT2001
+GenericName=City-Building Strategy Game
 Comment=Build and manage a city with your own game files
 Exec=openmt2001
 Icon=openmt2001
-Categories=Game;Simulation;
+Categories=Game;Simulation;StrategyGame;
+Keywords=city;tycoon;strategy;simulation;game;
 Terminal=false
 StartupWMClass=openmt2001
 """

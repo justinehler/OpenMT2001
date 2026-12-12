@@ -80,6 +80,10 @@ impl Input {
             _ => {}
         }
     }
+    /// Queue a capture directly (used by the F12 screenshot hotkey).
+    pub(super) fn request(&mut self) {
+        self.pending = true;
+    }
     /// Take the queued capture, if any.
     pub(super) fn take_pending(&mut self) -> bool {
         std::mem::take(&mut self.pending)
@@ -88,8 +92,9 @@ impl Input {
 
 /// Repaint the presented frame at the window's pixel size. Finder's working
 /// directory is not writable, so macOS uses the per-user screenshots folder.
-/// Failures are logged; the game keeps running.
-pub(super) fn capture(presenter: &Presenter, frame: &wgpu::BindGroup) {
+/// Failures are logged; the game keeps running. Returns the saved path or
+/// error reason so the HUD toast can display it AFTER capture completes.
+pub(super) fn capture(presenter: &Presenter, frame: &wgpu::BindGroup) -> Result<PathBuf, String> {
     let saved = presenter.capture(frame).and_then(|shot| {
         let directory = output_directory();
         if !directory.as_os_str().is_empty() {
@@ -97,13 +102,14 @@ pub(super) fn capture(presenter: &Presenter, frame: &wgpu::BindGroup) {
         }
         save(&directory, shot.width, shot.height, &shot.rgba).map_err(|e| e.to_string())
     });
-    match saved {
+    match &saved {
         Ok(path) => {
-            let shown = std::env::current_dir().map_or(path.clone(), |dir| dir.join(&path));
+            let shown = std::env::current_dir().map_or(path.clone(), |dir| dir.join(path));
             eprintln!("Screenshot saved to {}", shown.display());
         }
         Err(error) => eprintln!("Screenshot failed: {error}"),
     }
+    saved
 }
 
 fn output_directory() -> PathBuf {

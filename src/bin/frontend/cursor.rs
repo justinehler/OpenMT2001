@@ -105,11 +105,57 @@ impl Images {
 /// using the same rectangle as drawing and pointer input.
 const UI_SPACE: [u32; 2] = [640, 480];
 
-/// Per-axis scale of the software cursor in a window of `size` physical pixels.
-/// Hardware cursors stay at texel size, as loaded by 0x439000.
-fn ui_scale(size: [u32; 2], hardware_cursor: bool, layout: FrameLayout) -> [f64; 2] {
-    if hardware_cursor || size[0] == 0 || size[1] == 0 {
+/// Clamp a display DPI scale factor into a safe, non-shrinking range.
+/// Invalid or sub-1.0 scale factors fall back to 1.0 so cursors never shrink
+/// below their native texel size.
+pub fn sanitize_scale_factor(scale_factor: f64) -> f64 {
+    if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor.clamp(1.0, 4.0)
+    } else {
+        1.0
+    }
+}
+
+/// Hardware cursor backing scale for `winit::window::CustomCursor::from_rgba`.
+///
+/// On Windows (`CreateIconIndirect`), X11 (`XcursorImage`), and Wayland
+/// (`PhysicalSize/PhysicalPosition::to_logical(scale)`), `CustomCursor` takes
+/// **physical pixels**, so a 32x32 `.cur` uploaded unscaled on a 2x HiDPI
+/// display renders at 0.5x tiny size; scaling by `scale_factor` keeps the
+/// cursor at its proper 32x32 logical size with crisp Retina detail.
+///
+/// On macOS, `winit 0.30`'s `CustomCursor` creates an `NSImage` whose logical
+/// point size equals `(width, height)`, so 32x32 already renders at 32x32 pt
+/// (64x64 Retina pixels) without doubling.
+pub fn hardware_scale(scale_factor: f64, logical_points_api: bool) -> [f64; 2] {
+    if logical_points_api {
         return [1.0, 1.0];
+    }
+    let s = sanitize_scale_factor(scale_factor);
+    [s, s]
+}
+
+/// Per-axis scale of the software cursor in a window of `size` physical pixels.
+/// At 1.0x DPI, hardware cursors stay at texel size, as loaded by 0x439000.
+#[cfg(test)]
+fn ui_scale(size: [u32; 2], hardware_cursor: bool, layout: FrameLayout) -> [f64; 2] {
+    ui_scale_for_dpi(size, hardware_cursor, layout, 1.0, false)
+}
+
+/// DPI-aware per-axis scale for custom cursors in a window of `size` physical
+/// pixels at display `scale_factor`.
+pub fn ui_scale_for_dpi(
+    size: [u32; 2],
+    hardware_cursor: bool,
+    layout: FrameLayout,
+    scale_factor: f64,
+    logical_points_api: bool,
+) -> [f64; 2] {
+    if size[0] == 0 || size[1] == 0 {
+        return [1.0, 1.0];
+    }
+    if hardware_cursor {
+        return hardware_scale(scale_factor, logical_points_api);
     }
     let [_, _, width, height] = crate::present::ui_rect(size, layout);
     [
@@ -225,6 +271,55 @@ impl Image {
         Ok(enlarged.scaled(scale.map(|factor| factor / 2.0)))
     }
 
+    /// Crisp nearest-neighbor scaling for pixel-art hardware cursors on HiDPI
+    /// displays: keeps 1px outlines razor-sharp and preserves binary alpha
+    /// (`0` / `255`) with zero blurry fringes at 1.5x, 2.0x, etc.
+    fn scaled_nearest(&self, scale: [f64; 2]) -> Self {
+        if scale == [1.0, 1.0] {
+            return Self {
+                width: self.width,
+                height: self.height,
+                rgba: self.rgba.clone(),
+                hotspot: self.hotspot,
+            };
+        }
+        let source = [u32::from(self.width), u32::from(self.height)];
+        let size = [0, 1].map(|axis| {
+            ((f64::from(source[axis]) * scale[axis]).round() as u32).clamp(1, u32::from(u16::MAX))
+        });
+        let stride = source[0] as usize * 4;
+        let mut rgba = Vec::with_capacity(size[0] as usize * size[1] as usize * 4);
+        for y in 0..size[1] {
+            let sy =
+                (((f64::from(y) + 0.5) / scale[1]).floor() as usize).min(source[1] as usize - 1);
+            for x in 0..size[0] {
+                let sx = (((f64::from(x) + 0.5) / scale[0]).floor() as usize)
+                    .min(source[0] as usize - 1);
+                let at = sy * stride + sx * 4;
+                rgba.extend_from_slice(&self.rgba[at..at + 4]);
+            }
+        }
+        let hotspot = [0, 1].map(|axis| {
+            ((f64::from(self.hotspot[axis]) * scale[axis]).round() as u32).min(size[axis] - 1)
+                as u16
+        });
+        Self {
+            width: size[0] as u16,
+            height: size[1] as u16,
+            rgba,
+            hotspot,
+        }
+    }
+
+    /// HiDPI-aware scaling for on-disk hardware `.cur` images. At `1.0x` with
+    /// `UiFilter::Original` the uploaded bytes and hotspot are bit-identical.
+    fn scaled_hardware(&self, scale: [f64; 2], filter: UiFilter) -> Result<Self, String> {
+        if filter == UiFilter::Mmpx2x {
+            return self.filtered_scaled(scale, filter);
+        }
+        Ok(self.scaled_nearest(scale))
+    }
+
     /// The image as the original's 2D path shows it at `scale`: bilinear samples at
     /// texel centres with clamped edges, interpolating straight RGBA like the
     /// fixed-function sampler, and the hotspot scaled with it.
@@ -300,16 +395,30 @@ impl Cursors {
             cursors: Vec::new(),
         }
     }
-    /// Rebuilds the cursors for a window of `size` physical pixels. Returns whether
-    /// they changed, in which case the shown cursor has to be set again.
+    pub fn set_filter(&mut self, filter: UiFilter) {
+        if self.filter != filter {
+            self.filter = filter;
+            self.scale = None;
+        }
+    }
+    /// Rebuilds the cursors for a window of `size` physical pixels at display
+    /// `scale_factor`. Returns whether they changed, in which case the shown
+    /// cursor has to be set again.
     pub fn update(
         &mut self,
         event_loop: &ActiveEventLoop,
         size: [u32; 2],
         hardware_cursor: bool,
         layout: FrameLayout,
+        scale_factor: f64,
     ) -> Result<bool, String> {
-        let scale = ui_scale(size, hardware_cursor, layout);
+        let scale = ui_scale_for_dpi(
+            size,
+            hardware_cursor,
+            layout,
+            scale_factor,
+            cfg!(target_os = "macos"),
+        );
         if self.scale == Some(scale) {
             return Ok(false);
         }
@@ -318,7 +427,11 @@ impl Cursors {
             .0
             .iter()
             .map(|image| {
-                let image = image.filtered_scaled(scale, self.filter)?;
+                let image = if hardware_cursor {
+                    image.scaled_hardware(scale, self.filter)?
+                } else {
+                    image.filtered_scaled(scale, self.filter)?
+                };
                 let source = CustomCursor::from_rgba(
                     image.rgba,
                     image.width,
@@ -789,6 +902,28 @@ impl Software {
         }
         Ok(())
     }
+    /// Physical pixel rectangle `[left, top, width, height]` of a software
+    /// cursor quad when drawn on a `target` framebuffer with `layout`.
+    /// The hotspot maps directly onto the physical pointer coordinate.
+    pub fn physical_rect(
+        image_size: [u16; 2],
+        hotspot: [u16; 2],
+        pointer_ui: [f32; 2],
+        target: [u32; 2],
+        layout: FrameLayout,
+    ) -> [f32; 4] {
+        let [ux, uy, uw, uh] = crate::present::ui_rect(target, layout);
+        let sx = uw / 640.;
+        let sy = uh / 480.;
+        let left = ux + (pointer_ui[0] - f32::from(hotspot[0])) * sx;
+        let top = uy + (pointer_ui[1] - f32::from(hotspot[1])) * sy;
+        [
+            left,
+            top,
+            f32::from(image_size[0]) * sx,
+            f32::from(image_size[1]) * sy,
+        ]
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1022,6 +1157,161 @@ mod mode_tests {
         assert!(Image::from_cur(&bytes[..130]).is_err());
         bytes[10..12].copy_from_slice(&2u16.to_le_bytes());
         assert!(Image::from_cur(&bytes).is_err());
+    }
+
+    #[test]
+    fn hidpi_hardware_cursor_scales_crisply_across_1x_1_5x_and_2x_without_shrinking() {
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for y in 4..20 {
+            for x in 4..16 {
+                let i = (y * 32 + x) * 4;
+                rgba[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+        let cursor = Image {
+            width: 32,
+            height: 32,
+            rgba,
+            hotspot: [7, 12],
+        };
+
+        // 1.0x Original 1024x768 must remain bit-identical.
+        assert_eq!(
+            ui_scale_for_dpi([1024, 768], true, FrameLayout::Stretch, 1.0, false),
+            [1.0, 1.0]
+        );
+        let original = cursor
+            .scaled_hardware([1.0, 1.0], UiFilter::Original)
+            .unwrap();
+        assert_eq!([original.width, original.height], [32, 32]);
+        assert_eq!(original.hotspot, [7, 12]);
+        assert_eq!(original.rgba, cursor.rgba);
+
+        // 1.5x (Windows 150%) and 2.0x (Retina / 200%) physical-pixel APIs scale
+        // dimensions and hotspots proportionally with crisp binary alpha.
+        for (scale_factor, expected_dim, expected_hotspot) in [
+            (1.0_f64, [32, 32], [7, 12]),
+            (1.5_f64, [48, 48], [11, 18]),
+            (2.0_f64, [64, 64], [14, 24]),
+        ] {
+            for layout in [FrameLayout::Stretch, FrameLayout::Widescreen] {
+                let window = [
+                    (1024.0 * scale_factor).round() as u32,
+                    (768.0 * scale_factor).round() as u32,
+                ];
+                let scale = ui_scale_for_dpi(window, true, layout, scale_factor, false);
+                assert_eq!(
+                    scale,
+                    [scale_factor, scale_factor],
+                    "{layout:?} {scale_factor}"
+                );
+                let scaled = cursor.scaled_hardware(scale, UiFilter::Original).unwrap();
+                assert_eq!([scaled.width, scaled.height], expected_dim);
+                assert_eq!(scaled.hotspot, expected_hotspot);
+                assert!(
+                    scaled
+                        .rgba
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|px| px[3] == 0 || px[3] == 255),
+                    "hardware nearest scaling must preserve crisp binary alpha at {scale_factor}x"
+                );
+            }
+        }
+
+        // Exact 2x MMPX hardware cursor produces crisp 64x64 with doubled hotspot.
+        let mmpx_2x = cursor
+            .scaled_hardware([2.0, 2.0], UiFilter::Mmpx2x)
+            .unwrap();
+        assert_eq!([mmpx_2x.width, mmpx_2x.height], [64, 64]);
+        assert_eq!(mmpx_2x.hotspot, [14, 24]);
+
+        // Logical-point APIs (macOS NSCursor) stay 1.0x so macOS does not double-size to 64pt.
+        assert_eq!(
+            ui_scale_for_dpi([3024, 1964], true, FrameLayout::Widescreen, 2.0, true),
+            [1.0, 1.0]
+        );
+        // Invalid or sub-1.0 scale factors safely clamp to 1.0.
+        for bad in [0.0, -2.0, 0.5, f64::NAN, f64::INFINITY] {
+            assert_eq!(sanitize_scale_factor(bad), 1.0);
+        }
+    }
+
+    #[test]
+    fn software_cursor_size_and_hotspot_match_hidpi_scale_factors_in_stretch_and_widescreen() {
+        // Logical 1024x768 (4:3 Stretch) and logical 1280x800 (16:10 Widescreen)
+        // across 1.0x, 1.5x, and 2.0x display scale factors must keep identical
+        // logical cursor sizes and map the hotspot onto the exact physical pointer.
+        let cursor_size = [32u16, 32u16];
+        let hotspot = [5u16, 1u16];
+
+        for (layout, logical) in [
+            (FrameLayout::Stretch, [1024u32, 768u32]),
+            (FrameLayout::Widescreen, [1280u32, 800u32]),
+        ] {
+            let mut baseline_logical_size: Option<[f32; 2]> = None;
+            for scale_factor in [1.0f64, 1.5, 2.0] {
+                let physical = [
+                    (f64::from(logical[0]) * scale_factor).round() as u32,
+                    (f64::from(logical[1]) * scale_factor).round() as u32,
+                ];
+                let scale = ui_scale_for_dpi(physical, false, layout, scale_factor, false);
+                // Logical cursor scale = physical scale / scale_factor stays constant (no 0.5x shrink!).
+                let px = [f64::from(physical[0]) * 0.37, f64::from(physical[1]) * 0.42];
+                let pt_ui = pointer(px, physical, layout).unwrap();
+                let [left, top, width, height] =
+                    Software::physical_rect(cursor_size, hotspot, pt_ui, physical, layout);
+                let logical_w = width / scale_factor as f32;
+                let logical_h = height / scale_factor as f32;
+                if let Some([base_w, base_h]) = baseline_logical_size {
+                    assert!(
+                        (logical_w - base_w).abs() < 0.1,
+                        "{layout:?} {scale_factor}x width drift: {logical_w} vs {base_w}"
+                    );
+                    assert!(
+                        (logical_h - base_h).abs() < 0.1,
+                        "{layout:?} {scale_factor}x height drift: {logical_h} vs {base_h}"
+                    );
+                } else {
+                    baseline_logical_size = Some([logical_w, logical_h]);
+                }
+                // Hotspot physical pixel equals the exact pointer coordinate.
+                let hs_x = left + f32::from(hotspot[0]) * scale[0] as f32;
+                let hs_y = top + f32::from(hotspot[1]) * scale[1] as f32;
+                assert!(
+                    (hs_x - px[0] as f32).abs() < 0.01,
+                    "{layout:?} {scale_factor}x hotspot x: {hs_x} vs {}",
+                    px[0]
+                );
+                assert!(
+                    (hs_y - px[1] as f32).abs() < 0.01,
+                    "{layout:?} {scale_factor}x hotspot y: {hs_y} vs {}",
+                    px[1]
+                );
+            }
+        }
+
+        // Retina 14" MacBook Pro (3024x1964 @ 2.0x Widescreen) keeps square cursor
+        // proportions and exact hotspot placement in both centre UI and wings.
+        let retina = [3024u32, 1964u32];
+        let scale = ui_scale_for_dpi(retina, false, FrameLayout::Widescreen, 2.0, true);
+        assert!(scale[0] > 4.0 && scale[1] > 4.0);
+        for px in [[40.0, 982.0], [1512.0, 982.0], [2980.0, 982.0]] {
+            let pt_ui = pointer(px, retina, FrameLayout::Widescreen).unwrap();
+            let [left, top, width, height] = Software::physical_rect(
+                cursor_size,
+                hotspot,
+                pt_ui,
+                retina,
+                FrameLayout::Widescreen,
+            );
+            assert!((width - height).abs() < 0.1);
+            let hs_x = left + f32::from(hotspot[0]) * scale[0] as f32;
+            let hs_y = top + f32::from(hotspot[1]) * scale[1] as f32;
+            assert!((hs_x - px[0] as f32).abs() < 0.01);
+            assert!((hs_y - px[1] as f32).abs() < 0.01);
+        }
     }
 }
 
