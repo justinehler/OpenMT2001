@@ -662,6 +662,8 @@ impl Intro {
             let _scope = self.assets.inputs.capabilities.enter();
             self.draw_inner(presenter)
         };
+        // A frame that returned before presenting must not leave passes pending.
+        self.renderer.flush_batch();
         if saved_city || self.presenting_saved_city() {
             result.map_err(|error| format!("Load Game: present saved city: {error}"))
         } else {
