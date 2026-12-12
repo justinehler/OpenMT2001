@@ -38,13 +38,23 @@ impl ConstructionCost {
 
 /// Original4610d0/461180 capacity FILD, FMUL and FTOL low-word sequence.
 pub(crate) fn initial_stock_count(volume: i32, rate: f32) -> Result<i32, String> {
+    initial_stock_count_with_precision(volume, rate, crate::x87::Precision::Pc64)
+}
+
+pub(crate) fn initial_stock_count_with_precision(
+    volume: i32,
+    rate: f32,
+    precision: crate::x87::Precision,
+) -> Result<i32, String> {
     if !rate.is_finite() {
         // Original FTOL's masked invalid conversion returns integer-indefinite;
         // these callers reload only its zero low DWORD with signed FILD.
         return Ok(0);
     }
-    let mut count = crate::x87::Sum::from_i32(volume);
-    count.mul_f32(rate)?;
+    let count = precision.mul(
+        crate::x87::Sum::from_i32(volume),
+        crate::x87::Sum::from_f32(rate)?,
+    );
     Ok(count.ftol_low_word())
 }
 
@@ -58,20 +68,14 @@ pub fn initial_stock_cost(
     initial_stock_cost_with_precision(volume, rate, products, crate::x87::Precision::Pc64)
 }
 
-fn initial_stock_cost_with_precision(
+pub(crate) fn initial_stock_cost_with_precision(
     volume: i32,
     rate: f32,
     products: &[StockProduct],
     precision: crate::x87::Precision,
 ) -> Result<crate::x87::Sum, String> {
     use crate::x87::Sum;
-    let count = if rate.is_finite() {
-        precision
-            .mul(Sum::from_i32(volume), Sum::from_f32(rate)?)
-            .ftol_low_word()
-    } else {
-        0
-    };
+    let count = initial_stock_count_with_precision(volume, rate, precision)?;
     if products.iter().any(|p| !p.fraction.is_finite()) {
         let sum = products.iter().fold(0f64, |a, p| a + f64::from(p.fraction));
         if sum.is_nan() {
