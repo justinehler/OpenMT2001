@@ -165,26 +165,46 @@ impl Handle {
     }
     /// Open on a transport owner of its own rather than the process owner,
     /// so several peers can share one process (in-process soak tests). Each
-    /// call leaks one small owner.
+    /// call leaks one small owner. LAN discovery is disabled so isolated hosts
+    /// never bind the global discovery port or receive unsolicited LAN probes.
     pub fn open_isolated(open: Open, scripts: Option<PathBuf>) -> Result<Self, String> {
         let owner = Owner::new().map_err(|e| e.to_string())?;
-        Self::spawn(Box::leak(Box::new(owner)), open, scripts)
+        Self::spawn_configured(
+            Box::leak(Box::new(owner)),
+            open,
+            Duration::from_secs(3),
+            scripts,
+            Discovery::Disabled,
+        )
     }
     /// Keep a simulated process transport owner across successive test cities.
     #[cfg(any(test, feature = "test-support"))]
     pub fn open_on_owner(owner: &'static Owner, open: Open) -> Result<Self, String> {
-        Self::spawn(owner, open, None)
+        Self::spawn_configured(
+            owner,
+            open,
+            Duration::from_secs(3),
+            None,
+            Discovery::Disabled,
+        )
     }
     fn spawn(owner: &'static Owner, open: Open, scripts: Option<PathBuf>) -> Result<Self, String> {
-        Self::spawn_with_timeout(owner, open, Duration::from_secs(3), scripts)
+        Self::spawn_configured(
+            owner,
+            open,
+            Duration::from_secs(3),
+            scripts,
+            Discovery::Default,
+        )
     }
+    #[cfg(test)]
     fn spawn_with_timeout(
         owner: &'static Owner,
         open: Open,
         network_timeout: Duration,
         scripts: Option<PathBuf>,
     ) -> Result<Self, String> {
-        Self::spawn_configured(owner, open, network_timeout, scripts, None)
+        Self::spawn_configured(owner, open, network_timeout, scripts, Discovery::Disabled)
     }
     /// An ephemeral loopback responder keeps parallel integration tests isolated.
     #[cfg(any(test, feature = "test-support"))]
@@ -198,7 +218,7 @@ impl Handle {
             open,
             Duration::from_secs(3),
             None,
-            Some(responder),
+            Discovery::Custom(responder),
         )
     }
     fn spawn_configured(
@@ -206,7 +226,7 @@ impl Handle {
         open: Open,
         network_timeout: Duration,
         scripts: Option<PathBuf>,
-        discovery: Option<network::discovery::Responder>,
+        discovery: Discovery,
     ) -> Result<Self, String> {
         let chat = std::sync::Arc::new(std::sync::Mutex::new(network::chat::Display::new()));
         let worker_chat = chat.clone();
@@ -607,10 +627,19 @@ struct Publications<'a> {
     host_lost: &'a AtomicBool,
     silent: &'a std::sync::Mutex<Option<SilentPeer>>,
 }
+enum Discovery {
+    /// Bind the default LAN discovery port (`0.0.0.0:DISCOVERY_PORT`).
+    Default,
+    /// Do not bind a LAN discovery responder (for isolated hosts).
+    Disabled,
+    /// Use an explicit responder (e.g. ephemeral loopback in discovery tests).
+    #[cfg(any(test, feature = "test-support"))]
+    Custom(network::discovery::Responder),
+}
 /// This peer's own limits and files.
 struct Local<'a> {
     network_timeout: Duration,
-    discovery: Option<network::discovery::Responder>,
+    discovery: Discovery,
     /// The scripts folder whose `MAPS` serves or receives a map download.
     scripts: Option<&'a Path>,
 }
@@ -723,8 +752,8 @@ fn run(
             .map_err(|e| e.to_string())?;
     }
     let discovery = if host {
-        discovery.or_else(|| {
-            match network::discovery::Responder::bind(
+        match discovery {
+            Discovery::Default => match network::discovery::Responder::bind(
                 (std::net::Ipv4Addr::UNSPECIFIED, network::DISCOVERY_PORT).into(),
             ) {
                 Ok(responder) => Some(responder),
@@ -732,8 +761,11 @@ fn run(
                     eprintln!("LAN discovery unavailable: {error}");
                     None
                 }
-            }
-        })
+            },
+            Discovery::Disabled => None,
+            #[cfg(any(test, feature = "test-support"))]
+            Discovery::Custom(responder) => Some(responder),
+        }
     } else {
         None
     };
