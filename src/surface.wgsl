@@ -77,6 +77,47 @@ fn star_vertex(
     return out;
 }
 
+// Per-tick CPU-computed lighting table. Entry 0 is reserved as an unused
+// sentinel; vertex light_key == 0 (or an unbound/empty 1-entry table) falls
+// back to the direct vertex colour attributes.
+struct LightEntry {
+    dr: f32,
+    dg: f32,
+    db: f32,
+    sr: f32,
+    sg: f32,
+    sb: f32,
+}
+@group(1) @binding(0) var<storage, read> light_table: array<LightEntry>;
+
+@vertex
+fn lit_vertex_main(
+    @location(0) position: vec3<f32>,
+    @location(1) color: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) specular: vec3<f32>,
+    @location(4) secondary_uv: vec2<f32>,
+    @location(5) diffuse_alpha: f32,
+    @location(6) light_key: u32,
+) -> VertexOutput {
+    var out: VertexOutput;
+    out.clip = scene.camera * vec4(position, 1.0);
+    out.eye_depth = out.clip.w;
+    out.world = position;
+    if light_key != 0u && light_key < arrayLength(&light_table) {
+        let entry = light_table[light_key];
+        out.color = vec3(entry.dr, entry.dg, entry.db);
+        out.specular = vec3(entry.sr, entry.sg, entry.sb);
+    } else {
+        out.color = color;
+        out.specular = specular;
+    }
+    out.uv = uv;
+    out.secondary_uv = secondary_uv;
+    out.diffuse_alpha = diffuse_alpha;
+    return out;
+}
+
 fn apply_fog(color: vec4<f32>, depth: f32) -> vec4<f32> {
     if scene.fog_color.a == 0.0 {
         return color;

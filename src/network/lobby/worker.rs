@@ -132,13 +132,29 @@ impl Cancellation {
         retire(self.owner, self.attempt);
     }
 }
-/// A peer the transport dropped because it stopped answering, as opposed to one
-/// that left or whose link closed.
+/// A peer that stopped answering: either still connected and waited on, or
+/// dropped once the transport's silence limit elapsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SilentPeer {
     pub name: Vec<u8>,
     /// It was the host (the authority) of the shared game.
     pub was_host: bool,
+}
+/// Why this peer's own playing session was lost (as opposed to leaving
+/// explicitly). Set alongside `host_lost` so the frontend can tell the player
+/// what happened instead of returning silently to the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionLost {
+    /// The authority gave up on this client after it stopped answering
+    /// (`Message::Dropped`).
+    Dropped,
+    /// This peer's own clock stalled near the silence limit and its links to
+    /// the other humans ended (a thawed host whose clients dropped it, or a
+    /// thawed client whose link ended without surviving peers).
+    Stalled,
+    /// A host migration completed without this peer while it was not
+    /// responding.
+    Replaced,
 }
 pub struct Handle {
     chat: std::sync::Arc<std::sync::Mutex<network::chat::Display>>,
@@ -151,7 +167,9 @@ pub struct Handle {
     gameplay: ingress::Receiver<network::commands::Gameplay>,
     synchronization: ingress::Receiver<network::synchronization::Ingress>,
     host_lost: std::sync::Arc<AtomicBool>,
+    session_lost: std::sync::Arc<std::sync::Mutex<Option<SessionLost>>>,
     silent: std::sync::Arc<std::sync::Mutex<Option<SilentPeer>>>,
+    waiting: std::sync::Arc<std::sync::Mutex<Option<SilentPeer>>>,
     failure: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 impl Handle {
@@ -165,26 +183,46 @@ impl Handle {
     }
     /// Open on a transport owner of its own rather than the process owner,
     /// so several peers can share one process (in-process soak tests). Each
-    /// call leaks one small owner.
+    /// call leaks one small owner. LAN discovery is disabled so isolated hosts
+    /// never bind the global discovery port or receive unsolicited LAN probes.
     pub fn open_isolated(open: Open, scripts: Option<PathBuf>) -> Result<Self, String> {
         let owner = Owner::new().map_err(|e| e.to_string())?;
-        Self::spawn(Box::leak(Box::new(owner)), open, scripts)
+        Self::spawn_configured(
+            Box::leak(Box::new(owner)),
+            open,
+            Duration::from_secs(3),
+            scripts,
+            Discovery::Disabled,
+        )
     }
     /// Keep a simulated process transport owner across successive test cities.
     #[cfg(any(test, feature = "test-support"))]
     pub fn open_on_owner(owner: &'static Owner, open: Open) -> Result<Self, String> {
-        Self::spawn(owner, open, None)
+        Self::spawn_configured(
+            owner,
+            open,
+            Duration::from_secs(3),
+            None,
+            Discovery::Disabled,
+        )
     }
     fn spawn(owner: &'static Owner, open: Open, scripts: Option<PathBuf>) -> Result<Self, String> {
-        Self::spawn_with_timeout(owner, open, Duration::from_secs(3), scripts)
+        Self::spawn_configured(
+            owner,
+            open,
+            Duration::from_secs(3),
+            scripts,
+            Discovery::Default,
+        )
     }
+    #[cfg(test)]
     fn spawn_with_timeout(
         owner: &'static Owner,
         open: Open,
         network_timeout: Duration,
         scripts: Option<PathBuf>,
     ) -> Result<Self, String> {
-        Self::spawn_configured(owner, open, network_timeout, scripts, None)
+        Self::spawn_configured(owner, open, network_timeout, scripts, Discovery::Disabled)
     }
     /// An ephemeral loopback responder keeps parallel integration tests isolated.
     #[cfg(any(test, feature = "test-support"))]
@@ -198,7 +236,7 @@ impl Handle {
             open,
             Duration::from_secs(3),
             None,
-            Some(responder),
+            Discovery::Custom(responder),
         )
     }
     fn spawn_configured(
@@ -206,7 +244,7 @@ impl Handle {
         open: Open,
         network_timeout: Duration,
         scripts: Option<PathBuf>,
-        discovery: Option<network::discovery::Responder>,
+        discovery: Discovery,
     ) -> Result<Self, String> {
         let chat = std::sync::Arc::new(std::sync::Mutex::new(network::chat::Display::new()));
         let worker_chat = chat.clone();
@@ -215,8 +253,12 @@ impl Handle {
         let stopped = cancel.clone();
         let host_lost = std::sync::Arc::new(AtomicBool::new(false));
         let worker_host_lost = host_lost.clone();
+        let session_lost = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let worker_session_lost = session_lost.clone();
         let silent = std::sync::Arc::new(std::sync::Mutex::new(None));
         let worker_silent = silent.clone();
+        let waiting = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let worker_waiting = waiting.clone();
         let failure = std::sync::Arc::new(std::sync::Mutex::new(None));
         let worker_failure = failure.clone();
         let (commands, actions) = mpsc::sync_channel(32);
@@ -239,7 +281,9 @@ impl Handle {
                         synchronization: &synchronization_tx,
                         chat: &worker_chat,
                         host_lost: &worker_host_lost,
+                        session_lost: &worker_session_lost,
                         silent: &worker_silent,
+                        waiting: &worker_waiting,
                     },
                     &stopped,
                     Local {
@@ -275,19 +319,32 @@ impl Handle {
             gameplay,
             synchronization,
             host_lost,
+            session_lost,
             silent,
+            waiting,
             failure,
         })
     }
-    /// The playing transport ended through an explicit leave or unrecoverable
-    /// authority loss. A successful promotion or resume keeps the city connected.
     /// The latest peer dropped for silence, if any: the player was not told by
     /// the game itself why they are gone.
     pub fn silent_peer(&self) -> Option<SilentPeer> {
         self.silent.lock().ok().and_then(|silent| silent.clone())
     }
+    /// A currently connected peer that has gone unanswered past the waiting
+    /// notice delay, cleared as soon as it answers again or disconnects.
+    pub fn waiting_peer(&self) -> Option<SilentPeer> {
+        self.waiting.lock().ok().and_then(|waiting| waiting.clone())
+    }
+    /// The playing transport ended through an explicit leave or unrecoverable
+    /// authority loss. A successful promotion or resume keeps the city connected.
     pub fn host_lost(&self) -> bool {
         self.host_lost.load(Ordering::Relaxed)
+    }
+    /// Why this peer's own playing session ended without an explicit leave, if
+    /// known (dropped by the authority, woke from a silence-length stall, or
+    /// replaced during migration).
+    pub fn session_lost(&self) -> Option<SessionLost> {
+        self.session_lost.lock().ok().and_then(|lost| *lost)
     }
     /// The retained chat lines, named and coloured from the current admitted roster.
     /// `None` until this peer is admitted.
@@ -599,18 +656,56 @@ fn session(owner: &Owner, attempt: Attempt) -> Result<[u8; 16], String> {
     state.attempt(attempt).map_err(|e| e.to_string())?;
     state.session.ok_or_else(|| "Session has closed.".into())
 }
+struct ClearWaiting<'a>(&'a std::sync::Mutex<Option<SilentPeer>>);
+impl Drop for ClearWaiting<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut waiting) = self.0.lock() {
+            *waiting = None;
+        }
+    }
+}
+/// Record why this peer lost the shared session, mark the session lost, clear
+/// any waiting banner, and hold the attempt's transport open until the city
+/// drops its Handle.
+fn lose_session(
+    host_lost: &AtomicBool,
+    session_lost: &std::sync::Mutex<Option<SessionLost>>,
+    waiting: &std::sync::Mutex<Option<SilentPeer>>,
+    reason: SessionLost,
+    cancel: &AtomicBool,
+) {
+    if let Ok(mut lost) = session_lost.lock() {
+        *lost = Some(reason);
+    }
+    if let Ok(mut waiting) = waiting.lock() {
+        *waiting = None;
+    }
+    host_lost.store(true, Ordering::Relaxed);
+    wait_for_drop(cancel);
+}
 struct Publications<'a> {
     lobby: &'a SyncSender<Update>,
     gameplay: &'a ingress::Sender<network::commands::Gameplay>,
     synchronization: &'a ingress::Sender<network::synchronization::Ingress>,
     chat: &'a std::sync::Mutex<network::chat::Display>,
     host_lost: &'a AtomicBool,
+    session_lost: &'a std::sync::Mutex<Option<SessionLost>>,
     silent: &'a std::sync::Mutex<Option<SilentPeer>>,
+    waiting: &'a std::sync::Mutex<Option<SilentPeer>>,
+}
+enum Discovery {
+    /// Bind the default LAN discovery port (`0.0.0.0:DISCOVERY_PORT`).
+    Default,
+    /// Do not bind a LAN discovery responder (for isolated hosts).
+    Disabled,
+    /// Use an explicit responder (e.g. ephemeral loopback in discovery tests).
+    #[cfg(any(test, feature = "test-support"))]
+    Custom(network::discovery::Responder),
 }
 /// This peer's own limits and files.
 struct Local<'a> {
     network_timeout: Duration,
-    discovery: Option<network::discovery::Responder>,
+    discovery: Discovery,
     /// The scripts folder whose `MAPS` serves or receives a map download.
     scripts: Option<&'a Path>,
 }
@@ -644,8 +739,12 @@ fn run(
         synchronization,
         chat,
         host_lost,
+        session_lost,
         silent,
+        waiting,
     } = publications;
+    let _clear_waiting = ClearWaiting(waiting);
+    let mut published_waiting: Option<SilentPeer> = None;
     let Local {
         network_timeout,
         scripts,
@@ -723,8 +822,8 @@ fn run(
             .map_err(|e| e.to_string())?;
     }
     let discovery = if host {
-        discovery.or_else(|| {
-            match network::discovery::Responder::bind(
+        match discovery {
+            Discovery::Default => match network::discovery::Responder::bind(
                 (std::net::Ipv4Addr::UNSPECIFIED, network::DISCOVERY_PORT).into(),
             ) {
                 Ok(responder) => Some(responder),
@@ -732,8 +831,11 @@ fn run(
                     eprintln!("LAN discovery unavailable: {error}");
                     None
                 }
-            }
-        })
+            },
+            Discovery::Disabled => None,
+            #[cfg(any(test, feature = "test-support"))]
+            Discovery::Custom(responder) => Some(responder),
+        }
     } else {
         None
     };
@@ -785,14 +887,20 @@ fn run(
             discovery.poll(owner.phase().map_err(|e| e.to_string())?, address.port());
         }
         let mut changed = false;
-        let (binding, constructing) = {
+        let (binding, constructing, silence_limit) = {
             let state = owner.lock().map_err(|e| e.to_string())?;
             state.attempt(attempt).map_err(|e| e.to_string())?;
             (
                 state.binding,
                 committed && state.phase == network::Phase::Starting,
+                state
+                    .transport
+                    .as_ref()
+                    .map_or(network::transport::SILENCE_LIMIT, |t| t.silence_limit),
             )
         };
+        let silence_stall = pulse::silence_threshold(silence_limit);
+        let stall_recent = Duration::from_secs(15).min(silence_limit);
         // Preserve unread TCP ingress while this process constructs its world.
         // No committed gameplay message may be consumed with an absent binding.
         let events = if constructing || promoting {
@@ -837,6 +945,25 @@ fn run(
                         // Service the request after the receive pass (0x4e2740),
                         // including any following EOF, rather than as a failure.
                         removed = true;
+                    }
+                    Message::Dropped if !host && connection.slot() == authority => {
+                        if committed {
+                            eprintln!(
+                                "Multiplayer session lost: dropped by the host after stopping answering."
+                            );
+                            lose_session(
+                                host_lost,
+                                session_lost,
+                                waiting,
+                                SessionLost::Dropped,
+                                cancel,
+                            );
+                            return Ok(());
+                        }
+                        return Err(engine_wording::session_lost_notice(
+                            SessionLost::Dropped,
+                            silence_limit.as_secs(),
+                        ));
                     }
                     Message::Chat(mut packet) => {
                         // Chat before admission, or from a peer without a roster row, is
@@ -1253,11 +1380,31 @@ fn run(
                             // NetworkFinalize drops the Handle at its due tick.
                             // Returning now would retire the owner before the
                             // simulation can consume the removal and its grant.
+                            if let Ok(mut waiting) = waiting.lock() {
+                                *waiting = None;
+                            }
                             wait_for_drop(cancel);
                             return Ok(());
                         }
                         if !lost_authority {
                             host_lost.store(true, Ordering::Relaxed);
+                            return Ok(());
+                        }
+                        if pulse::stalled_for(silence_stall, stall_recent) {
+                            eprintln!(
+                                "Multiplayer session lost: this peer stalled past the silence \
+                                 limit before its link to the host ended."
+                            );
+                            if let Ok(mut silent) = silent.lock() {
+                                *silent = None;
+                            }
+                            lose_session(
+                                host_lost,
+                                session_lost,
+                                waiting,
+                                SessionLost::Stalled,
+                                cancel,
+                            );
                             return Ok(());
                         }
                         let old_authority = authority;
@@ -1283,10 +1430,13 @@ fn run(
                                 "Multiplayer session lost: this peer was not \
                                  responding while the host was replaced."
                             );
-                            host_lost.store(true, Ordering::Relaxed);
-                            // The city still plays out its granted ticks and
-                            // their state samples before it drops the Handle.
-                            wait_for_drop(cancel);
+                            lose_session(
+                                host_lost,
+                                session_lost,
+                                waiting,
+                                SessionLost::Replaced,
+                                cancel,
+                            );
                             return Ok(());
                         };
                         authority = successor;
@@ -1333,6 +1483,29 @@ fn run(
                 }
             }
         }
+        let next_waiting = if committed && !promoting {
+            owner
+                .waiting_peer(attempt)
+                .filter(|&slot| peers[usize::from(slot)].is_some())
+                .map(|slot| SilentPeer {
+                    name: snapshot
+                        .as_ref()
+                        .and_then(|roster| {
+                            let row = roster.local_row(slot)?;
+                            Some(roster.rows[row].player.name.clone())
+                        })
+                        .unwrap_or_default(),
+                    was_host: slot == authority,
+                })
+        } else {
+            None
+        };
+        if next_waiting != published_waiting {
+            if let Ok(mut slot) = waiting.lock() {
+                *slot = next_waiting.clone();
+            }
+            published_waiting = next_waiting;
+        }
         if removed {
             owner.retire(attempt).map_err(|e| e.to_string())?;
             *chat.lock().map_err(|_| "Chat lock poisoned")? = network::chat::Display::new();
@@ -1343,6 +1516,34 @@ fn run(
                 }
             }
             return Ok(());
+        }
+        if host
+            && !losses.is_empty()
+            && peers.iter().all(Option::is_none)
+            && pulse::stalled_for(silence_stall, stall_recent)
+        {
+            losses.clear();
+            if let Ok(mut silent) = silent.lock() {
+                *silent = None;
+            }
+            if committed {
+                eprintln!(
+                    "Multiplayer session lost: this host stalled past the silence limit \
+                     and all client links ended."
+                );
+                lose_session(
+                    host_lost,
+                    session_lost,
+                    waiting,
+                    SessionLost::Stalled,
+                    cancel,
+                );
+                return Ok(());
+            }
+            return Err(engine_wording::session_lost_notice(
+                SessionLost::Stalled,
+                silence_limit.as_secs(),
+            ));
         }
         if let Some(binding) = binding {
             for connection in losses.drain(..) {

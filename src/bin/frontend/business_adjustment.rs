@@ -511,6 +511,8 @@ pub enum ClickTarget {
     Button(usize),
     Edit(crate::business_edit::Action),
 }
+/// Most identical arrow steps sent to the worker as one request.
+const EDIT_BATCH_LIMIT: u32 = 64;
 pub struct State {
     input_bounds: Vec<[f32; 4]>,
     pub edit_target: Option<crate::business_edit::Target>,
@@ -564,6 +566,7 @@ impl State {
         mut send: impl FnMut(
             crate::business_edit::Target,
             crate::business_edit::Action,
+            u32,
             std::sync::mpsc::Sender<Result<[u8; 544], String>>,
         ) -> Result<(), String>,
     ) -> bool {
@@ -584,10 +587,10 @@ impl State {
         }
         if self.edit_pending.is_none()
             && let Some(target) = self.edit_target
-            && let Some(action) = self.take_edit_request()
+            && let Some((action, steps)) = self.take_edit_batch()
         {
             let (reply, answer) = std::sync::mpsc::channel();
-            match send(target, action, reply) {
+            match send(target, action, steps, reply) {
                 Ok(()) => {
                     self.edit_pending = Some(answer);
                     self.edit_inflight = Some(action);
@@ -870,8 +873,12 @@ impl State {
     /// A held arrow stays the pointer target after the pointer leaves it
     /// (0x43c8e0 with 0x443350), so it repeats until release. Consume the
     /// elapsed 50 Hz services (0x4ba580), independently of redraw frequency.
+    /// One redraw replays at most `ui::HELD_CATCH_UP_TICKS`.
     pub fn service_held(&mut self) {
-        let ticks = self.ui_tick.wrapping_sub(self.edit_service_tick);
+        let ticks = self
+            .ui_tick
+            .wrapping_sub(self.edit_service_tick)
+            .min(ui::HELD_CATCH_UP_TICKS);
         self.edit_service_tick = self.ui_tick;
         if !self.edit_repeat.is_active() {
             return;
@@ -898,6 +905,26 @@ impl State {
         let action = self.edit_request.take();
         self.edit_request = self.edit_queue.pop_front();
         action.or_else(|| self.closing.then_some(crate::business_edit::Action::Apply))
+    }
+    /// The next request for the worker: the queued action plus the identical
+    /// repeat pulses queued right behind it. One round trip per redraw would
+    /// otherwise cap a held arrow at the frame rate and leave a backlog that
+    /// keeps moving the value after release. Only arrows batch; every other
+    /// action goes alone.
+    pub fn take_edit_batch(&mut self) -> Option<(crate::business_edit::Action, u32)> {
+        use crate::business_edit::Action;
+        let action = self.take_edit_request()?;
+        let mut steps = 1;
+        if matches!(
+            action,
+            Action::Price { .. } | Action::Stock { .. } | Action::Rent { .. }
+        ) {
+            while steps < EDIT_BATCH_LIMIT && !self.closing && self.edit_request == Some(action) {
+                self.take_edit_request();
+                steps += 1;
+            }
+        }
+        Some((action, steps))
     }
     pub fn receive_edit(&mut self, result: Result<[u8; 544], String>) -> bool {
         self.dirty = true;
@@ -3087,6 +3114,101 @@ mod tests {
             state.held_update();
             assert_eq!(state.take_edit_request(), None);
         }
+    }
+
+    /// Hold a numeric arrow through the real press, tick service and worker
+    /// round trip with a fake 50 Hz clock. `frames` lists the redraw times in
+    /// ms; the worker answers every request before the next redraw. Returns
+    /// the steps applied by the last redraw before `release_ms`, the steps
+    /// applied two redraws after the release, and the steps after many more.
+    fn held_arrow_run(frames: &[u32], release_ms: u32) -> (u32, u32, u32) {
+        use crate::business_edit::Action;
+        let mut assets = refresh_assets_fixture();
+        assets.regions = vec![[0.; 4]; 30];
+        assets.regions[1] = [12., 18., 180., 216.];
+        assets.regions[15] = assets.regions[1];
+        let action = Action::Price {
+            slot: 0,
+            increase: false,
+        };
+        assets.remembered_row.set(0);
+        assets.retail_numeric = vec![(action, [20., 20., 30., 30.])];
+        let mut state = retail_state_fixture();
+        let base = 1000u32;
+        state.ui_tick = base;
+        state.pointer(&assets, Some([50, 50]));
+        state.mouse(true);
+        let applied = std::cell::Cell::new(0u32);
+        let frame = |state: &mut State, now_ms: u32| {
+            state.ui_tick = base + now_ms / 20;
+            state.service_held();
+            state.poll_edits(|_, sent, steps, reply| {
+                assert_eq!(sent, action);
+                applied.set(applied.get() + steps);
+                reply.send(Ok([0; 544])).unwrap();
+                Ok(())
+            });
+        };
+        let mut before_release = 0;
+        let mut released = false;
+        let mut after_release = Vec::new();
+        for &now in frames {
+            if now >= release_ms && !released {
+                released = true;
+                state.mouse(false);
+            }
+            frame(&mut state, now);
+            if !released {
+                before_release = applied.get();
+            } else {
+                after_release.push(applied.get());
+            }
+        }
+        (
+            before_release,
+            after_release.get(1).copied().unwrap_or(0),
+            after_release.last().copied().unwrap_or(0),
+        )
+    }
+
+    fn evenly(frame_ms: u32, until_ms: u32) -> Vec<u32> {
+        (1..=until_ms / frame_ms).map(|n| n * frame_ms).collect()
+    }
+
+    #[test]
+    fn held_numeric_arrow_steps_follow_ticks_not_frames() {
+        let pause = u32::from(openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS);
+        // A 3 s hold, then release, then 4 more seconds of redraws.
+        for frame_ms in [20, 40, 100, 167, 250, 333] {
+            let frames = evenly(frame_ms, 7000);
+            let last_before = frames.iter().rev().find(|&&t| t < 3000).unwrap();
+            // The press edit plus one pulse per held tick after the delay.
+            let expected = 1 + (last_before / 20).saturating_sub(pause);
+            let (before, soon, settled) = held_arrow_run(&frames, 3000);
+            assert!(before <= soon, "{frame_ms} ms frames: counters");
+            assert_eq!(
+                settled, expected,
+                "{frame_ms} ms frames: steps of a 3 s hold"
+            );
+            assert_eq!(
+                soon, settled,
+                "{frame_ms} ms frames: nothing keeps moving after release"
+            );
+        }
+    }
+
+    #[test]
+    fn stalled_frame_cannot_run_a_held_arrow_away() {
+        let pause = u32::from(openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS);
+        // Redraws at 50 Hz up to 1 s, then nothing for 30 s, then one redraw.
+        let mut frames = evenly(20, 1000);
+        frames.push(31_000);
+        let (before, _, _) = held_arrow_run(&frames, 40_000);
+        let normal = 1 + 50 - pause;
+        assert!(
+            before > normal && before <= normal + ui::HELD_CATCH_UP_TICKS,
+            "a 30 s stall adds at most one bounded catch-up, got {before}"
+        );
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! Original00461180 initial business stock, pricing, rent and schedule stores.
 use crate::{
-    building_binding::{StockProduct, initial_stock_cost},
+    building_binding::{
+        StockProduct, initial_stock_cost_with_precision, initial_stock_count_with_precision,
+    },
     economy::ftol_low_word,
     pe::PeImage,
 };
@@ -11,7 +13,7 @@ pub struct Product {
     pub fraction: f32,
 }
 pub struct Inputs<'a> {
-    /// Pricing and margin inherit PC53 before the first reset, PC64 afterward.
+    /// Stock cost, balance, pricing and margin inherit PC53 before the first reset, PC64 afterward.
     pub precision: crate::x87::Precision,
     pub hour: i32,
     /// Original822d40, supplied independently of the phase/hour.
@@ -100,22 +102,24 @@ pub(crate) fn initialize_before_charge(
             .wrapping_mul(i32::from(building[6]) - i32::from(building[4]) + 1)
             .wrapping_mul(i32::from(building[8]));
         let capacity =
-            crate::building_binding::initial_stock_count(volume, float(input.info, 0x58))?;
+            initial_stock_count_with_precision(volume, float(input.info, 0x58), input.precision)?;
         let scale = if products.iter().all(|p| p.fraction.is_finite()) {
-            let mut sum = crate::x87::Sum::default();
+            use crate::x87::Sum;
+            let mut sum = Sum::default();
             for product in products {
-                sum.add_f32(product.fraction)?;
+                sum = input.precision.add(sum, Sum::from_f32(product.fraction)?);
             }
-            if sum.compare(crate::x87::Sum::default()).is_eq() {
+            if sum.compare(Sum::default()).is_eq() {
                 // Unlike4610d0, the initializer divides even for an empty or
                 // zero-weight catalog. Its masked infinity/NaN spills lead to
                 // FTOL's zero low word in any subsequent target calculation.
                 (f64::from(capacity) * (1. / 0f64)) as f32
             } else {
-                let mut scale = crate::x87::Sum::from_i32(1);
-                scale.div(sum)?;
-                scale.mul(crate::x87::Sum::from_i32(capacity));
-                scale.to_f32()
+                let reciprocal = input.precision.div(Sum::from_i32(1), sum)?;
+                input
+                    .precision
+                    .mul(reciprocal, Sum::from_i32(capacity))
+                    .to_f32()
             }
         } else {
             let sum = products
@@ -140,14 +144,21 @@ pub(crate) fn initialize_before_charge(
                 fraction: p.fraction,
             })
             .collect();
-        let cost = initial_stock_cost(volume, float(input.info, 0x58), &stock_products)?;
+        let cost = initial_stock_cost_with_precision(
+            volume,
+            float(input.info, 0x58),
+            &stock_products,
+            input.precision,
+        )?;
         if input.hour >= 6 {
-            let mut balance = cost.negated();
-            balance.add_f32(float(business, 0x30))?;
-            put_float(business, 0x30, balance.to_f32());
+            let negated = cost.negated();
+            let balance = crate::x87::Sum::from_f32(float(business, 0x30))
+                .map(|prior| input.precision.add(negated, prior).to_f32())
+                .unwrap_or_else(|_| (negated.to_f64() + f64::from(float(business, 0x30))) as f32);
+            put_float(business, 0x30, balance);
             if input.initializer == 0 {
                 return Ok(Initialization {
-                    charge: Some(cost.negated().to_f32()),
+                    charge: Some(negated.to_f32()),
                     kind,
                 });
             }

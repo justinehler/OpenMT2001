@@ -212,6 +212,9 @@ pub struct Route {
     chat_input: Vec<u8>,
     /// Local name text, retained across blur and until its publication arrives.
     name_input: Option<Vec<u8>>,
+    /// Whether `name_input` has been committed to the worker (as opposed to an
+    /// unfocused local draft).
+    name_submitted: bool,
     lobby_focus: LobbyFocus,
     /// The map popup a joining player sees at Start (0x49f1e0): downloading
     /// with Cancel, or the overwrite question with two answers.
@@ -318,6 +321,7 @@ impl Route {
             browser_panel: BrowserPanel::new(index, archive, installer)?,
             chat_input: vec![],
             name_input: None,
+            name_submitted: false,
             lobby_focus: LobbyFocus::Chat,
             map_prompt: None,
             join_prompt: None,
@@ -341,6 +345,7 @@ impl Route {
         self.lobby_objective = None;
         self.chat_input.clear();
         self.name_input = None;
+        self.name_submitted = false;
         self.lobby_focus = LobbyFocus::Chat;
         self.catalog = catalog;
         self.name = name.to_vec();
@@ -569,6 +574,7 @@ impl Route {
         self.press = None;
         self.chat_input.clear();
         self.name_input = None;
+        self.name_submitted = false;
         self.lobby_focus = LobbyFocus::Chat;
     }
     pub fn advance_highlight(&mut self) {
@@ -619,6 +625,7 @@ impl Route {
         match update {
             Update::Prepare(ticket) => {
                 self.name_input = None;
+                self.name_submitted = false;
                 self.lobby_focus = LobbyFocus::Chat;
                 self.cancellation = self.worker.as_ref().map(Handle::cancellation);
                 let Some(worker) = self.worker.take() else {
@@ -660,15 +667,22 @@ impl Route {
                 }
                 if view.snapshot.local_row(view.local_peer).is_none() {
                     self.name_input = None;
+                    self.name_submitted = false;
                     self.lobby_focus = LobbyFocus::Chat;
                 }
                 if self.lobby_focus != LobbyFocus::Name
                     && let Some(row) = view.snapshot.local_row(view.local_peer)
-                    && self.name_input.as_ref() == Some(&view.snapshot.rows[row].player.name)
+                    && let Some(submitted) = self.name_input.as_ref()
+                    && (submitted == &view.snapshot.rows[row].player.name
+                        || (self.name_submitted
+                            && !submitted.is_empty()
+                            && view.snapshot.name_taken_elsewhere(row, submitted)))
                 {
                     // Keep the submitted text visible until its publication
-                    // arrives, rather than flashing the previous name.
+                    // arrives, rather than flashing the previous name; also
+                    // accept the authority's numbered name on a collision.
                     self.name_input = None;
+                    self.name_submitted = false;
                 }
                 // Ordinary roster refreshes must not cancel a held lobby button.
                 if self.join_prompt.is_some() {
@@ -1214,6 +1228,7 @@ impl Route {
         Ok(())
     }
     fn focus_name(&mut self) {
+        self.name_submitted = false;
         if self.name_input.is_none()
             && let Some(view) = &self.view
             && let Some(row) = view.snapshot.local_row(view.local_peer)
@@ -1225,9 +1240,12 @@ impl Route {
         self.lobby_focus = LobbyFocus::None;
         if let Some(name) = self.name_input.clone()
             && let Some(worker) = &self.worker
-            && let Err(error) = worker.rename(name)
         {
-            fail(error);
+            self.name_submitted = true;
+            if let Err(error) = worker.rename(name) {
+                self.name_submitted = false;
+                fail(error);
+            }
         }
     }
     /// Return publishes a focused name and releases the keyboard (443aa0).
@@ -1380,6 +1398,7 @@ impl Route {
         self.busy = false;
         self.chat_input.clear();
         self.name_input = None;
+        self.name_submitted = false;
         self.lobby_focus = LobbyFocus::Chat;
         self.worker = None;
         self.view = None;
@@ -2436,7 +2455,11 @@ mod tests {
             notices: Vec::new(),
             release: Release::V1_4,
             page: Page::Browser,
-            browser: Browser::default(),
+            // Prevent unit tests from spawning real UDP :2311 discovery broadcasts.
+            browser: Browser {
+                discovery_started: true,
+                ..Browser::default()
+            },
             browser_input: BrowserInput::default(),
             launch: Options::default(),
             setup: None,
@@ -2460,6 +2483,7 @@ mod tests {
             browser_panel: BrowserPanel::inert(),
             chat_input: vec![],
             name_input: None,
+            name_submitted: false,
             lobby_focus: LobbyFocus::Chat,
             map_prompt: None,
             join_prompt: None,
@@ -3076,7 +3100,7 @@ mod tests {
         );
         poll_lobby_until(&mut guest, |_| true);
         let peer = guest.view.as_ref().unwrap().local_peer;
-        assert_ne!(peer, 0);
+        assert_eq!(peer, 1);
         assert_eq!(
             guest.view.as_ref().unwrap().snapshot.local_row(peer),
             Some(2)
@@ -3172,6 +3196,66 @@ mod tests {
                 before.rows[row].player.ready
             );
         }
+        guest.back();
+        host.back();
+    }
+
+    #[test]
+    fn colliding_guest_join_and_rename_display_disambiguated_names() {
+        let mut host = host_route();
+        host.roster_panel.test_name_fields();
+        let host_name = host.view.as_ref().unwrap().snapshot.rows[0]
+            .player
+            .name
+            .clone();
+        let probe =
+            Handle::open_isolated(Open::Probe(host.view.as_ref().unwrap().address), None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let selection = loop {
+            match probe.poll() {
+                Some(Update::Probed(selection)) => break selection,
+                Some(Update::Failed(error)) => panic!("{error}"),
+                _ => (),
+            }
+            assert!(std::time::Instant::now() < deadline, "probe did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        drop(probe);
+        // Guest joins with the host's exact name and receives " <name> 2".
+        let mut guest = test_route();
+        guest.roster_panel.test_name_fields();
+        guest.worker = Some(
+            Handle::open_isolated(
+                Open::Join {
+                    selection,
+                    name: host_name.clone(),
+                    token: 2,
+                    release: openmt2001::executable::release::Release::V1_4,
+                },
+                None,
+            )
+            .unwrap(),
+        );
+        let mut expected = host_name.clone();
+        expected.extend_from_slice(b" 2");
+        poll_lobby_until(&mut guest, |v| v.snapshot.rows[1].player.name == expected);
+        // Renaming to collide with the host clears name_input once the authority
+        // publishes the numbered name.
+        let point = [150., 140.];
+        guest.mouse(Some(point), true);
+        for _ in 0..expected.len() {
+            guest.erase();
+        }
+        guest.text(std::str::from_utf8(&host_name).unwrap());
+        guest.commit_text();
+        assert_eq!(guest.name_input.as_deref(), Some(host_name.as_slice()));
+        let revision = guest.view.as_ref().unwrap().snapshot.revision;
+        poll_lobby_until(&mut guest, |v| v.snapshot.revision > revision);
+        assert!(guest.name_input.is_none());
+        assert_eq!(
+            guest.view.as_ref().unwrap().snapshot.rows[1].player.name,
+            expected
+        );
         guest.back();
         host.back();
     }

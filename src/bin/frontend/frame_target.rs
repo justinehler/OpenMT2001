@@ -14,7 +14,7 @@ pub const LOGICAL_SIZE: [u32; 2] = [1280, 960];
 /// The explicit 4:3 branch preserves the original projection inputs bit for bit.
 pub fn world_logical_size(window: [u32; 2], layout: FrameLayout) -> [f32; 2] {
     let [width, height] = window;
-    if layout == FrameLayout::Pillarbox
+    if matches!(layout, FrameLayout::Pillarbox | FrameLayout::Integer)
         || width == 0
         || height == 0
         || u64::from(width) * 3 == u64::from(height) * 4

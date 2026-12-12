@@ -898,7 +898,7 @@ impl App {
                         &event.logical_key,
                         event.state,
                         self.modifiers,
-                        intro.chat_text_focused(),
+                        intro.text_focused(),
                         *is_synthetic,
                     ) {
                         Some(InspectionKey::Named(key)) => {
@@ -1432,7 +1432,7 @@ pub(crate) struct Options {
     multiplayer_launch: crate::multiplayer_launch::Options,
 }
 
-pub(crate) const HELP: &str = "OpenMT2001 native frontend milestone\n--version, -V (print engine version and build commit, then exit)\n--install-desktop-entry / --uninstall-desktop-entry (Linux: add/remove the applications menu entry)\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--seed <u32|0xhex> (repeatable offline fresh starts; network hosts choose their shared seed)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode)\nSettings/Options: F10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter or a click skip to the menu while the intro loads and during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310; a host behind a home router must forward this port to its computer)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock.";
+pub(crate) const HELP: &str = "OpenMT2001 native frontend milestone\n--version, -V (print engine version and build commit, then exit)\n--install-desktop-entry / --uninstall-desktop-entry (Linux: add/remove the applications menu entry)\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect|integer; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--seed <u32|0xhex> (repeatable offline fresh starts; network hosts choose their shared seed)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode)\nSettings/Options: F10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter or a click skip to the menu while the intro loads and during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310; a host behind a home router must forward this port to its computer)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock.";
 
 /// Parse without opening logs, game files, setup dialogs or an event loop.
 pub(crate) fn parse_args(args: impl Iterator<Item = String>) -> Result<CommandLine, Error> {
@@ -1915,6 +1915,34 @@ mod pointer_tests {
             Some([640., 240.])
         );
         assert_eq!(menu_pointer([100., 540.], [1920, 1080], Aspect), None);
+    }
+    #[test]
+    fn frame_layout_integer_maps_inside_centred_multiple_and_rejects_border() {
+        use crate::render_settings::FrameLayout::Integer;
+        assert_eq!(
+            menu_pointer([320., 60.], [1920, 1080], Integer),
+            Some([0., 0.])
+        );
+        assert_eq!(
+            menu_pointer([960., 540.], [1920, 1080], Integer),
+            Some([320., 240.])
+        );
+        assert_eq!(
+            crate::intro::internal_pointer([960., 540.], [1920, 1080], Integer),
+            Some([640, 480])
+        );
+        assert_eq!(
+            crate::intro::world_pointer([960., 540.], [1920, 1080], Integer),
+            Some([640, 480])
+        );
+        assert_eq!(
+            crate::intro::internal_pointer([319., 540.], [1920, 1080], Integer),
+            None
+        );
+        assert_eq!(
+            crate::intro::world_pointer([960., 59.], [1920, 1080], Integer),
+            None
+        );
     }
     #[test]
     fn frame_layout_menu_and_city_pointer_scale_per_axis() {

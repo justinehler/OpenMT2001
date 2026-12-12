@@ -380,11 +380,15 @@ impl Session<'_> {
     }
     /// A client whose host left can still simulate the ticks it was granted,
     /// applying the commits it already admitted. Only once it reaches that
-    /// ceiling is it stranded.
+    /// ceiling is it stranded. A host that lost its session, or any peer
+    /// explicitly dropped/stalled/replaced, stops immediately rather than
+    /// playing out stale ticks alone.
     pub fn connected_host_lost_at_ceiling(&self) -> bool {
         self.connected.as_ref().is_some_and(|connection| {
             connection.worker.host_lost()
-                && self.world.clock.timing[0] >= connection.commands.deadline()
+                && (connection.commands.is_host()
+                    || connection.worker.session_lost().is_some()
+                    || self.world.clock.timing[0] >= connection.commands.deadline())
         })
     }
     /// A connected client's authority connection ended (0x4e2740 self/host

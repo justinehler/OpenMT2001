@@ -1026,16 +1026,18 @@ impl SceneInputs {
                             FreshRequest::EditBusiness {
                                 target,
                                 action,
+                                steps,
                                 reply,
                             } => {
                                 let result = if host.failure.is_some() {
                                     Err("Stopped session cannot edit businesses".into())
                                 } else {
-                                    crate::business_edit::edit(
+                                    crate::business_edit::edit_steps(
                                         &mut session,
                                         &assets,
                                         target,
                                         action,
+                                        steps,
                                     )
                                 };
                                 let _ = reply

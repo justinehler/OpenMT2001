@@ -110,6 +110,7 @@ impl Intro {
             self.draw_engine_page()?;
             // 0x458af0 captures the fully painted frame, interface included.
             if self.screenshot.take_pending() {
+                self.renderer.flush_batch();
                 screenshot::capture(presenter, &self.frame_target.binding);
             }
         }

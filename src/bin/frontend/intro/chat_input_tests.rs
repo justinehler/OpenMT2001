@@ -144,7 +144,7 @@ fn modified_key(
         &key,
         state,
         modifiers,
-        intro.chat_text_focused(),
+        intro.text_focused(),
         synthetic,
     ) {
         Some(crate::chat_panel::InspectionKey::Named(named)) => {

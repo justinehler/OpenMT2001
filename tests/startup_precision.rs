@@ -340,3 +340,102 @@ fn startup_precision_map_add_building_forwards_the_invocation_context() {
         );
     }
 }
+
+#[test]
+fn startup_precision_business_initialization_stock_cost_and_balance() {
+    use openmt2001::business_initialize::{Inputs, Product, initialize};
+    let bytes = building_image::fixture();
+    let image = PeImage::parse(&bytes).unwrap();
+    let mut info = [0u8; 0x74];
+    info[0x58..0x5c].copy_from_slice(&1f32.to_le_bytes());
+    // Volume = (240 - 0 + 1) * (16 - 0 + 1) * 1 = 4097.
+    let mut template_building = [0u8; 0x394];
+    template_building[6] = 16;
+    template_building[7] = 240;
+    template_building[8] = 1;
+
+    // 1. Initial stock cost accumulates in the caller's precision (PC53 at startup, PC64 live).
+    info[0x4c] = 2;
+    let products = [
+        Product {
+            value: 1. + 2f32.powi(-12),
+            markup: 1.,
+            fraction: 1.,
+        },
+        Product {
+            value: 2f32.powi(-54),
+            markup: 1.,
+            fraction: 1.,
+        },
+    ];
+    for (precision, expected) in [(Precision::Pc53, 0xc5001000), (Precision::Pc64, 0xc5001001)] {
+        let mut business = [0u8; 0x220];
+        let mut building = template_building;
+        let input = Inputs {
+            precision,
+            hour: 6,
+            timestamp: 0,
+            initializer: 0,
+            info: &info,
+            products: &products,
+        };
+        let mut posted = None;
+        initialize(
+            &mut business,
+            &mut building,
+            &input,
+            &image,
+            &mut |_, amount| {
+                posted = Some(amount);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(posted.unwrap().to_bits(), expected);
+        assert_eq!(
+            u32::from_le_bytes(business[0x30..0x34].try_into().unwrap()),
+            expected
+        );
+    }
+
+    // 2. Period-3 balance addition retains -cost in the caller's precision before storing f32.
+    info[0x4c] = 1;
+    let single = [Product {
+        value: 1. + 2f32.powi(-12),
+        markup: 1.,
+        fraction: 1.,
+    }];
+    let prior = -2f32.powi(-42);
+    for (precision, expected_balance) in
+        [(Precision::Pc53, 0xc5801000), (Precision::Pc64, 0xc5801001)]
+    {
+        let mut business = [0u8; 0x220];
+        business[0x30..0x34].copy_from_slice(&prior.to_le_bytes());
+        let mut building = template_building;
+        let input = Inputs {
+            precision,
+            hour: 6,
+            timestamp: 0,
+            initializer: 0,
+            info: &info,
+            products: &single,
+        };
+        let mut posted = None;
+        initialize(
+            &mut business,
+            &mut building,
+            &input,
+            &image,
+            &mut |_, amount| {
+                posted = Some(amount);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(posted.unwrap().to_bits(), 0xc5801000);
+        assert_eq!(
+            u32::from_le_bytes(business[0x30..0x34].try_into().unwrap()),
+            expected_balance
+        );
+    }
+}

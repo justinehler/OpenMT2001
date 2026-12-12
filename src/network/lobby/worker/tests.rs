@@ -1240,6 +1240,66 @@ fn a_silent_host_is_recorded_for_the_clients_notice() {
     drop(frozen);
 }
 
+/// Before the full silence limit drops a frozen peer, the worker publishes a
+/// waiting-for-peer notice that clears as soon as the peer answers again, or
+/// gives way to the silence-drop notice if it stays frozen.
+#[test]
+fn a_silent_peer_reports_waiting_before_drop_and_clears_when_it_answers() {
+    let (host, clients) = playing_peers(1);
+    let (client, _) = &clients[0];
+    client.owner.silence_notice_delay(Duration::from_secs(2));
+    client.owner.silence_limit(Duration::from_secs(6));
+    host.bind_world(1).unwrap();
+    client.bind_world(2).unwrap();
+    assert!(client.waiting_peer().is_none());
+
+    // Freeze the host briefly past the waiting notice delay, then resume it.
+    let frozen = host.owner.lock().unwrap();
+    let deadline = Instant::now() + WAIT;
+    let waiting = loop {
+        if let Some(waiting) = client.waiting_peer() {
+            break waiting;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "waiting notice was not published for silent host"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(waiting.was_host);
+    assert_eq!(waiting.name, b"Host");
+    assert!(client.silent_peer().is_none());
+    drop(frozen);
+
+    let deadline = Instant::now() + WAIT;
+    while client.waiting_peer().is_some() {
+        assert!(
+            Instant::now() < deadline,
+            "waiting notice did not clear once host answered"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(client.silent_peer().is_none());
+
+    // Freeze the host until the silence limit: waiting appears, then yields to silent_peer.
+    let frozen = host.owner.lock().unwrap();
+    let deadline = Instant::now() + WAIT;
+    let lost = loop {
+        if let Some(lost) = client.silent_peer() {
+            break lost;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "silent host was not dropped at silence limit"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(lost.was_host);
+    assert_eq!(lost.name, b"Host");
+    assert!(client.waiting_peer().is_none());
+    drop(frozen);
+}
+
 #[test]
 fn slow_content_staging_keeps_answering_the_other_players() {
     let (host, clients, content) = preparing_peers(1);
@@ -3302,4 +3362,215 @@ fn probing_something_that_is_not_a_game_host_says_so() {
         engine_wording::unreachable_notice(address, engine_wording::Unreachable::NotThisGame, 3)
     );
     server.join().unwrap();
+}
+
+/// A host that stalls past the silence limit wakes to find its client gone and
+/// already promoted. It must treat the session as lost instead of removing the
+/// departed client and continuing to a solo win.
+#[test]
+fn thawed_host_after_clock_stall_loses_session_instead_of_solo_winning() {
+    let (host, clients) = playing_peers(1);
+    let (client, _) = &clients[0];
+    host.owner.silence_limit(Duration::from_secs(4));
+    client.owner.silence_limit(Duration::from_secs(4));
+    let host_binding = host.bind_world(1).unwrap();
+    client.bind_world(2).unwrap();
+
+    let release = stall(&host);
+    // Client times out the silent host and promotes cleanly.
+    assert!(matches!(
+        migration_outcome(client),
+        Some(network::commands::Gameplay::Promoted { .. })
+    ));
+    let lost = client.silent_peer().expect("client recorded silent host");
+    assert!(lost.was_host);
+    assert!(!client.host_lost());
+
+    // Host thaws after stalling past its silence limit.
+    release.send(()).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while !host.host_lost() {
+        if let Some(network::commands::Gameplay::Lost { .. }) = host.poll_gameplay() {
+            panic!("thawed host removed departed client instead of losing the session");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "thawed host never marked the session as lost"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(host.silent_peer().is_none());
+    assert_eq!(host.session_lost(), Some(SessionLost::Stalled));
+    // Binding remains valid until the city drops its Handle.
+    thread::sleep(Duration::from_millis(100));
+    host.validate_binding(host_binding).unwrap();
+    assert!(
+        !matches!(
+            host.poll_gameplay(),
+            Some(network::commands::Gameplay::Lost { .. })
+        ),
+        "thawed host queued a client removal"
+    );
+}
+
+/// In a 3-human session, a host that stalls past the silence limit wakes after
+/// both clients migrated to a new authority and closed their old links; it
+/// loses the session instead of continuing alone.
+#[test]
+fn thawed_host_in_three_human_session_loses_session_after_clients_migrate() {
+    let (host, clients) = playing_peers(2);
+    let (first, _) = &clients[0];
+    let (second, _) = &clients[1];
+    host.owner.silence_limit(Duration::from_secs(4));
+    first.owner.silence_limit(Duration::from_secs(4));
+    second.owner.silence_limit(Duration::from_secs(4));
+    let host_binding = host.bind_world(1).unwrap();
+    first.bind_world(2).unwrap();
+    second.bind_world(3).unwrap();
+
+    let release = stall(&host);
+    assert!(matches!(
+        migration_outcome(first),
+        Some(network::commands::Gameplay::Promoted { .. })
+    ));
+    assert!(matches!(
+        migration_outcome(second),
+        Some(network::commands::Gameplay::Authority { .. })
+    ));
+    assert!(!first.host_lost());
+    assert!(!second.host_lost());
+
+    release.send(()).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while !host.host_lost() {
+        assert!(
+            Instant::now() < deadline,
+            "thawed 3-human host never marked the session as lost"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(host.session_lost(), Some(SessionLost::Stalled));
+    assert!(host.silent_peer().is_none());
+    host.validate_binding(host_binding).unwrap();
+}
+
+/// In a 2-human session, a client whose own clock stalled past the silence
+/// limit must not self-promote into a solo authority when its link to the host
+/// ends, even if no Dropped frame arrived over the closed socket.
+#[test]
+fn dropped_client_in_two_human_session_does_not_self_promote_after_stall() {
+    let (host, clients) = playing_peers(1);
+    let (client, _) = &clients[0];
+    client.owner.silence_limit(Duration::from_secs(4));
+    host.bind_world(1).unwrap();
+    let client_binding = client.bind_world(2).unwrap();
+
+    let release = stall(client);
+    // Drop the host directly (plain EOF, no Dropped message) while client is stalled.
+    drop(host);
+    thread::sleep(Duration::from_secs(4));
+    release.send(()).unwrap();
+
+    assert!(
+        migration_outcome(client).is_none(),
+        "stalled client in a 2-human session self-promoted to solo authority"
+    );
+    assert!(client.host_lost());
+    assert_eq!(client.session_lost(), Some(SessionLost::Stalled));
+    assert!(client.silent_peer().is_none());
+    thread::sleep(Duration::from_millis(100));
+    client.validate_binding(client_binding).unwrap();
+}
+
+/// When the authority drops a client for silence, the authority sends Dropped
+/// before closing the link so even a client whose own clock did not stall past
+/// its local threshold does not self-promote.
+#[test]
+fn dropped_but_running_client_does_not_self_promote() {
+    let (host, clients) = playing_peers(1);
+    let (client, _) = &clients[0];
+    // Host drops quickly (3 s), while client keeps the default 60 s silence
+    // limit so only the authority's Dropped message can stop self-promotion.
+    host.owner.silence_limit(Duration::from_secs(3));
+    host.bind_world(1).unwrap();
+    let client_binding = client.bind_world(2).unwrap();
+
+    let release = stall(client);
+    let deadline = Instant::now() + WAIT;
+    while host.silent_peer().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "host never dropped silent client"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    release.send(()).unwrap();
+
+    assert!(
+        migration_outcome(client).is_none(),
+        "dropped client self-promoted to solo authority"
+    );
+    assert!(client.host_lost());
+    assert_eq!(client.session_lost(), Some(SessionLost::Dropped));
+    assert!(!host.host_lost());
+    assert!(host.session_lost().is_none());
+    thread::sleep(Duration::from_millis(100));
+    client.validate_binding(client_binding).unwrap();
+}
+
+/// A host rejects a Dropped frame sent by a client: only the rogue client's
+/// link ends, while the host and honest clients keep playing.
+#[test]
+fn host_rejects_dropped_message_from_client() {
+    let (host, clients) = playing_peers(2);
+    let (rogue, rogue_slot) = &clients[0];
+    let (honest, _) = &clients[1];
+    let host_binding = host.bind_world(1).unwrap();
+    rogue.bind_world(2).unwrap();
+    let honest_binding = honest.bind_world(3).unwrap();
+
+    let host_conn = {
+        let state = rogue.owner.lock().unwrap();
+        Connection {
+            attempt: rogue.attempt,
+            slot: 0,
+            identity: state.peers[0].as_ref().unwrap().identity,
+        }
+    };
+    rogue.owner.send(host_conn, Message::Dropped).unwrap();
+
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(network::commands::Gameplay::Lost { connection, .. }) = host.poll_gameplay()
+            && connection.slot() == *rogue_slot
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "host did not drop rogue client");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!host.host_lost());
+    assert!(host.session_lost().is_none());
+    assert!(!honest.host_lost());
+    host.validate_binding(host_binding).unwrap();
+    honest.validate_binding(honest_binding).unwrap();
+}
+
+/// Normal legitimate host crash/quit in a 2-human session still promotes the
+/// responsive client cleanly without tripping the split-authority guard.
+#[test]
+fn legitimate_host_quit_in_two_human_session_still_promotes_cleanly() {
+    let (host, clients) = playing_peers(1);
+    let (client, _) = &clients[0];
+    client.owner.silence_limit(Duration::from_secs(4));
+    host.bind_world(1).unwrap();
+    client.bind_world(2).unwrap();
+
+    drop(host);
+    assert!(matches!(
+        migration_outcome(client),
+        Some(network::commands::Gameplay::Promoted { .. })
+    ));
+    assert!(!client.host_lost());
+    assert!(client.session_lost().is_none());
 }

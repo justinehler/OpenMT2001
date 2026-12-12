@@ -65,6 +65,10 @@ impl State {
                     if let Some(specular) = &mut draw.specular {
                         specular[i] = [0.; 3];
                     }
+                    // Direct hover colour overrides any light-key lookup while hovered.
+                    if let Some(keys) = &mut draw.light_keys {
+                        keys[i] = 0;
+                    }
                 }
                 self.uploaded.push(span.draw);
             }

@@ -1338,6 +1338,8 @@ enum FreshRequest {
     EditBusiness {
         target: crate::business_edit::Target,
         action: crate::business_edit::Action,
+        /// Identical repeat pulses of a held arrow, applied in one round trip.
+        steps: u32,
         reply: mpsc::Sender<Result<[u8; 544], String>>,
     },
     ReportActivity(openmt2001::business_report::activity::Subscription),
@@ -1777,6 +1779,8 @@ pub struct Intro {
     loading_skirmish: bool,
     refreshing_fresh: bool,
     refresh_retry: refresh::Retry,
+    /// Actor layers replaced this frame whose scene draws still await a rebuild.
+    actor_reframes: draw::world_sessions::ActorReframes,
     inspection: Option<Inspection>,
     audio_levels: crate::settings_menu::Levels,
     graphics_levels: crate::settings_menu::GraphicsLevels,
@@ -2206,6 +2210,10 @@ impl Intro {
             texture_override_directory.map(openmt2001::texture_override::OverrideIndex::new),
         );
         renderer.set_surface_anisotropy(settings.anisotropy);
+        // One command encoder and queue submission for all of a frame's UI
+        // overlay passes. OPENMT2001_BATCH_OVERLAYS=0 restores one per pass.
+        renderer
+            .set_batching(std::env::var_os("OPENMT2001_BATCH_OVERLAYS").is_none_or(|v| v != "0"));
         if let Some(profile) = &presenter.frame_profile {
             renderer.submission_profile = Some(profile.renderer_hook());
         }
@@ -2218,7 +2226,12 @@ impl Intro {
             .map(|images| crate::cursor::Software::new(images, &renderer))
             .transpose()?;
         let draws: Vec<_> = assets.scene.draws.iter().map(|d| d.borrowed()).collect();
-        let prepared = renderer.prepare(&draws, assets.scene.camera, assets.scene.fog)?;
+        let mut prepared = renderer.prepare(&draws, assets.scene.camera, assets.scene.fog)?;
+        renderer.sync_light_table(
+            &mut prepared,
+            assets.scene.light_table(),
+            assets.scene.light_table_generation(),
+        )?;
         // Original normal city render 4b3870 calls 4b3130; the executable's
         // initial 5455e8/5455ec pair is 10/10, selecting the Park Mr.
         // Monopoly mesh at the menu orbit's focus. Keep its texture pages
@@ -2301,6 +2314,7 @@ impl Intro {
             loading_skirmish: false,
             refreshing_fresh: false,
             refresh_retry: refresh::Retry::default(),
+            actor_reframes: Default::default(),
             inspection: None,
             camera_physical: camera_live::PhysicalInput::default(),
             pause_keys: pause_keys::Input::default(),
@@ -2466,6 +2480,8 @@ impl Intro {
             )?;
         }
 
+        // Recorded overlay passes must reach the queue before the presenter's own submit.
+        self.renderer.flush_batch();
         presenter
             .present_binding(&self.frame_target.binding)
             .map_err(|e| e.to_string())
@@ -2942,6 +2958,11 @@ impl Intro {
                     &view.scene.draws[index].borrowed(),
                 )?;
             }
+            self.renderer.sync_light_table(
+                &mut view.prepared,
+                view.scene.light_table(),
+                view.scene.light_table_generation(),
+            )?;
             let cameras = view
                 .scene
                 .draws
@@ -3170,6 +3191,11 @@ impl Intro {
                     &view.scene.draws[index].borrowed(),
                 )?;
             }
+            self.renderer.sync_light_table(
+                &mut view.prepared,
+                view.scene.light_table(),
+                view.scene.light_table_generation(),
+            )?;
             let cameras = view
                 .scene
                 .draws
@@ -3272,6 +3298,11 @@ impl Intro {
             .collect::<Vec<_>>();
         self.renderer
             .update_dynamic_vertices_batch(&mut self.prepared, &updates)?;
+        self.renderer.sync_light_table(
+            &mut self.prepared,
+            self.assets.scene.light_table(),
+            self.assets.scene.light_table_generation(),
+        )?;
         let cameras = self
             .assets
             .scene

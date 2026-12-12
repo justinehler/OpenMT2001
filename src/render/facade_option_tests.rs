@@ -7,6 +7,7 @@ fn facade_fallback_keeps_secondary_data_and_opaque_diffuse_alpha() {
     let pixels = [19, 43, 71, 137];
     let mut draw = TexturedDraw {
         diffuse_alpha: None,
+        light_keys: None,
         view_projection: None,
         vertices: &vertices,
         specular: None,

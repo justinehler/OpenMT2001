@@ -38,6 +38,11 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// waiting game keeps its place. A peer that stops reading on purpose (building
 /// its world, taking over as host) answers unasked from `flush`.
 pub const SILENCE_LIMIT: Duration = Duration::from_secs(60);
+/// How long an admitted peer can go unanswered before the UI shows a "waiting
+/// for the other player" banner. Shorter than `SILENCE_LIMIT` so a frozen peer
+/// does not look like a silent hang for a full minute, and long enough to stay
+/// quiet during normal keepalive jitter.
+pub const SILENCE_NOTICE_DELAY: Duration = Duration::from_secs(5);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
 /// The most one receive pass adds to a link's silence. Time in which this
 /// process was not listening (stalled, suspended or not reading) says nothing
@@ -110,6 +115,8 @@ struct Link {
     listened: Instant,
     /// When the last keepalive was queued.
     kept_alive: Instant,
+    /// A received ping waiting until the current buffered ingress drains.
+    pong_pending: bool,
     /// A construction-time flush failure, reported after ingress on the next pump.
     write_failure: Option<Error>,
     /// Reliable application frames waiting behind the bounded write window.
@@ -126,6 +133,7 @@ impl Link {
             silence: Duration::ZERO,
             listened: now,
             kept_alive: now,
+            pong_pending: false,
             next_out: 0,
             write_failure: None,
             pending: VecDeque::new(),
@@ -221,7 +229,8 @@ pub(super) struct Transport {
     standby: Option<TcpListener>,
     advertisement: Option<super::lobby::Snapshot>,
     links: [Option<Link>; SLOTS],
-    silence_limit: Duration,
+    pub(in crate::network) silence_limit: Duration,
+    silence_notice_delay: Duration,
 }
 impl Transport {
     fn accept(&mut self, state: &State, events: &mut Vec<Event>) {
@@ -286,6 +295,7 @@ impl Transport {
                 }
             });
             let mut pinged = false;
+            let input_saturated = batch.frames.len() == super::stream::MAX_INPUT_FRAMES;
             for bytes in batch.frames {
                 match self.receive(state, &mut link, slot as u8, binding, &bytes, &mut events) {
                     Ok(ping) => pinged |= ping,
@@ -295,6 +305,7 @@ impl Transport {
                     }
                 }
             }
+            link.pong_pending |= pinged;
             // Received complete frames are admitted before EOF/read/write errors.
             failure = failure.or(batch.terminal);
             if failure.is_none()
@@ -303,9 +314,22 @@ impl Transport {
             {
                 // Count the silence only after this pass has read any answer.
                 if link.silent(now, self.silence_limit) {
+                    // Tell a silent client it was dropped before closing the
+                    // socket, so it does not promote itself if it wakes or is
+                    // still running. Only the authority sends this.
+                    if state.peers[slot]
+                        .as_ref()
+                        .is_some_and(|peer| !peer.authority)
+                    {
+                        let _ = link.queue(session, Message::Dropped, true);
+                        let _ = link.flush();
+                    }
                     failure = Some(Error::Timeout);
-                } else {
-                    if pinged {
+                } else if !input_saturated {
+                    // Wait until buffered ingress drains before writing
+                    // keepalives, so a write into an already-closed peer cannot
+                    // trigger a TCP RST that discards a trailing Dropped frame.
+                    if std::mem::take(&mut link.pong_pending) {
                         failure = link.queue(session, Message::Pong, true).err();
                     }
                     if failure.is_none() && link.keepalive_due(now) {
@@ -485,6 +509,7 @@ impl Owner {
             advertisement: None,
             links: std::array::from_fn(|_| None),
             silence_limit: SILENCE_LIMIT,
+            silence_notice_delay: SILENCE_NOTICE_DELAY,
         });
         Ok(address)
     }
@@ -548,6 +573,7 @@ impl Owner {
             advertisement: None,
             links,
             silence_limit: SILENCE_LIMIT,
+            silence_notice_delay: SILENCE_NOTICE_DELAY,
         });
         Ok(())
     }
@@ -749,6 +775,26 @@ impl Owner {
         transport.advertisement = Some(snapshot);
         Ok(())
     }
+    /// Connected peer slot that has gone unanswered for at least
+    /// `silence_notice_delay`, picking the longest-silent peer if several are
+    /// quiet.
+    pub(crate) fn waiting_peer(&self, attempt: Attempt) -> Option<u8> {
+        let state = self.lock().ok()?;
+        state.attempt(attempt).ok()?;
+        let transport = state.transport.as_ref()?;
+        transport
+            .links
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, link)| {
+                let link = link.as_ref()?;
+                link.connection()?;
+                (link.silence >= transport.silence_notice_delay)
+                    .then_some((slot as u8, link.silence))
+            })
+            .max_by_key(|&(_, silence)| silence)
+            .map(|(slot, _)| slot)
+    }
     /// Queue one application frame for an admitted link. A full queue is an
     /// error; retry only after pumping. No sequence is consumed on rejection.
     pub fn send(&self, connection: Connection, message: Message) -> Result<(), Error> {
@@ -841,6 +887,15 @@ impl Owner {
             .as_mut()
             .unwrap()
             .silence_limit = limit;
+    }
+    /// Shorten the waiting-notice delay so a live test need not wait five seconds.
+    pub(crate) fn silence_notice_delay(&self, delay: Duration) {
+        self.lock()
+            .unwrap()
+            .transport
+            .as_mut()
+            .unwrap()
+            .silence_notice_delay = delay;
     }
     /// How long the link in `slot` has been listened to without an answer.
     pub(crate) fn silence(&self, slot: u8) -> Duration {

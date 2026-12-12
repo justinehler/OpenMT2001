@@ -990,3 +990,101 @@ fn idle_busy_and_stalled_peers_are_never_dropped() {
     assert!(host.silence(hp.slot) < SILENCE_LIMIT);
     assert!(client.silence(cp.slot) < SILENCE_LIMIT);
 }
+
+#[test]
+fn waiting_peer_reports_silence_past_delay_and_clears_when_peer_answers() {
+    let (host, ha, hp, client, ca, _cp) = pair();
+    let mut now = Instant::now();
+    // Healthy exchange stays below the waiting notice threshold.
+    for _ in 0..SILENCE_NOTICE_DELAY.as_secs() + 2 {
+        let now = tick(&mut now);
+        step(&host, ha, Peer::Reading, now);
+        step(&client, ca, Peer::Reading, now);
+        assert_eq!(host.waiting_peer(ha), None);
+    }
+    // Let pongs still in flight on the real sockets land. Pumping at an
+    // unchanged `now` adds no silence, so only the answers count.
+    for _ in 0..50 {
+        step(&host, ha, Peer::Reading, now);
+        step(&client, ca, Peer::Reading, now);
+        thread::sleep(Duration::from_millis(2));
+    }
+    // Client freezes. The notice must track the link's own silence: never
+    // before the delay, always once it, however late socket delivery was.
+    let mut reported = false;
+    for second in 1..=SILENCE_NOTICE_DELAY.as_secs() + 2 {
+        let now = tick(&mut now);
+        step(&host, ha, Peer::Reading, now);
+        let silence = host.silence(hp.slot);
+        let waiting = host.waiting_peer(ha);
+        if silence < SILENCE_NOTICE_DELAY {
+            assert_eq!(waiting, None, "too early at {second}s, silence {silence:?}");
+        } else {
+            assert_eq!(waiting, Some(hp.slot), "expected at {second}s");
+            reported = true;
+        }
+    }
+    assert!(reported, "silence never reached the notice delay");
+    // Once the peer answers again, the waiting state clears.
+    for _ in 0..3 {
+        let now = tick(&mut now);
+        step(&host, ha, Peer::Reading, now);
+        step(&client, ca, Peer::Reading, now);
+    }
+    assert_eq!(host.waiting_peer(ha), None);
+}
+
+#[test]
+fn authority_sends_dropped_before_closing_a_silent_client_but_client_does_not() {
+    // Authority drops silent client: client reads Dropped before EOF.
+    let (host, ha, hp, client, ca, cp) = pair();
+    let seconds = seconds_to_drop(&host, ha, hp, || {});
+    assert!(seconds.abs_diff(SILENCE_LIMIT.as_secs()) <= 1, "{seconds}");
+    let mut saw_dropped = false;
+    let mut saw_failed = false;
+    until(|| {
+        for event in client.pump(ca, None).unwrap() {
+            match event {
+                Event::Message {
+                    connection,
+                    message,
+                } if connection == cp && *message == Message::Dropped => {
+                    assert!(!saw_failed, "Dropped must arrive before link failure");
+                    saw_dropped = true;
+                }
+                Event::Failed {
+                    connection: Some(connection),
+                    ..
+                } if connection == cp => {
+                    saw_failed = true;
+                }
+                _ => (),
+            }
+        }
+        saw_failed
+    });
+    assert!(saw_dropped, "authority did not send Dropped before closing");
+
+    // Client drops silent host: host must NOT receive Dropped.
+    let (host, ha, hp, client, ca, cp) = pair();
+    let seconds = seconds_to_drop(&client, ca, cp, || {});
+    assert!(seconds.abs_diff(SILENCE_LIMIT.as_secs()) <= 1, "{seconds}");
+    let mut host_failed = false;
+    until(|| {
+        for event in host.pump(ha, None).unwrap() {
+            match event {
+                Event::Message { message, .. } if *message == Message::Dropped => {
+                    panic!("client must not send Dropped to authority");
+                }
+                Event::Failed {
+                    connection: Some(connection),
+                    ..
+                } if connection == hp => {
+                    host_failed = true;
+                }
+                _ => (),
+            }
+        }
+        host_failed
+    });
+}

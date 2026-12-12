@@ -59,9 +59,16 @@ impl Intro {
                     return Ok(true);
                 }
                 crate::live_host::ResultReview::Menu(target) => {
+                    let lost_notice = view
+                        .live_status
+                        .as_ref()
+                        .and_then(|s| s.session_lost_notice.clone());
                     self.retire_inspection();
                     if let Some(menu) = &mut self.menu {
                         menu.finish_result(target)?;
+                        if let Some(notice) = lost_notice {
+                            menu.post_network_notice(notice);
+                        }
                     }
                     return Ok(false);
                 }
@@ -126,6 +133,11 @@ impl Intro {
                                 view.scene.fog,
                             )?;
                         }
+                        self.renderer.sync_light_table(
+                            &mut view.prepared,
+                            view.scene.light_table(),
+                            view.scene.light_table_generation(),
+                        )?;
                         view.environment_time = Some((snapshot.hour, snapshot.counter));
                     }
                     let flyby = state
@@ -195,6 +207,11 @@ impl Intro {
                         view.prepared =
                             self.renderer
                                 .prepare(&draws, view.scene.camera, view.scene.fog)?;
+                        self.renderer.sync_light_table(
+                            &mut view.prepared,
+                            view.scene.light_table(),
+                            view.scene.light_table_generation(),
+                        )?;
                     }
                     let (hour, counter) = view
                         .environment_time
@@ -446,6 +463,11 @@ impl Intro {
                         )?;
                     }
                 }
+                self.renderer.sync_light_table(
+                    &mut view.prepared,
+                    view.scene.light_table(),
+                    view.scene.light_table_generation(),
+                )?;
                 let actor_poses = crate::auction_scene::result_layout(result.state.characters)?;
                 let actor_draws = self.assets.result_actors.draws_result(
                     &actor_poses,
@@ -640,6 +662,8 @@ impl Intro {
             let _scope = self.assets.inputs.capabilities.enter();
             self.draw_inner(presenter)
         };
+        // A frame that returned before presenting must not leave passes pending.
+        self.renderer.flush_batch();
         if saved_city || self.presenting_saved_city() {
             result.map_err(|error| format!("Load Game: present saved city: {error}"))
         } else {
@@ -829,6 +853,7 @@ impl Intro {
         self.sync_management_selection()?;
         self.poll_planning()?;
         let refresh = self.poll_session_replies()?;
+        self.flush_actor_reframes()?;
         let counter = self
             .assets
             .process_runtime

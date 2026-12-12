@@ -238,7 +238,7 @@ impl Assets {
         let info = self.bounds[21];
         openmt2001::prompt_queue::wrap_with_gap(
             &self.tab2,
-            description,
+            &description,
             (info[2] - info[0] - 18.).trunc() as i32,
             -1,
         )
@@ -395,7 +395,7 @@ impl Assets {
                     let info = b[21];
                     let (offsets, wrapped) = openmt2001::prompt_queue::wrap_with_gap(
                         &self.tab2,
-                        description,
+                        &description,
                         (info[2] - info[0] - 18.).trunc() as i32,
                         -1,
                     )?;
@@ -773,6 +773,10 @@ impl View {
     pub fn scroll(&mut self, assets: &Assets, delta: i32) {
         self.first =
             (self.first as i32 + delta).clamp(0, assets.scroll_maximum(self, 0) as i32) as usize;
+    }
+    /// Whether the Save As name input modal is open and focused for typing.
+    pub fn naming(&self) -> bool {
+        self.modal == Some(Modal::Name)
     }
     /// Typed text for the Save As name (496250): filename-safe, 155 px.
     pub fn input(&mut self, assets: &Assets, text: &str) {
