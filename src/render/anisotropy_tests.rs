@@ -174,6 +174,7 @@ fn static_point_mips_follow_the_larger_footprint_axis_and_target_resolution() {
     } else if cfg!(target_os = "linux") {
         descriptor.backends = wgpu::Backends::VULKAN;
     }
+    super::without_debug_utils_for_tests(&mut descriptor);
     let instance = wgpu::Instance::new(descriptor);
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
         eprintln!("Skipping footprint mip capture: no GPU adapter");

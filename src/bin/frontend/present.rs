@@ -174,6 +174,8 @@ impl Presenter {
         if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
             descriptor.backends = wgpu::Backends::DX12;
         }
+        #[cfg(any(test, feature = "test-support"))]
+        openmt2001::render::without_debug_utils_for_tests(&mut descriptor);
         let instance = wgpu::Instance::new(descriptor);
         let surface = instance.create_surface(window.clone())?;
         let adapter = instance
