@@ -422,8 +422,8 @@ pub(crate) const SHARED_TAGS: [u16; 15] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1
 /// cash-arrow display cache (player +1c0, `player_tick`) are outside the
 /// shared contract, so they are normalized for the capture and restored.
 /// State each peer keeps for itself in the original too is blanked in the
-/// captured records (`per_peer_players`, tag 3 allocator, tag 8 deck, tag 12
-/// dispatch block).
+/// captured records (`per_peer_players`, `own_demolition_marks`, tag 3
+/// allocator, tag 8 deck, tag 12 dispatch block).
 pub(crate) fn shared_state(
     session: &mut crate::fresh_city::Session<'_>,
     image: &openmt2001::pe::PeImage<'_>,
@@ -478,6 +478,7 @@ pub(crate) fn shared_state_with(
             old
         })
         .collect();
+    let own_demolitions = own_demolition_marks(session, current);
     session.roster.status.current_player = canonical;
     let (camera, _) = fresh_city_camera();
     let bytes = crate::save_menu::cameras(None, camera)
@@ -507,6 +508,13 @@ pub(crate) fn shared_state_with(
             let mut record = extension.required(u32::from(tag))?.to_vec();
             match tag {
                 2 => per_peer_players(&mut record)?,
+                4 => {
+                    for &building in &own_demolitions {
+                        *record
+                            .get_mut(building * openmt2001::building_pool::RECORD_SIZE + 0x3c)
+                            .ok_or("V2 building pool record too short")? = 0;
+                    }
+                }
                 // The emulated allocation cursor: peers allocate different
                 // inbox descriptors (see `per_peer_players`).
                 3 => record
@@ -545,6 +553,37 @@ pub(crate) fn shared_state_with(
             }
             Ok(record)
         })
+        .collect()
+}
+
+/// Buildings whose pending-demolition mark (+0x3c) is this peer's own. The
+/// property panel sets it on the requesting peer only, after sending the
+/// command (0x407560), and every peer clears it when the command applies
+/// (0x4075e0). Only the panel reads it (0x4085e0); the original's state sample
+/// (0x481340) does not. The panel offers demolition to the business owner
+/// alone, and the apply takes the building out of standing status, so a mark
+/// anywhere else is still compared.
+fn own_demolition_marks(session: &crate::fresh_city::Session<'_>, local: u32) -> Vec<usize> {
+    let word = |row: &[u8], at: usize| u32::from_le_bytes(row[at..at + 4].try_into().unwrap());
+    let players = &session.roster.manager.players;
+    let Some(slot) = players.iter().position(|p| p.reference == local) else {
+        return Vec::new();
+    };
+    let city = &session.world.city;
+    city.buildings
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            row[0x3c] == 1
+                && word(*row, 0x14) == 4
+                && city
+                    .ledgers
+                    .businesses
+                    .get(word(*row, 0x1c) as usize)
+                    // Business owners count player slots from 1.
+                    .is_some_and(|b| b[0x21c] != 0 && usize::from(b[0xa]) == slot + 1)
+        })
+        .map(|(building, _)| building)
         .collect()
 }
 

@@ -3063,6 +3063,198 @@ fn due_now_and_late_commits_apply_once_before_queued_commands_at_the_retained_ti
 }
 
 #[test]
+fn exact_due_construction_preserves_original_ownership_clock_and_pending_phase() {
+    let bytes = image_bytes();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let (_, binding, _) = owner();
+    let mut host = TestSession::new(&image, &board);
+    let mut client = TestSession::new(&image, &board);
+    for session in [&mut host, &mut client] {
+        session.world.clock.timing[0] = 99;
+        session.world.clock.timing[1] = 50;
+        session.world.clock.timing[5] = 1;
+    }
+    let owners = vec![Some(0), Some(4)];
+    let mut authority = Adapter::new(binding, true, 0, owners.clone()).unwrap();
+    let mut replica = Adapter::new(binding, false, 4, owners).unwrap();
+    let build = construction(2);
+    let commit = Commit {
+        order: 0,
+        due: 100,
+        request: Request::construction(0, &build),
+    };
+
+    // Host queues the future commit at Total 99, then drains it at tick 100
+    // before pending transitions (0x4b0810) and the Normal clock step (0x4818d0).
+    authority
+        .enqueue_received(
+            &commit,
+            &mut host.queue,
+            &mut host.world.city.categories,
+            99,
+        )
+        .unwrap();
+    assert_eq!(host.queue.snapshot().unwrap().len(), 1);
+    let run_tick = |session: &mut TestSession, is_host: bool| {
+        let mut controls = scheduler::Controls {
+            iterations: 1,
+            abort: false,
+            alternate_script_active: false,
+            network_enabled: true,
+            network_override: is_host,
+            deadline: 100,
+            gate_32: false,
+            gate_32_offset: false,
+            before_six_sound: 0,
+        };
+        let mut messages = crate::player_messages::Context {
+            arena: crate::player_messages::Arena { next: 0x10000 },
+            current_player: session.roster.status.current_player,
+            network: [true, is_host],
+            prior: [0; 48],
+        };
+        let mut utilities = economy::Utilities::new([0; 4]);
+        scheduler::advance(
+            &mut session.world.clock,
+            &mut controls,
+            |event, clock, _| {
+                match event {
+                    scheduler::Event::Helper(0x480ec0) => {
+                        let mut clocks = [clock.timing[0], clock.timing[1]];
+                        let mut runtime = live_commands::Runtime {
+                            city: &mut session.world.city,
+                            roster: &mut session.roster,
+                            population: &mut session.population,
+                            utilities: &mut utilities,
+                            board: &board,
+                            event_cards: &mut session.deck,
+                            message_context: &mut messages,
+                        };
+                        let mut context = live_commands::CommandContext {
+                            image: &image,
+                            clock,
+                            accounting_enabled: true,
+                            notifications: false,
+                            tutorial_state: 0,
+                            network_enabled: true,
+                            network_override: is_host,
+                            utility_factor: 1.,
+                        };
+                        session.queue.drain(&mut clocks, |command| {
+                            runtime.apply(command, &mut context, &mut TestGeometry, |_| Ok(()))
+                        })?;
+                    }
+                    scheduler::Event::Helper(0x4b0810) => {
+                        let mut pending = crate::pending_world::Controls {
+                            network_enabled: true,
+                            network_override: is_host,
+                            effect_model_reference: 0,
+                        };
+                        session.world.city.pending_world.advance(
+                            &mut session.world.city.buildings,
+                            &mut pending,
+                            |_, _, _, _| Ok(0),
+                        )?;
+                    }
+                    _ => {}
+                }
+                Ok(0)
+            },
+        )
+        .unwrap();
+    };
+    run_tick(&mut host, true);
+    assert_eq!(host.world.clock.timing[0], 100);
+    assert_eq!(host.world.clock.timing[1], 51);
+
+    // Client completes tick 100 and reaches its granted ceiling first, then
+    // receives the same construction commit at exact due == Total (100).
+    run_tick(&mut client, false);
+    assert_eq!(client.world.clock.timing[0], 100);
+    assert_eq!(client.world.clock.timing[1], 51);
+    replica
+        .enqueue(
+            &commit,
+            &mut client.queue,
+            &mut client.world.city.categories,
+            100,
+        )
+        .unwrap();
+    assert!(!replica.late_notice.is_waiting());
+    assert!(replica.late_ready());
+    assert!(client.queue.snapshot().unwrap().is_empty());
+    let received = replica.take_late_ready().unwrap();
+    assert!(replica.take_late_ready().is_none());
+    {
+        let mut messages = crate::player_messages::Context {
+            arena: crate::player_messages::Arena { next: 0x10000 },
+            current_player: client.roster.status.current_player,
+            network: [true, false],
+            prior: [0; 48],
+        };
+        let mut utilities = economy::Utilities::new([0; 4]);
+        let mut runtime = live_commands::Runtime {
+            city: &mut client.world.city,
+            roster: &mut client.roster,
+            population: &mut client.population,
+            utilities: &mut utilities,
+            board: &board,
+            event_cards: &mut client.deck,
+            message_context: &mut messages,
+        };
+        let mut context = live_commands::CommandContext {
+            image: &image,
+            clock: &mut client.world.clock,
+            accounting_enabled: true,
+            notifications: false,
+            tutorial_state: 0,
+            network_enabled: true,
+            network_override: false,
+            utility_factor: 1.,
+        };
+        client
+            .queue
+            .apply_immediate(&received, &[100, 51], |command, _| {
+                runtime.apply(command, &mut context, &mut TestGeometry, |_| Ok(()))
+            })
+            .unwrap();
+    }
+    client
+        .queue
+        .drain(&mut [101, 51], |_| {
+            panic!("exact-due construction replayed")
+        })
+        .unwrap();
+
+    // Original 0x450a30 / 0x481680 / 0x4454c0 / 0x4b0e60 semantics: queued
+    // construction stamps pre-step Normal (50) and steps pending progress to 1
+    // in tick 100, whereas receive-time exact-due construction at the ceiling
+    // stamps post-step Normal (51) and keeps pending progress at 0 until 101.
+    let host_owner_tick =
+        u32::from_le_bytes(host.world.city.buildings[0][0x30..0x34].try_into().unwrap());
+    let client_owner_tick = u32::from_le_bytes(
+        client.world.city.buildings[0][0x30..0x34]
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!(host_owner_tick, 50);
+    assert_eq!(client_owner_tick, 51);
+    assert_eq!(host.world.city.pending_world.count, 1);
+    assert_eq!(client.world.city.pending_world.count, 1);
+    assert_eq!(host.world.city.pending_world.records[0][4], 1);
+    assert_eq!(client.world.city.pending_world.records[0][4], 0);
+    assert_eq!(
+        host.world.city.ledgers.players[1].cash,
+        client.world.city.ledgers.players[1].cash
+    );
+    assert_eq!(
+        crate::network::synchronization::sample::buildings(&host.world.city.buildings),
+        crate::network::synchronization::sample::buildings(&client.world.city.buildings)
+    );
+}
+
+#[test]
 fn zero_due_keeps_immediate_auction_sentinel_and_rejects_ordinary_payloads() {
     let (_, binding, _) = owner();
     for host in [true, false] {

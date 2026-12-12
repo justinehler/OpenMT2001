@@ -13,7 +13,10 @@ use crate::{
     water::multitexture::{self, Pass, Phases, Route, RouteFacts},
 };
 use glam::{Mat4, Vec3};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 /// 004c0200 loads this ground mesh; 004b8d20 swaps its pages by era.
 const ROADS_MESH: &str = "gamedata2/roads/roads.tm";
@@ -285,6 +288,9 @@ pub struct OwnedDraw {
     pub vertices: Vec<[f32; 8]>,
     pub specular: Option<Vec<[f32; 3]>>,
     pub diffuse_alpha: Option<Vec<u8>>,
+    /// Optional 1-based per-vertex light-key table indices (`0` uses direct
+    /// vertex diffuse/specular colours).
+    pub light_keys: Option<Vec<u32>>,
     pub mode: SurfaceMode,
     pub width: u32,
     pub height: u32,
@@ -325,6 +331,7 @@ impl OwnedDraw {
             vertices: Vec::new(),
             specular: Some(Vec::new()),
             diffuse_alpha: None,
+            light_keys: None,
             mode,
             width,
             height,
@@ -342,16 +349,18 @@ impl OwnedDraw {
         let invalid = count > self.vertices.len()
             || self.specular.as_ref().is_some_and(|v| v.len() < count)
             || self.diffuse_alpha.as_ref().is_some_and(|v| v.len() < count)
+            || self.light_keys.as_ref().is_some_and(|k| k.len() < count)
             || self.secondary.as_ref().is_some_and(|s| s.uv.len() < count);
         let count = if invalid {
             static LOGGED_INVALID_DRAW: std::sync::Once = std::sync::Once::new();
             LOGGED_INVALID_DRAW.call_once(|| {
                 eprintln!(
-                    "Discarding malformed {:?} draw: active {count}, vertices {}, specular {:?}, diffuse alpha {:?}, secondary UV {:?}",
+                    "Discarding malformed {:?} draw: active {count}, vertices {}, specular {:?}, diffuse alpha {:?}, light keys {:?}, secondary UV {:?}",
                     self.mode,
                     self.vertices.len(),
                     self.specular.as_ref().map(Vec::len),
                     self.diffuse_alpha.as_ref().map(Vec::len),
+                    self.light_keys.as_ref().map(Vec::len),
                     self.secondary.as_ref().map(|s| s.uv.len()),
                 );
             });
@@ -364,6 +373,7 @@ impl OwnedDraw {
             vertices: &self.vertices[..count],
             specular: self.specular.as_ref().map(|v| &v[..count]),
             diffuse_alpha: self.diffuse_alpha.as_ref().map(|v| &v[..count]),
+            light_keys: self.light_keys.as_ref().map(|k| &k[..count]),
             mode: self.mode,
             width: self.width,
             height: self.height,
@@ -1879,6 +1889,7 @@ fn assemble_with_style_internal(
     if !sky_vertices.is_empty() {
         draws.push(TexturedDraw {
             diffuse_alpha: None,
+            light_keys: None,
             view_projection: Some(sky_camera.to_cols_array()),
             vertices: &sky_vertices,
             specular: None,
@@ -1937,6 +1948,7 @@ fn assemble_with_style_internal(
         let facade_blend = secondary.is_some();
         draws.push(TexturedDraw {
             diffuse_alpha: None,
+            light_keys: None,
             view_projection: None,
             secondary,
             // 004c10f0 registers these square GTD images with dedicated-page flag1.
@@ -2001,6 +2013,7 @@ fn assemble_with_style_internal(
             specular: None,
             mode: SurfaceMode::Clouds,
             diffuse_alpha: Some(&cloud_alpha),
+            light_keys: None,
             width: first.width,
             height: first.height,
             rgba: first.texels,
@@ -2018,6 +2031,7 @@ fn assemble_with_style_internal(
     if !star_vertices.is_empty() {
         draws.push(TexturedDraw {
             diffuse_alpha: Some(&star_alpha),
+            light_keys: None,
             view_projection: Some(sky_camera.to_cols_array()),
             vertices: &star_vertices,
             specular: None,
@@ -2035,6 +2049,7 @@ fn assemble_with_style_internal(
             vertices,
             specular: None,
             diffuse_alpha: None,
+            light_keys: None,
             mode: SurfaceMode::Celestial,
             width: 256,
             height: 256,
@@ -2063,6 +2078,7 @@ fn assemble_with_style_internal(
             vertices,
             specular: None,
             diffuse_alpha: Some(alpha),
+            light_keys: None,
             mode,
             width: first.width,
             height: first.height,
@@ -2195,6 +2211,7 @@ fn assemble_with_style_internal(
             facade_uv_stamp: None,
             facade_images,
             lighting: lighting_spans,
+            light_table: LightKeyTable::new(),
             water_meshes,
             multitexture: Phases::fresh(),
             camera: camera_position.to_array(),
@@ -2230,7 +2247,7 @@ fn assemble_with_style_internal(
         Some(RuntimePatches {
             spans: runtime_spans,
             sunlight: light.as_ref().map_or([0.; 3], |sample| sample.direction),
-            palette,
+            palette: palette.clone(),
         })
     };
     let street_furniture = furniture_families
@@ -2325,6 +2342,7 @@ fn assemble_with_style_internal(
             vertices: draw.vertices.to_vec(),
             specular: draw.specular.map(<[_]>::to_vec),
             diffuse_alpha: draw.diffuse_alpha.map(<[_]>::to_vec),
+            light_keys: None,
             mode: draw.mode,
             width: draw.width,
             height: draw.height,
@@ -2387,6 +2405,15 @@ fn assemble_with_style_internal(
         layer.furniture_meshes = furniture_meshes;
         layer.fill(&mut scene.draws)?;
         scene.halos = Some(layer);
+    }
+    if let (Some(state), Some(palette), Some(light)) = (&mut scene.animation, &palette, &light) {
+        validate_lighting_spans(&scene.draws, &state.lighting)?;
+        state
+            .light_table
+            .ensure_synced(&mut scene.draws, &state.lighting)?;
+        state
+            .light_table
+            .evaluate(palette, light.direction, state.camera)?;
     }
     scene.apply_street_furniture_options(street_furniture_era, 2)?;
     scene.set_station_detail_level(2)?;
@@ -2485,10 +2512,561 @@ fn model_light_direction(matrix: &[[f32; 3]; 4], direction: [f32; 3]) -> [f32; 3
 }
 
 /// A span's computed colours, held until every span has been validated.
+#[cfg(test)]
 enum Shading {
     Colors(Vec<[u32; 2]>),
     /// Indices into `ramp_indices` for vertices lit through the static ramp.
     Ramp(std::ops::Range<usize>),
+}
+
+/// Deduplicated sun-transform and shading-mode key for a group of lit normals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum LightGroupKey {
+    /// Plain world normals (no transform, or unit runtime building scale),
+    /// shaded with `Palette::shade_static` / `StaticRamp`.
+    Plain,
+    /// Non-unit runtime building scale (`f32::to_bits`), shaded with `StaticRamp`.
+    Scale([u32; 3]),
+    /// Oriented street furniture / detail yaw (`f32::to_bits`), shaded with `StaticRamp`.
+    Yaw(u32),
+    /// Static model detail 3x3 rows (`f32::to_bits`), shaded with `Palette::shade_static_detail`.
+    ModelDetail([[u32; 3]; 3]),
+    /// View-specular model detail 4x3 matrix (`f32::to_bits`), shaded with `Palette::shade_specular`.
+    ModelSpecular([[u32; 3]; 4]),
+}
+
+#[derive(Clone)]
+struct LightGroup {
+    key: LightGroupKey,
+    normals: Vec<[f32; 3]>,
+    /// 1-based indices into `LightKeyTable::entries` for each normal above.
+    slots: Vec<u32>,
+}
+
+/// Append-only deduplicated lighting table for animated city draws.
+///
+/// Entry `0` is reserved as the unused sentinel (vertex `light_key == 0` uses
+/// direct vertex colours). Entries `1..entries.len()` hold exact CPU-shaded
+/// `[diffuse_rgb, specular_rgb]` pairs, bit-identical to `relight_city`.
+#[derive(Clone)]
+struct LightKeyTable {
+    lookup: HashMap<(LightGroupKey, [u32; 3]), u32>,
+    group_index: HashMap<LightGroupKey, usize>,
+    groups: Vec<LightGroup>,
+    entries: Vec<crate::render::LightTableEntry>,
+    synced_spans: usize,
+    dirty: bool,
+    generation: u64,
+}
+
+impl LightKeyTable {
+    fn new() -> Self {
+        Self {
+            lookup: HashMap::new(),
+            group_index: HashMap::new(),
+            groups: Vec::new(),
+            entries: vec![[[0.; 3]; 2]],
+            synced_spans: 0,
+            dirty: false,
+            generation: 0,
+        }
+    }
+
+    fn has_view_specular(&self) -> bool {
+        self.groups
+            .iter()
+            .any(|group| matches!(group.key, LightGroupKey::ModelSpecular(_)))
+    }
+
+    fn intern_key(&mut self, group_key: LightGroupKey, normal: [f32; 3]) -> (u32, bool) {
+        let normal_bits = normal.map(f32::to_bits);
+        if let Some(&slot) = self.lookup.get(&(group_key, normal_bits)) {
+            return (slot, false);
+        }
+        let slot = u32::try_from(self.entries.len()).expect("light-key table exceeds u32");
+        self.entries.push([[0.; 3]; 2]);
+        self.lookup.insert((group_key, normal_bits), slot);
+        let group = match self.group_index.get(&group_key).copied() {
+            Some(index) => &mut self.groups[index],
+            None => {
+                let index = self.groups.len();
+                self.group_index.insert(group_key, index);
+                self.groups.push(LightGroup {
+                    key: group_key,
+                    normals: Vec::new(),
+                    slots: Vec::new(),
+                });
+                &mut self.groups[index]
+            }
+        };
+        group.normals.push(normal);
+        group.slots.push(slot);
+        self.dirty = true;
+        (slot, true)
+    }
+
+    fn intern_span(&mut self, draws: &mut [OwnedDraw], span: &CityLightingSpan) {
+        let Some((group_key, normals)) = span_light_group(span) else {
+            return;
+        };
+        let draw = &mut draws[span.draw];
+        let keys = draw
+            .light_keys
+            .get_or_insert_with(|| vec![0u32; draw.vertices.len()]);
+        if keys.len() < draw.vertices.len() {
+            keys.resize(draw.vertices.len(), 0);
+        }
+        for (offset, &normal) in normals.iter().enumerate() {
+            let (slot, _) = self.intern_key(group_key, normal);
+            keys[span.start + offset] = slot;
+        }
+    }
+
+    fn ensure_synced(
+        &mut self,
+        draws: &mut [OwnedDraw],
+        spans: &[CityLightingSpan],
+    ) -> Result<(), String> {
+        if self.synced_spans == spans.len() {
+            return Ok(());
+        }
+        if self.synced_spans > spans.len() {
+            *self = Self::new();
+            for draw in draws.iter_mut() {
+                draw.light_keys = None;
+            }
+        }
+        for span in &spans[self.synced_spans..] {
+            self.intern_span(draws, span);
+        }
+        self.synced_spans = spans.len();
+        Ok(())
+    }
+
+    /// Validate, shade, intern and write both `light_keys` and vertex colours
+    /// for newly appended spans atomically.
+    fn intern_and_shade_spans(
+        &mut self,
+        draws: &mut [OwnedDraw],
+        spans: &[CityLightingSpan],
+        palette: &crate::lighting::Palette,
+        sun: [f32; 3],
+        eye: [f32; 3],
+    ) -> Result<(), String> {
+        validate_lighting_spans(draws, spans)?;
+        let unpack = |color: u32| [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
+        let ramp = palette.static_ramp();
+        let mut ramp_indices = Vec::<u8>::new();
+        let mut shaded = Vec::with_capacity(spans.len());
+        for span in spans {
+            let Some((group_key, normals)) = span_light_group(span) else {
+                shaded.push(Vec::new());
+                continue;
+            };
+            let colors = shade_group_normals(
+                group_key,
+                normals,
+                palette,
+                &ramp,
+                &mut ramp_indices,
+                sun,
+                eye,
+                unpack,
+            )?;
+            shaded.push(colors);
+        }
+        let mut changed = false;
+        for (span, colors) in spans.iter().zip(shaded) {
+            let Some((group_key, normals)) = span_light_group(span) else {
+                continue;
+            };
+            let draw = &mut draws[span.draw];
+            let keys = draw
+                .light_keys
+                .get_or_insert_with(|| vec![0u32; draw.vertices.len()]);
+            if keys.len() < draw.vertices.len() {
+                keys.resize(draw.vertices.len(), 0);
+            }
+            let specular = draw.specular.as_mut().unwrap();
+            for (offset, (&normal, entry)) in normals.iter().zip(colors).enumerate() {
+                let (slot, added) = self.intern_key(group_key, normal);
+                if added || entry_bits(&self.entries[slot as usize]) != entry_bits(&entry) {
+                    self.entries[slot as usize] = entry;
+                    changed = true;
+                }
+                let index = span.start + offset;
+                keys[index] = slot;
+                draw.vertices[index][3..6].copy_from_slice(&entry[0]);
+                specular[index] = entry[1];
+            }
+        }
+        if changed {
+            self.dirty = false;
+            self.generation = self.generation.wrapping_add(1).max(1);
+        }
+        Ok(())
+    }
+
+    fn evaluate(
+        &mut self,
+        palette: &crate::lighting::Palette,
+        sun: [f32; 3],
+        eye: [f32; 3],
+    ) -> Result<bool, String> {
+        if self.entries.len() <= 1 {
+            self.dirty = false;
+            return Ok(false);
+        }
+        let unpack = |color: u32| [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
+        let ramp = palette.static_ramp();
+        let mut ramp_indices = Vec::<u8>::new();
+        let mut next = vec![[[0.; 3]; 2]; self.entries.len()];
+        for group in &self.groups {
+            evaluate_group(
+                group,
+                palette,
+                &ramp,
+                &mut ramp_indices,
+                sun,
+                eye,
+                unpack,
+                &mut next,
+            )?;
+        }
+        let moved = self.dirty
+            || self.generation == 0
+            || self
+                .entries
+                .iter()
+                .zip(&next)
+                .any(|(a, b)| entry_bits(a) != entry_bits(b));
+        if moved {
+            self.entries = next;
+            self.dirty = false;
+            self.generation = self.generation.wrapping_add(1).max(1);
+        }
+        Ok(moved)
+    }
+
+    fn evaluate_view_specular(
+        &mut self,
+        palette: &crate::lighting::Palette,
+        sun: [f32; 3],
+        eye: [f32; 3],
+    ) -> Result<bool, String> {
+        if !self.has_view_specular() {
+            return Ok(false);
+        }
+        let unpack = |color: u32| [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
+        let mut updates = Vec::new();
+        for group in &self.groups {
+            let LightGroupKey::ModelSpecular(matrix_bits) = group.key else {
+                continue;
+            };
+            let matrix = matrix_bits.map(|row| row.map(f32::from_bits));
+            let direction = model_light_direction(&matrix, sun);
+            let eye_dir = crate::lighting::eye_direction(eye, matrix[3])?;
+            let half = crate::lighting::specular_half_vector(
+                direction,
+                model_light_direction(&matrix, eye_dir),
+            );
+            for (&normal, &slot) in group.normals.iter().zip(&group.slots) {
+                let [diffuse, shine] = palette.shade_specular(normal, direction, half)?;
+                updates.push((slot, [unpack(diffuse), unpack(shine)]));
+            }
+        }
+        let mut moved = self.dirty || self.generation == 0;
+        for (slot, entry) in updates {
+            let current = &mut self.entries[slot as usize];
+            if entry_bits(current) != entry_bits(&entry) {
+                *current = entry;
+                moved = true;
+            }
+        }
+        if moved {
+            self.dirty = false;
+            self.generation = self.generation.wrapping_add(1).max(1);
+        }
+        Ok(moved)
+    }
+}
+
+fn entry_bits(entry: &crate::render::LightTableEntry) -> [[u32; 3]; 2] {
+    [entry[0].map(f32::to_bits), entry[1].map(f32::to_bits)]
+}
+
+fn span_light_group(span: &CityLightingSpan) -> Option<(LightGroupKey, &[[f32; 3]])> {
+    const UNIT_SCALE_BITS: [u32; 3] = [1.0f32.to_bits(); 3];
+    match &span.inputs {
+        CityLightingInputs::Normals(normals) => {
+            let group = match span.runtime {
+                Some((_, pose)) if pose.scale.map(f32::to_bits) != UNIT_SCALE_BITS => {
+                    LightGroupKey::Scale(pose.scale.map(f32::to_bits))
+                }
+                _ => LightGroupKey::Plain,
+            };
+            Some((group, normals))
+        }
+        CityLightingInputs::OrientedNormals { normals, pose } => {
+            Some((LightGroupKey::Yaw(pose.yaw.to_bits()), normals))
+        }
+        CityLightingInputs::ModelNormals {
+            normals,
+            matrix,
+            view_specular,
+        } => {
+            let key = if *view_specular {
+                LightGroupKey::ModelSpecular(matrix.map(|row| row.map(f32::to_bits)))
+            } else {
+                LightGroupKey::ModelDetail([
+                    matrix[0].map(f32::to_bits),
+                    matrix[1].map(f32::to_bits),
+                    matrix[2].map(f32::to_bits),
+                ])
+            };
+            Some((key, normals))
+        }
+        CityLightingInputs::Constant { .. } => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shade_group_normals(
+    group_key: LightGroupKey,
+    normals: &[[f32; 3]],
+    palette: &crate::lighting::Palette,
+    ramp: &crate::lighting::StaticRamp,
+    ramp_indices: &mut Vec<u8>,
+    sun: [f32; 3],
+    eye: [f32; 3],
+    unpack: impl Fn(u32) -> [f32; 3],
+) -> Result<Vec<crate::render::LightTableEntry>, String> {
+    let mut out = Vec::with_capacity(normals.len());
+    match group_key {
+        LightGroupKey::Plain => {
+            ramp_indices.clear();
+            ramp.indices(normals, sun, ramp_indices)?;
+            for &at in ramp_indices.iter() {
+                out.push(*ramp.colors(at));
+            }
+        }
+        LightGroupKey::Scale(scale_bits) => {
+            let pose = BuildingPose {
+                translation: [0.; 3],
+                scale: scale_bits.map(f32::from_bits),
+            };
+            ramp_indices.clear();
+            ramp.indices(normals, pose.sunlight(sun), ramp_indices)?;
+            for &at in ramp_indices.iter() {
+                out.push(*ramp.colors(at));
+            }
+        }
+        LightGroupKey::Yaw(yaw_bits) => {
+            let pose = crate::street_furniture::Pose {
+                position: [0.; 3],
+                yaw: f32::from_bits(yaw_bits),
+            };
+            ramp_indices.clear();
+            ramp.indices(normals, pose.sunlight(sun), ramp_indices)?;
+            for &at in ramp_indices.iter() {
+                out.push(*ramp.colors(at));
+            }
+        }
+        LightGroupKey::ModelDetail(rows_bits) => {
+            let matrix = [
+                rows_bits[0].map(f32::from_bits),
+                rows_bits[1].map(f32::from_bits),
+                rows_bits[2].map(f32::from_bits),
+                [0.; 3],
+            ];
+            let direction = model_light_direction(&matrix, sun);
+            for &normal in normals {
+                let [diffuse, shine] = palette.shade_static_detail(normal, direction)?;
+                out.push([unpack(diffuse), unpack(shine)]);
+            }
+        }
+        LightGroupKey::ModelSpecular(matrix_bits) => {
+            let matrix = matrix_bits.map(|row| row.map(f32::from_bits));
+            let direction = model_light_direction(&matrix, sun);
+            let eye_dir = crate::lighting::eye_direction(eye, matrix[3])?;
+            let half = crate::lighting::specular_half_vector(
+                direction,
+                model_light_direction(&matrix, eye_dir),
+            );
+            for &normal in normals {
+                let [diffuse, shine] = palette.shade_specular(normal, direction, half)?;
+                out.push([unpack(diffuse), unpack(shine)]);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_group(
+    group: &LightGroup,
+    palette: &crate::lighting::Palette,
+    ramp: &crate::lighting::StaticRamp,
+    ramp_indices: &mut Vec<u8>,
+    sun: [f32; 3],
+    eye: [f32; 3],
+    unpack: impl Fn(u32) -> [f32; 3],
+    out: &mut [crate::render::LightTableEntry],
+) -> Result<(), String> {
+    match group.key {
+        LightGroupKey::Plain => {
+            ramp_indices.clear();
+            ramp.indices(&group.normals, sun, ramp_indices)?;
+            for (&at, &slot) in ramp_indices.iter().zip(&group.slots) {
+                out[slot as usize] = *ramp.colors(at);
+            }
+        }
+        LightGroupKey::Scale(scale_bits) => {
+            let pose = BuildingPose {
+                translation: [0.; 3],
+                scale: scale_bits.map(f32::from_bits),
+            };
+            ramp_indices.clear();
+            ramp.indices(&group.normals, pose.sunlight(sun), ramp_indices)?;
+            for (&at, &slot) in ramp_indices.iter().zip(&group.slots) {
+                out[slot as usize] = *ramp.colors(at);
+            }
+        }
+        LightGroupKey::Yaw(yaw_bits) => {
+            let pose = crate::street_furniture::Pose {
+                position: [0.; 3],
+                yaw: f32::from_bits(yaw_bits),
+            };
+            ramp_indices.clear();
+            ramp.indices(&group.normals, pose.sunlight(sun), ramp_indices)?;
+            for (&at, &slot) in ramp_indices.iter().zip(&group.slots) {
+                out[slot as usize] = *ramp.colors(at);
+            }
+        }
+        LightGroupKey::ModelDetail(rows_bits) => {
+            let matrix = [
+                rows_bits[0].map(f32::from_bits),
+                rows_bits[1].map(f32::from_bits),
+                rows_bits[2].map(f32::from_bits),
+                [0.; 3],
+            ];
+            let direction = model_light_direction(&matrix, sun);
+            for (&normal, &slot) in group.normals.iter().zip(&group.slots) {
+                let [diffuse, shine] = palette.shade_static_detail(normal, direction)?;
+                out[slot as usize] = [unpack(diffuse), unpack(shine)];
+            }
+        }
+        LightGroupKey::ModelSpecular(matrix_bits) => {
+            let matrix = matrix_bits.map(|row| row.map(f32::from_bits));
+            let direction = model_light_direction(&matrix, sun);
+            let eye_dir = crate::lighting::eye_direction(eye, matrix[3])?;
+            let half = crate::lighting::specular_half_vector(
+                direction,
+                model_light_direction(&matrix, eye_dir),
+            );
+            for (&normal, &slot) in group.normals.iter().zip(&group.slots) {
+                let [diffuse, shine] = palette.shade_specular(normal, direction, half)?;
+                out[slot as usize] = [unpack(diffuse), unpack(shine)];
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_lighting_spans(draws: &[OwnedDraw], spans: &[CityLightingSpan]) -> Result<(), String> {
+    for span in spans {
+        let draw = draws
+            .get(span.draw)
+            .ok_or("retained lighting draw missing")?;
+        if !matches!(
+            draw.mode,
+            SurfaceMode::StaticLit
+                | SurfaceMode::StaticCutout
+                | SurfaceMode::StaticOpaque
+                | SurfaceMode::FacadeBlend
+                | SurfaceMode::FacadeOpaque
+        ) {
+            return Err("retained lighting leaves ordinary city material".into());
+        }
+        let count = match &span.inputs {
+            CityLightingInputs::Normals(normals)
+            | CityLightingInputs::OrientedNormals { normals, .. }
+            | CityLightingInputs::ModelNormals { normals, .. } => normals.len(),
+            CityLightingInputs::Constant { color, count } => {
+                // Preserve the source-selected constant branch, including its
+                // sentinel distinction; no normal or material is fabricated.
+                if *color == 0xffffffff {
+                    return Err("invalid retained constant color".into());
+                }
+                *count
+            }
+        };
+        let end = span
+            .start
+            .checked_add(count)
+            .ok_or("retained lighting span overflow")?;
+        draw.vertices
+            .get(span.start..end)
+            .ok_or("retained lighting span leaves draw")?;
+        let specular = draw
+            .specular
+            .as_ref()
+            .ok_or("retained lighting specular missing")?;
+        specular
+            .get(span.start..end)
+            .ok_or("retained lighting specular span leaves draw")?;
+    }
+    Ok(())
+}
+
+fn scatter_light_table(
+    draws: &mut [OwnedDraw],
+    spans: &[CityLightingSpan],
+    entries: &[crate::render::LightTableEntry],
+    filter: impl Fn(&CityLightingSpan) -> bool,
+) -> Vec<usize> {
+    let mut changed = Vec::new();
+    for span in spans {
+        if !filter(span) {
+            continue;
+        }
+        let count = match &span.inputs {
+            CityLightingInputs::Normals(normals)
+            | CityLightingInputs::OrientedNormals { normals, .. }
+            | CityLightingInputs::ModelNormals { normals, .. } => normals.len(),
+            CityLightingInputs::Constant { .. } => continue,
+        };
+        let draw = &mut draws[span.draw];
+        let Some(keys) = draw.light_keys.as_deref() else {
+            continue;
+        };
+        let specular = draw.specular.as_mut().unwrap();
+        let mut moved = false;
+        for offset in 0..count {
+            let index = span.start + offset;
+            let key = keys[index] as usize;
+            if key == 0 {
+                continue;
+            }
+            let [diffuse, shine] = entries[key];
+            let vertex = &mut draw.vertices[index];
+            let before = (
+                [vertex[3], vertex[4], vertex[5]].map(f32::to_bits),
+                specular[index].map(f32::to_bits),
+            );
+            if before != (diffuse.map(f32::to_bits), shine.map(f32::to_bits)) {
+                vertex[3..6].copy_from_slice(&diffuse);
+                specular[index] = shine;
+                moved = true;
+            }
+        }
+        if moved {
+            changed.push(span.draw);
+        }
+    }
+    changed.sort_unstable();
+    changed.dedup();
+    changed
 }
 
 /// What a daylight step changed in the retained draws.
@@ -2500,6 +3078,16 @@ pub struct DaylightChanges {
     pub colours: Vec<usize>,
 }
 
+/// What a light-key table daylight step changed.
+#[derive(Default)]
+pub struct DaylightTableChanges {
+    /// Draws whose geometry, material or anything beyond lit vertex colours changed.
+    pub geometry: Vec<usize>,
+    /// Whether any entry in `Scene::light_table` changed value.
+    pub light_table_changed: bool,
+}
+
+#[cfg(test)]
 fn relight_city<'a>(
     draws: &mut [OwnedDraw],
     spans: impl IntoIterator<Item = &'a CityLightingSpan>,
@@ -2754,6 +3342,7 @@ struct Animation {
     facade_uv_stamp: Option<(FacadeMaterial, Option<[f32; 12]>)>,
     facade_images: Option<[FacadeImage; 2]>,
     lighting: Vec<CityLightingSpan>,
+    light_table: LightKeyTable,
     water_meshes: Vec<(Vec<[f32; 3]>, Vec<u16>)>,
     water: crate::water::WaterPhase,
     multitexture: Phases,
@@ -2766,6 +3355,26 @@ struct Animation {
 }
 
 impl Scene {
+    /// CPU-computed light-key table for GPU lookup (entry `0` is the reserved
+    /// sentinel; entries `1..` hold `[diffuse_rgb, specular_rgb]`).
+    pub fn light_table(&self) -> &[crate::render::LightTableEntry] {
+        self.animation
+            .as_ref()
+            .map_or(&[], |state| state.light_table.entries.as_slice())
+    }
+
+    /// Monotonic generation counter of `light_table()`, for `Renderer::sync_light_table`.
+    pub fn light_table_generation(&self) -> u64 {
+        self.animation
+            .as_ref()
+            .map_or(0, |state| state.light_table.generation)
+    }
+
+    /// Number of unique deduplicated light keys (excluding sentinel 0).
+    pub fn light_key_count(&self) -> usize {
+        self.light_table().len().saturating_sub(1)
+    }
+
     /// Remove generated draws that follow every retained city draw, together
     /// with the daylight spans that refer to them (capture comparisons).
     #[doc(hidden)]
@@ -2773,6 +3382,7 @@ impl Scene {
         self.draws.drain(range.clone());
         if let Some(state) = &mut self.animation {
             state.lighting.retain(|span| !range.contains(&span.draw));
+            state.light_table.synced_spans = state.lighting.len();
         }
     }
     /// Shade newly appended generated details at the current scene time and
@@ -2804,7 +3414,10 @@ impl Scene {
             .into_iter()
             .map(DetailLighting::into_span)
             .collect::<Vec<_>>();
-        relight_city(
+        state
+            .light_table
+            .ensure_synced(&mut self.draws, &state.lighting)?;
+        state.light_table.intern_and_shade_spans(
             &mut self.draws,
             &spans,
             &palette,
@@ -2812,6 +3425,7 @@ impl Scene {
             state.camera,
         )?;
         state.lighting.extend(spans);
+        state.light_table.synced_spans = state.lighting.len();
         Ok(())
     }
 
@@ -2847,7 +3461,10 @@ impl Scene {
             .into_iter()
             .map(ModelDetailLighting::into_span)
             .collect::<Vec<_>>();
-        relight_city(
+        state
+            .light_table
+            .ensure_synced(&mut self.draws, &state.lighting)?;
+        state.light_table.intern_and_shade_spans(
             &mut self.draws,
             &spans,
             &palette,
@@ -2855,6 +3472,7 @@ impl Scene {
             state.camera,
         )?;
         state.lighting.extend(spans);
+        state.light_table.synced_spans = state.lighting.len();
         Ok(())
     }
 
@@ -3245,10 +3863,43 @@ impl Scene {
                 changed_draws.push(span.draw);
             }
             if let Some(state) = &mut self.animation {
+                let mut table_changed = false;
                 for span in &mut state.lighting {
                     if span.runtime.is_some_and(|(owner, _)| owner == slot) {
                         span.runtime = Some((slot, pose));
+                        if state.light_table.entries.len() > 1
+                            && let Some((group_key, normals)) = span_light_group(span)
+                        {
+                            let draw = &mut self.draws[span.draw];
+                            let keys = draw
+                                .light_keys
+                                .get_or_insert_with(|| vec![0u32; draw.vertices.len()]);
+                            if keys.len() < draw.vertices.len() {
+                                keys.resize(draw.vertices.len(), 0);
+                            }
+                            for (offset, &normal) in normals.iter().enumerate() {
+                                let (key_slot, added) =
+                                    state.light_table.intern_key(group_key, normal);
+                                if added {
+                                    let entry = if let Some(palette) = &patches.palette {
+                                        let [diffuse, shine] =
+                                            palette.shade_static(normal, sunlight)?;
+                                        [unpack(diffuse), unpack(shine)]
+                                    } else {
+                                        [[0.; 3]; 2]
+                                    };
+                                    state.light_table.entries[key_slot as usize] = entry;
+                                    table_changed = true;
+                                }
+                                keys[span.start + offset] = key_slot;
+                            }
+                        }
                     }
+                }
+                if table_changed {
+                    state.light_table.dirty = false;
+                    state.light_table.generation =
+                        state.light_table.generation.wrapping_add(1).max(1);
                 }
             }
         }
@@ -3344,12 +3995,40 @@ impl Scene {
         counter: u32,
         camera: crate::flyby::CameraSample,
     ) -> Result<DaylightChanges, String> {
+        let (changes, _) = self.advance_daylight_inner(phase, counter, camera, true)?;
+        Ok(changes)
+    }
+
+    /// `advance_daylight` for the GPU light-key table path: evaluates only the
+    /// deduplicated light keys into `Scene::light_table` without rewriting
+    /// per-vertex colours across static city draws.
+    pub fn advance_daylight_table(
+        &mut self,
+        phase: u32,
+        counter: u32,
+        camera: crate::flyby::CameraSample,
+    ) -> Result<DaylightTableChanges, String> {
+        let (changes, light_table_changed) =
+            self.advance_daylight_inner(phase, counter, camera, false)?;
+        Ok(DaylightTableChanges {
+            geometry: changes.geometry,
+            light_table_changed,
+        })
+    }
+
+    fn advance_daylight_inner(
+        &mut self,
+        phase: u32,
+        counter: u32,
+        camera: crate::flyby::CameraSample,
+        write_vertex_colours: bool,
+    ) -> Result<(DaylightChanges, bool), String> {
         let state = self
             .animation
             .as_mut()
             .ok_or("scene was not prepared for animation")?;
         if state.daylight_time == Some((phase, counter)) {
-            return Ok(DaylightChanges::default());
+            return Ok((DaylightChanges::default(), false));
         }
         let colors = state
             .suncolors
@@ -3364,8 +4043,21 @@ impl Scene {
             0,
             light.scale,
         );
-        let mut colours =
-            relight_city(&mut self.draws, &state.lighting, &palette, sun, camera.eye)?;
+        validate_lighting_spans(&self.draws, &state.lighting)?;
+        state
+            .light_table
+            .ensure_synced(&mut self.draws, &state.lighting)?;
+        let light_table_changed = state.light_table.evaluate(&palette, sun, camera.eye)?;
+        let mut colours = if write_vertex_colours {
+            scatter_light_table(
+                &mut self.draws,
+                &state.lighting,
+                &state.light_table.entries,
+                |_| true,
+            )
+        } else {
+            Vec::new()
+        };
         let mut changed = Vec::new();
         if let Some(layer) = &mut self.halos {
             layer.threshold = light.night_threshold;
@@ -3483,10 +4175,13 @@ impl Scene {
         changed.sort_unstable();
         changed.dedup();
         colours.retain(|index| changed.binary_search(index).is_err());
-        Ok(DaylightChanges {
-            geometry: changed,
-            colours,
-        })
+        Ok((
+            DaylightChanges {
+                geometry: changed,
+                colours,
+            },
+            light_table_changed,
+        ))
     }
     /// Bring a retained city to the start of game hour `hour` without
     /// rebuilding it: the same state a fresh assembly at that hour starts from
@@ -3706,13 +4401,19 @@ impl Scene {
                 0,
                 light.scale,
             );
-            changed.extend(relight_city(
+            validate_lighting_spans(&self.draws, &state.lighting)?;
+            state
+                .light_table
+                .ensure_synced(&mut self.draws, &state.lighting)?;
+            state
+                .light_table
+                .evaluate_view_specular(&palette, light.direction, sample.eye)?;
+            changed.extend(scatter_light_table(
                 &mut self.draws,
-                state.lighting.iter().filter(|span| view_dependent(span)),
-                &palette,
-                light.direction,
-                sample.eye,
-            )?);
+                &state.lighting,
+                &state.light_table.entries,
+                view_dependent,
+            ));
         }
         // Daylight UVs follow the camera rows and night UVs never change: a
         // reframe that finds them already computed for this material and
@@ -5237,6 +5938,7 @@ mod temporal_city_lighting_regressions {
                 facade_uv_stamp: None,
                 facade_images: None,
                 lighting: Vec::new(),
+                light_table: LightKeyTable::new(),
                 water_meshes: Vec::new(),
                 water: crate::water::WaterPhase {
                     previous_tick: 0,
@@ -5805,6 +6507,7 @@ impl Scene {
             facade_uv_stamp: None,
             facade_images: None,
             lighting: Vec::new(),
+            light_table: LightKeyTable::new(),
             water_meshes: Vec::new(),
             water: crate::water::WaterPhase {
                 previous_tick: 0,

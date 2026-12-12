@@ -276,7 +276,12 @@ impl City {
             environment_changed,
         )?;
         let draws = scene.draws.iter().map(|d| d.borrowed()).collect::<Vec<_>>();
-        let prepared = renderer.prepare(&draws, scene.camera, scene.fog)?;
+        let mut prepared = renderer.prepare(&draws, scene.camera, scene.fog)?;
+        renderer.sync_light_table(
+            &mut prepared,
+            scene.light_table(),
+            scene.light_table_generation(),
+        )?;
         drop(draws);
         let block_center = scene
             .inspection_buildings
@@ -356,6 +361,11 @@ impl City {
                 &self.scene.draws[index].borrowed(),
             )?;
         }
+        renderer.sync_light_table(
+            &mut self.prepared,
+            self.scene.light_table(),
+            self.scene.light_table_generation(),
+        )?;
         let cameras = self
             .scene
             .draws
@@ -375,12 +385,18 @@ impl City {
         counter: u32,
     ) -> Result<(), String> {
         let mut changed = self.scene.advance_environment(tick, camera.eye)?;
-        changed.extend(self.scene.advance_daylight(hour, counter, camera)?);
+        let daylight = self.scene.advance_daylight_table(hour, counter, camera)?;
+        changed.extend(daylight.geometry);
         let changed = normal_city_scene_updates(
             &mut self.scene,
             camera,
             Some(self.graphics.detail),
             changed,
+        )?;
+        renderer.sync_light_table(
+            &mut self.prepared,
+            self.scene.light_table(),
+            self.scene.light_table_generation(),
         )?;
         for index in changed {
             let draw = &self.scene.draws[index];

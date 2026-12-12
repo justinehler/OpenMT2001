@@ -387,3 +387,59 @@ fn wire_robustness_same_session_alias_flood_cannot_grow_retained_state() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].seen, 2048);
 }
+
+#[test]
+fn isolated_host_does_not_respond_to_lan_discovery_port() {
+    let snapshot = Snapshot::host(
+        Settings {
+            name: b"Isolated game".to_vec(),
+            level: 300001,
+            parameter_bits: 2f32.to_bits(),
+            difficulty: 0,
+            map: b"default".to_vec(),
+            map_checksum: 0,
+            release: crate::executable::release::Release::V1_4,
+        },
+        b"Host".to_vec(),
+        0,
+    )
+    .unwrap();
+    let host = Handle::open_isolated(
+        Open::Host {
+            address: (Ipv4Addr::LOCALHOST, 0).into(),
+            snapshot,
+            token_names: std::array::from_fn(|i| vec![b'A' + i as u8]),
+        },
+        None,
+    )
+    .unwrap();
+    let deadline = Instant::now() + WAIT;
+    let host_address = loop {
+        match host.poll() {
+            Some(Update::Lobby(view)) => break view.address,
+            Some(Update::Failed(error)) => panic!("{error}"),
+            _ => (),
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    };
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_millis(30)))
+        .unwrap();
+    let target: SocketAddr = (Ipv4Addr::LOCALHOST, DISCOVERY_PORT).into();
+    let mut bytes = [0u8; REPLY + 1];
+    for _ in 0..5 {
+        let _ = socket.send_to(&query(), target);
+        while let Ok((size, source)) = socket.recv_from(&mut bytes) {
+            if let Some(advertised) = endpoint(&bytes[..size], source) {
+                assert_ne!(
+                    advertised.port(),
+                    host_address.port(),
+                    "Handle::open_isolated must not answer UDP :{DISCOVERY_PORT} discovery queries"
+                );
+            }
+        }
+    }
+    drop(host);
+}

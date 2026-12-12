@@ -56,6 +56,7 @@ fn table_fog_uses_eye_depth_after_specular_and_preserves_alpha() {
     let specular = vec![[0., 0.25, 0.]; vertices.len()];
     let draw = TexturedDraw {
         diffuse_alpha: None,
+        light_keys: None,
         view_projection: None,
         vertices: &vertices,
         specular: Some(&specular),

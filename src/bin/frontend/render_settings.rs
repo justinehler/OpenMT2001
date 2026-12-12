@@ -1,7 +1,7 @@
 //! Opt-in engine settings; legacy engine.ini is a read-only fallback.
 //!
 //! Values use lowercase names: `preset = original|enhanced|custom`,
-//! `frame_layout = stretch|pillarbox|aspect` (Original and Enhanced default to stretch),
+//! `frame_layout = stretch|pillarbox|aspect|integer` (Original and Enhanced default to stretch),
 //! `render_scale = native|fixed|0.5..=2.0` (Original and Enhanced default to native: the world is
 //! rasterised at the window's own size like the original; `fixed` is the engine's 1280x960 target),
 //! `msaa = 1|2|4|8`,
@@ -32,7 +32,7 @@ macro_rules! named_values {
 }
 named_values!(WindowMode { Windowed => "windowed", Borderless => "borderless" });
 named_values!(Preset { Original => "original", Enhanced => "enhanced", Custom => "custom" });
-named_values!(FrameLayout { Stretch => "stretch", Pillarbox => "pillarbox", Aspect => "aspect" });
+named_values!(FrameLayout { Stretch => "stretch", Pillarbox => "pillarbox", Aspect => "aspect", Integer => "integer" });
 named_values!(PostAa { Off => "off", Fxaa => "fxaa" });
 named_values!(PresentFilter { Linear => "linear", Nearest => "nearest", SharpBilinear => "sharp-bilinear" });
 named_values!(UiFilter { Original => "original", Mmpx2x => "mmpx2x" });
@@ -478,6 +478,7 @@ impl EnginePage {
                         FrameLayout::Stretch,
                         FrameLayout::Pillarbox,
                         FrameLayout::Aspect,
+                        FrameLayout::Integer,
                     ],
                     direction,
                 )
@@ -675,7 +676,7 @@ mod tests {
             (6, 2),
             (7, 5),
             (8, 2),
-            (9, 3),
+            (9, 4),
             (10, 2),
             (11, 8),
             (12, 2),
@@ -697,6 +698,8 @@ mod tests {
         assert_eq!(page.settings.frame_layout, FrameLayout::Pillarbox);
         page.cycle(1);
         assert_eq!(page.settings.frame_layout, FrameLayout::Aspect);
+        page.cycle(1);
+        assert_eq!(page.settings.frame_layout, FrameLayout::Integer);
         page.cycle(1);
         assert_eq!(page.settings.frame_layout, FrameLayout::Stretch);
         page.settings = RenderSettings::original();
@@ -734,6 +737,13 @@ mod tests {
             RenderSettings::parse("frame_layout=aspect").frame_layout,
             FrameLayout::Aspect
         );
+        settings.apply_cli(None, &["frame_layout=integer".into()]);
+        assert_eq!(settings.frame_layout, FrameLayout::Integer);
+        assert!(settings.startup_line().contains("frame_layout=integer"));
+        assert_eq!(
+            RenderSettings::parse("frame_layout=integer").frame_layout,
+            FrameLayout::Integer
+        );
     }
     #[test]
     fn original_is_default_and_empty_or_missing_file() {
@@ -762,7 +772,10 @@ mod tests {
     #[test]
     fn every_key_round_trips() {
         for (key, values) in [
-            ("frame_layout", vec!["stretch", "pillarbox", "aspect"]),
+            (
+                "frame_layout",
+                vec!["stretch", "pillarbox", "aspect", "integer"],
+            ),
             ("render_scale", vec!["fixed", "native", "0.5", "1", "2"]),
             ("msaa", vec!["1", "2", "4", "8"]),
             ("post_aa", vec!["off", "fxaa"]),

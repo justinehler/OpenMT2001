@@ -103,6 +103,7 @@ fn original_matches_hand_built_single_sample_target() {
         vertices: &triangle,
         specular: None,
         diffuse_alpha: None,
+        light_keys: None,
         mode: SurfaceMode::StaticLit,
         width: 1,
         height: 1,
@@ -442,6 +443,7 @@ fn double_scale_preserves_scene_and_star_size() {
         vertices: &triangle,
         specular: None,
         diffuse_alpha: None,
+        light_keys: None,
         mode: SurfaceMode::StaticLit,
         width: 1,
         height: 1,
@@ -537,6 +539,7 @@ fn prepared_star(renderer: &Renderer, position: [f32; 2]) -> openmt2001::render:
         vertices: &stars,
         specular: None,
         diffuse_alpha: None,
+        light_keys: None,
         mode: SurfaceMode::Stars,
         width: 1,
         height: 1,
@@ -711,6 +714,7 @@ fn msaa_resolves_diagonal_edges_and_retains_world_and_ui_layers() {
             vertices,
             specular: None,
             diffuse_alpha: None,
+            light_keys: None,
             mode,
             width: 1,
             height: 1,
@@ -897,6 +901,7 @@ fn pixel_aligned_ui_keeps_hard_edges_with_and_without_msaa() {
             vertices,
             specular: None,
             diffuse_alpha: None,
+            light_keys: None,
             mode: SurfaceMode::Overlay,
             width: 1,
             height: 1,
@@ -1004,6 +1009,7 @@ fn fxaa_smooths_world_edges_and_preserves_ui_with_and_without_msaa() {
             vertices,
             specular: None,
             diffuse_alpha: None,
+            light_keys: None,
             mode,
             width: 1,
             height: 1,
@@ -1187,6 +1193,7 @@ fn one_texel_glyph_outline_survives_the_msaa_frame_target() {
                             vertices: &vertices,
                             specular: None,
                             diffuse_alpha: None,
+                            light_keys: None,
                             mode,
                             width: 3,
                             height: 3,
@@ -1248,6 +1255,7 @@ fn frame_layout_aspect_ui_quad_is_square_and_world_remains_visible_after_present
         vertices,
         specular: None,
         diffuse_alpha: None,
+        light_keys: None,
         mode,
         width: 1,
         height: 1,
@@ -1346,6 +1354,7 @@ fn frame_layout_legacy_targets_match_the_reference_frame_bytes() {
         vertices: &vertices,
         specular: None,
         diffuse_alpha: None,
+        light_keys: None,
         mode: SurfaceMode::Overlay,
         width: 1,
         height: 1,
@@ -1438,6 +1447,7 @@ fn aspect_ui_pixel_centres_follow_the_ui_viewport() {
                 vertices: &vertices,
                 specular: None,
                 diffuse_alpha: None,
+                light_keys: None,
                 mode: SurfaceMode::Overlay,
                 width: 3,
                 height: 3,
@@ -1487,6 +1497,7 @@ fn result_letterbox_covers_window_and_preserves_original_pixels() {
         vertices,
         specular: None,
         diffuse_alpha: None,
+        light_keys: None,
         mode,
         width: 1,
         height: 1,
@@ -1619,6 +1630,7 @@ fn native_target_draws_the_same_ui_as_the_fixed_target() {
         vertices: &vertices,
         specular: None,
         diffuse_alpha: None,
+        light_keys: None,
         mode: SurfaceMode::Overlay,
         width: 1,
         height: 1,
@@ -1699,7 +1711,7 @@ fn native_target_draws_the_same_ui_as_the_fixed_target() {
 /// to fit with its aspect kept) and a tiny or empty one (never zero).
 #[test]
 fn native_target_size_follows_the_window_for_every_layout() {
-    use crate::render_settings::FrameLayout::{Aspect, Pillarbox, Stretch};
+    use crate::render_settings::FrameLayout::{Aspect, Integer, Pillarbox, Stretch};
     let limit = 8192;
     for window in [
         [960, 720],
@@ -1717,10 +1729,27 @@ fn native_target_size_follows_the_window_for_every_layout() {
             window
         );
     }
-    // Pillarbox keeps the 4:3 rectangle of the window.
+    // Pillarbox keeps the 4:3 rectangle of the window; Integer uses the largest
+    // whole multiple of 640x480 (falling back to pillarbox when smaller).
     assert_eq!(
         physical_size(RenderScale::Native, Pillarbox, [1920, 1080], limit),
         [1440, 1080]
+    );
+    assert_eq!(
+        physical_size(RenderScale::Native, Integer, [1920, 1080], limit),
+        [1280, 960]
+    );
+    assert_eq!(
+        physical_size(RenderScale::Native, Integer, [2560, 1440], limit),
+        [1920, 1440]
+    );
+    assert_eq!(
+        physical_size(RenderScale::Native, Integer, [3840, 2160], limit),
+        [2560, 1920]
+    );
+    assert_eq!(
+        physical_size(RenderScale::Native, Integer, [500, 300], limit),
+        [400, 300]
     );
     // Beyond the texture limit the frame shrinks and keeps its aspect.
     assert_eq!(
@@ -1733,10 +1762,11 @@ fn native_target_size_follows_the_window_for_every_layout() {
         assert!(size.into_iter().all(|v| v >= 1), "{window:?} -> {size:?}");
     }
     // World projection inputs follow the window aspect only, never the
-    // render scale, and are exactly 1280x960 at 4:3 and for pillarbox.
+    // render scale, and are exactly 1280x960 at 4:3 and for pillarbox/integer.
     for window in [[960, 720], [1024, 768], [1280, 960], [4, 3]] {
         assert_eq!(world_logical_size(window, Stretch), [1280., 960.]);
     }
     assert_eq!(world_logical_size([1920, 1080], Pillarbox), [1280., 960.]);
+    assert_eq!(world_logical_size([1920, 1080], Integer), [1280., 960.]);
     assert_eq!(world_logical_size([1920, 1080], Stretch), [1706.6666, 960.]);
 }
