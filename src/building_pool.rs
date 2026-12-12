@@ -1292,9 +1292,9 @@ mod tests {
             let after_len = word(at + 24) as usize;
             at += 28;
             let mut records: Vec<[u8; RECORD_SIZE]> = bytes[at..at + before_len]
-                .chunks_exact(RECORD_SIZE)
-                .map(|row| row.try_into().unwrap())
-                .collect();
+                .as_chunks::<RECORD_SIZE>()
+                .0
+                .to_vec();
             at += before_len;
             reset(&mut records, &mut temporary).unwrap();
             assert_eq!(temporary[..4], expected_temporary[0].to_le_bytes());

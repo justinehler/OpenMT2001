@@ -152,10 +152,10 @@ pub(super) fn selector_range_controls(
     if let Some(list) = first {
         extent = list.extent();
     }
-    if let Some((count, offset)) = text {
-        if count >= offset {
-            extent = count.wrapping_sub(offset) as f32;
-        }
+    if let Some((count, offset)) = text
+        && count >= offset
+    {
+        extent = count.wrapping_sub(offset) as f32;
     }
     if let Some(list) = last {
         extent = list.extent();
@@ -350,11 +350,12 @@ fn info_visibility(view: &mut Prospective, owner: &Owner) -> Result<(), String> 
     if main(view)?.transition_pending == 1 {
         return Ok(());
     }
-    if let Some(selected) = current(view, owner)? {
-        if selected.kind() == 4 && category(view, selected)?.metadata_group == 0 {
-            state_mut(view)?.infos[0].shown = 1;
-            return Ok(());
-        }
+    if let Some(selected) = current(view, owner)?
+        && selected.kind() == 4
+        && category(view, selected)?.metadata_group == 0
+    {
+        state_mut(view)?.infos[0].shown = 1;
+        return Ok(());
     }
     let available = classify(view, owner)?;
     for i in 0..5 {
@@ -401,7 +402,7 @@ fn update_title(view: &mut Prospective) -> Result<(), String> {
         let s = state(view)?;
         (s.report, s.other_group, s.utility_group, s.utility_index)
     };
-    let mut append = |view: &mut Prospective, id: u32| -> Result<(), String> {
+    let append = |view: &mut Prospective, id: u32| -> Result<(), String> {
         super::main_panel::append_info_identifier(view, id)?;
         state_mut(view)?.title.caption = Caption::Id(id);
         Ok(())
@@ -1018,12 +1019,11 @@ pub(super) fn select_mode_owned(
     prospective.mode = requested;
     //Validate prospective mode before prepare/exit; checks below use explicit
     //current input, not temporary writes to the live mode.
-    if requested == 2 {
-        if let Some(row) = current_category(view, owner)? {
-            if rights_caption(view, &row)?.is_none() {
-                return Err("unsupported requested rights republish fallback".into());
-            }
-        }
+    if requested == 2
+        && let Some(row) = current_category(view, owner)?
+        && rights_caption(view, &row)?.is_none()
+    {
+        return Err("unsupported requested rights republish fallback".into());
     }
     if requested == 0 && prospective.report > 0 {
         return Err("unsupported requested report mode model effects".into());

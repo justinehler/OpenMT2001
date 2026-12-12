@@ -369,6 +369,14 @@ pub fn label_for_row(id: u32) -> Option<&'static str> {
         .map(|i| ROW_LABELS[i].1)
 }
 
+/// Engine limitation, rather than a notice copied from the original game.
+pub fn unsupported_auction_save_notice() -> Notice {
+    Notice {
+        title: b"No mid-auction resume yet.".to_vec(),
+        body: b"Pick a save from city play.".to_vec(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,13 +582,5 @@ mod tests {
         for unlisted in [0, 1, 22, 25, 1585, 1587, 1766, 1770, 2225, 2241, 9999] {
             assert_eq!(label_for_row(unlisted), None);
         }
-    }
-}
-
-/// Engine limitation, rather than a notice copied from the original game.
-pub fn unsupported_auction_save_notice() -> Notice {
-    Notice {
-        title: b"No mid-auction resume yet.".to_vec(),
-        body: b"Pick a save from city play.".to_vec(),
     }
 }

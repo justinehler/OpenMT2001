@@ -457,7 +457,9 @@ mod tests {
                 let count = word(at) as usize;
                 at += 4;
                 let triangles: Vec<_> = native[at..at + count * 6]
-                    .chunks_exact(6)
+                    .as_chunks::<6>()
+                    .0
+                    .iter()
                     .map(|t| {
                         [
                             u16::from_le_bytes(t[0..2].try_into().unwrap()) as u32,

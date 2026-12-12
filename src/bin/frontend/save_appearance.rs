@@ -95,9 +95,9 @@ impl Assets {
             return Err("partial appearance language length".into());
         }
         let mut at = 0usize;
-        for row in offsets.chunks_exact(2) {
+        for row in offsets.as_chunks::<2>().0 {
             let end = at
-                .checked_add(usize::from(u16::from_le_bytes(row.try_into().unwrap())))
+                .checked_add(usize::from(u16::from_le_bytes(*row)))
                 .ok_or("appearance language length overflow")?;
             self.language_rows.push(
                 text.get(at..end)
@@ -1904,7 +1904,9 @@ mod tests {
         let pinned = "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b";
         let sha: Vec<_> = pinned
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect();
         assert_eq!(&bytes[8..40], sha);
@@ -2186,8 +2188,10 @@ mod tests {
         let offsets = std::fs::read(language.join("tycoon.off")).unwrap();
         let bytes = std::fs::read(language.join("tycoon.bin")).unwrap();
         let lengths = offsets
-            .chunks_exact(2)
-            .map(|chunk| u16::from_le_bytes(chunk.try_into().unwrap()) as usize)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|chunk| u16::from_le_bytes(*chunk) as usize)
             .collect::<Vec<_>>();
         let begin = lengths[..0x45c].iter().sum::<usize>();
         let business_value = &bytes[begin..begin + lengths[0x45c]];
@@ -2235,7 +2239,9 @@ mod tests {
         let pinned = "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b";
         let sha: Vec<_> = pinned
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect();
         assert_eq!(&bytes[8..40], sha);
@@ -2275,7 +2281,9 @@ mod tests {
         let pinned = "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b";
         let sha: Vec<_> = pinned
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect();
         assert_eq!(&bytes[8..40], sha);
@@ -2365,7 +2373,9 @@ mod tests {
         let pinned = "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b";
         let sha: Vec<_> = pinned
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect();
         assert_eq!(&bytes[8..40], sha);
@@ -2453,7 +2463,9 @@ mod tests {
         let pinned = "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b";
         let sha: Vec<_> = pinned
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect();
         assert_eq!(&bytes[8..40], sha);
@@ -2548,7 +2560,9 @@ mod tests {
         let pinned = "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b";
         let sha: Vec<_> = pinned
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect();
         assert_eq!(&bytes[8..40], sha);
@@ -2650,7 +2664,9 @@ mod tests {
         let pinned = "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b";
         let sha: Vec<_> = pinned
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect();
         assert_eq!(&bytes[8..40], sha);

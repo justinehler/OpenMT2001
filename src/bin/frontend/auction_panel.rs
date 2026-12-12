@@ -160,9 +160,11 @@ fn original_auction_panel_resources() {
     let bytes = fs::read(language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = offsets
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|n| {
-            let end = at + usize::from(u16::from_le_bytes(n.try_into().unwrap()));
+            let end = at + usize::from(u16::from_le_bytes(*n));
             let text = &bytes[at..end];
             at = end;
             text
@@ -1480,9 +1482,11 @@ mod bid_facing_tests {
         );
         let mut at = 0;
         let strings = off
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|n| {
-                let end = at + u16::from_le_bytes(n.try_into().unwrap()) as usize;
+                let end = at + u16::from_le_bytes(*n) as usize;
                 let row = &bytes[at..end];
                 at = end;
                 row
@@ -1583,17 +1587,16 @@ mod bid_facing_tests {
         let p = mesh.positions(0).unwrap();
         let ids = mesh.parts[0].vertex_indices().collect::<Vec<_>>();
         assert_eq!(ids.len(), 6);
-        assert!(
-            ids.chunks_exact(3)
-                .all(|t| area(&p, t.try_into().unwrap()) > 0.)
-        );
+        assert!(ids.as_chunks::<3>().0.iter().all(|t| area(&p, *t) > 0.));
         let material =
             TextureSet::parse(payload(mesh.texture_names[mesh.parts[0].texture as usize])).unwrap();
         assert!(
             material.textures[0]
                 .texels
-                .chunks_exact(4)
-                .all(|p| p == [146, 144, 144, 255])
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|&p| p == [146, 144, 144, 255])
         );
         // Original parent submits the complete mesh; only part1 survives
         // its CW cull. Its seven strips are not a bounding-box outline.
@@ -1606,9 +1609,9 @@ mod bid_facing_tests {
         );
         let border_ids = border.vertex_indices().collect::<Vec<_>>();
         assert_eq!(border_ids.len(), 42);
-        assert_eq!(border_ids.chunks_exact(3).count(), 14);
-        assert!(border_ids.chunks_exact(3).all(|t| {
-            let a = area(&p, t.try_into().unwrap());
+        assert_eq!(border_ids.as_chunks::<3>().0.len(), 14);
+        assert!(border_ids.as_chunks::<3>().0.iter().all(|t| {
+            let a = area(&p, *t);
             a.is_finite() && a < 0.
         }));
         let uv = mesh.uvs();

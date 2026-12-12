@@ -65,7 +65,7 @@ fn constructor_saved_defaults_are_not_overwritten_by_initial_preferences() {
     frontend.perform(1, Action::Resume).unwrap();
     assert_eq!(audio.factor().to_bits(), 0x3f800000);
     assert_eq!(audio.music_level(), 75);
-    window(0.192517415, false);
+    window(0.192_517_41, false);
     assert_eq!(&*song as *const rodio::Sink, identity);
     assert!(song.get_pos() > position_before_first_resume);
     assert_eq!(song.len(), 1);
@@ -75,7 +75,7 @@ fn constructor_saved_defaults_are_not_overwritten_by_initial_preferences() {
     window(0., true);
     assert_eq!(song.get_pos(), paused_position);
     frontend.perform(1, Action::Resume).unwrap();
-    window(0.192517415, true);
+    window(0.192_517_41, true);
     assert_eq!(&*song as *const rodio::Sink, identity);
     assert!(song.get_pos() > paused_position);
     assert_eq!(song.len(), 1);

@@ -120,9 +120,17 @@ fn apply_fields(
             .as_str()
             .and_then(Preset::parse)
             .ok_or("Invalid engine preset in configuration; file left unchanged")?;
-        let window = (settings.window_size, settings.window_mode);
+        let preserved = (
+            settings.window_size,
+            settings.window_mode,
+            settings.show_fps_overlay,
+        );
         settings = RenderSettings::from_preset(preset);
-        (settings.window_size, settings.window_mode) = window;
+        (
+            settings.window_size,
+            settings.window_mode,
+            settings.show_fps_overlay,
+        ) = preserved;
     }
     let preset = settings.preset;
     for (key, _) in RenderSettings::original().values() {
@@ -408,5 +416,33 @@ mod tests {
         assert_eq!(load(&scratch.0, &path).unwrap(), page.settings);
         assert_eq!(EnginePage::LABELS.len(), page.values().len());
         assert!(EnginePage::row_bounds(12)[3] < 374.);
+    }
+
+    #[test]
+    fn show_fps_overlay_defaults_off_and_round_trips_in_config_json() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-fps-overlay");
+        let path = scratch.0.join("config.json");
+        assert!(!RenderSettings::original().show_fps_overlay);
+        assert!(!RenderSettings::enhanced().show_fps_overlay);
+        assert!(!load(&scratch.0, &path).unwrap().show_fps_overlay);
+
+        let mut settings = RenderSettings::original();
+        settings.show_fps_overlay = true;
+        save(&path, &settings).unwrap();
+        let reloaded = load(&scratch.0, &path).unwrap();
+        assert!(reloaded.show_fps_overlay);
+        assert_eq!(reloaded.preset, Preset::Original);
+
+        let mut enhanced = RenderSettings::enhanced();
+        enhanced.show_fps_overlay = true;
+        save(&path, &enhanced).unwrap();
+        let reloaded = load(&scratch.0, &path).unwrap();
+        assert!(reloaded.show_fps_overlay);
+        assert_eq!(reloaded.preset, Preset::Enhanced);
+
+        // Turning it back off persists cleanly.
+        enhanced.show_fps_overlay = false;
+        save(&path, &enhanced).unwrap();
+        assert!(!load(&scratch.0, &path).unwrap().show_fps_overlay);
     }
 }

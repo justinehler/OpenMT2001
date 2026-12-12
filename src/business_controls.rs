@@ -293,31 +293,16 @@ fn matches_native_controls() {
                     .collect()
             })
             .collect();
-        let categories: Vec<[u8; 380]> = b[0]
-            .chunks_exact(380)
-            .map(|r| r.try_into().unwrap())
-            .collect();
+        let categories: Vec<[u8; 380]> = b[0].as_chunks::<380>().0.to_vec();
         let categories = categories.try_into().unwrap();
-        let mut buildings: Vec<[u8; 916]> = b[1]
-            .chunks_exact(916)
-            .map(|r| r.try_into().unwrap())
-            .collect();
-        let businesses: Vec<[u8; 544]> = b[2]
-            .chunks_exact(544)
-            .map(|r| r.try_into().unwrap())
-            .collect();
-        let catalog: Vec<[u8; 116]> = b[3]
-            .chunks_exact(116)
-            .map(|r| r.try_into().unwrap())
-            .collect();
+        let mut buildings: Vec<[u8; 916]> = b[1].as_chunks::<916>().0.to_vec();
+        let businesses: Vec<[u8; 544]> = b[2].as_chunks::<544>().0.to_vec();
+        let catalog: Vec<[u8; 116]> = b[3].as_chunks::<116>().0.to_vec();
         let catalog = BusinessCatalog::from_rows(catalog.try_into().unwrap());
         let products = std::array::from_fn(|i| {
             std::array::from_fn(|j| [word(b[4], i * 48 + j * 8), word(b[4], i * 48 + j * 8 + 4)])
         });
-        let commodities: Vec<[u8; 28]> = b[5]
-            .chunks_exact(28)
-            .map(|r| r.try_into().unwrap())
-            .collect();
+        let commodities: Vec<[u8; 28]> = b[5].as_chunks::<28>().0.to_vec();
         let commodities = commodities.try_into().unwrap();
         let mut panel = b[7].to_vec();
         let mut controls = b[8].to_vec();

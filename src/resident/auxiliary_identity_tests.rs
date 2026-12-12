@@ -143,7 +143,9 @@ fn check_retained_owned_creation(load: bool) {
         let countdown_period = word(at + 48) as i32;
         at += 52;
         let nodes = bytes[at..at + 2000 * 0x150]
-            .chunks_exact(0x150)
+            .as_chunks::<0x150>()
+            .0
+            .iter()
             .map(|r| {
                 super::Resident::from_runtime_bytes(
                     r[..0x14a].try_into().unwrap(),
@@ -158,14 +160,16 @@ fn check_retained_owned_creation(load: bool) {
             .collect();
         at += 2000 * 0x150;
         let accounts = bytes[at..at + 2000 * 0x90]
-            .chunks_exact(0x90)
-            .map(|r| super::SpendingAccount::from_bytes(r.try_into().unwrap()))
+            .as_chunks::<0x90>()
+            .0
+            .iter()
+            .map(|r| super::SpendingAccount::from_bytes(*r))
             .collect();
         at += 2000 * 0x90;
         let slots = bytes[at..at + capacity * 0x11c]
-            .chunks_exact(0x11c)
-            .map(|r| r.try_into().unwrap())
-            .collect();
+            .as_chunks::<0x11c>()
+            .0
+            .to_vec();
         at += capacity * 0x11c;
         let template = bytes[at..at + 0x11c].try_into().unwrap();
         at += 0x11c;

@@ -60,6 +60,11 @@ pub struct MusicToken {
     owner: Weak<Cell<Option<u64>>>,
     generation: u64,
 }
+impl Default for MusicOwner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl MusicOwner {
     pub fn new() -> Self {
         Self(Rc::new(Cell::new(Some(0))))

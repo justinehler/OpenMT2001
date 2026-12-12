@@ -109,9 +109,7 @@ impl Assets {
                 vertex[0] += panel.position[0];
                 vertex[1] += panel.position[1];
             }
-            for alpha in &mut surface.alpha {
-                *alpha = panel.alpha;
-            }
+            surface.alpha.fill(panel.alpha);
         }
         Ok(Some(renderer.prepare(
             &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
@@ -201,16 +199,8 @@ impl CpuModel {
                 indices: p.vertex_indices().collect(),
             })
             .collect();
-        let records35 = mesh
-            .opaque_records_35
-            .chunks_exact(35)
-            .map(|r| r.try_into().unwrap())
-            .collect();
-        let records28 = mesh
-            .opaque_records_28
-            .chunks_exact(28)
-            .map(|r| r.try_into().unwrap())
-            .collect();
+        let records35 = mesh.opaque_records_35.as_chunks::<35>().0.to_vec();
+        let records28 = mesh.opaque_records_28.as_chunks::<28>().0.to_vec();
         Ok(Self {
             source: Source {
                 panel,

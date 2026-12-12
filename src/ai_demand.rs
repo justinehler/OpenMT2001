@@ -308,14 +308,8 @@ mod tests {
             r.word();
             let (before, count, gate) = phases[0];
             let (after, after_count, after_gate) = phases[1];
-            let businesses: Vec<[u8; 544]> = before[0]
-                .chunks_exact(544)
-                .map(|r| r.try_into().unwrap())
-                .collect();
-            let buildings: Vec<[u8; 916]> = before[1]
-                .chunks_exact(916)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let businesses: Vec<[u8; 544]> = before[0].as_chunks::<544>().0.to_vec();
+            let buildings: Vec<[u8; 916]> = before[1].as_chunks::<916>().0.to_vec();
             let catalog =
                 crate::business_pool::BusinessCatalog::from_rows(std::array::from_fn(|i| {
                     before[2][i * 116..(i + 1) * 116].try_into().unwrap()
@@ -337,7 +331,9 @@ mod tests {
             let residents = crate::economy::ResidentAccounts {
                 active_count: count,
                 nodes: before[5]
-                    .chunks_exact(336)
+                    .as_chunks::<336>()
+                    .0
+                    .iter()
                     .map(|r| {
                         crate::resident::Resident::from_pool_bytes(
                             r[..0x14a].try_into().unwrap(),
@@ -346,8 +342,10 @@ mod tests {
                     })
                     .collect(),
                 accounts: before[6]
-                    .chunks_exact(144)
-                    .map(|r| crate::resident::SpendingAccount::from_bytes(r.try_into().unwrap()))
+                    .as_chunks::<144>()
+                    .0
+                    .iter()
+                    .map(|r| crate::resident::SpendingAccount::from_bytes(*r))
                     .collect(),
             };
             let commodities =
@@ -464,7 +462,9 @@ mod tests {
         let residents = crate::economy::ResidentAccounts {
             active_count: resident_count as u32,
             nodes: resident_bytes
-                .chunks_exact(336)
+                .as_chunks::<336>()
+                .0
+                .iter()
                 .map(|raw| {
                     crate::resident::Resident::from_pool_bytes(
                         raw[..330].try_into().unwrap(),
@@ -473,17 +473,16 @@ mod tests {
                 })
                 .collect(),
             accounts: account_bytes
-                .chunks_exact(144)
-                .map(|raw| crate::resident::SpendingAccount::from_bytes(raw.try_into().unwrap()))
+                .as_chunks::<144>()
+                .0
+                .iter()
+                .map(|raw| crate::resident::SpendingAccount::from_bytes(*raw))
                 .collect(),
         };
         let commodities =
             std::array::from_fn(|i| commodity_bytes[i * 28..(i + 1) * 28].try_into().unwrap());
         let catalog = crate::business_pool::BusinessCatalog::from_rows([[0; 116]; 45]);
-        let businesses: Vec<[u8; 544]> = business_bytes
-            .chunks_exact(544)
-            .map(|raw| raw.try_into().unwrap())
-            .collect();
+        let businesses: Vec<[u8; 544]> = business_bytes.as_chunks::<544>().0.to_vec();
         assert!(businesses.iter().all(|row| row[0x21c] == 0));
         let mut state = State {
             rows: std::array::from_fn(|i| before[i * 264..(i + 1) * 264].try_into().unwrap()),
@@ -573,15 +572,12 @@ mod tests {
         assert_eq!(saved_commodities.unwrap(), commodity_bytes);
         let prefixes = saved_buildings.unwrap();
         assert_eq!(prefixes.len(), 0xb270);
-        for (i, runtime) in building_bytes.chunks_exact(916).enumerate() {
+        for (i, runtime) in building_bytes.as_chunks::<916>().0.iter().enumerate() {
             assert_eq!(&runtime[..64], &prefixes[i * 64..(i + 1) * 64]);
             assert!(runtime[64..].iter().all(|&byte| byte == 0));
         }
 
-        let businesses: Vec<[u8; 544]> = business_bytes
-            .chunks_exact(544)
-            .map(|raw| raw.try_into().unwrap())
-            .collect();
+        let businesses: Vec<[u8; 544]> = business_bytes.as_chunks::<544>().0.to_vec();
         assert_eq!(businesses.iter().filter(|row| row[0x21c] != 0).count(), 15);
         for row in businesses.iter().filter(|row| row[0x21c] != 0) {
             let kind = word(row, 4) as usize;
@@ -596,7 +592,9 @@ mod tests {
         let residents = crate::economy::ResidentAccounts {
             active_count: resident_count as u32,
             nodes: resident_bytes
-                .chunks_exact(336)
+                .as_chunks::<336>()
+                .0
+                .iter()
                 .map(|raw| {
                     crate::resident::Resident::from_pool_bytes(
                         raw[..330].try_into().unwrap(),
@@ -605,14 +603,13 @@ mod tests {
                 })
                 .collect(),
             accounts: account_bytes
-                .chunks_exact(144)
-                .map(|raw| crate::resident::SpendingAccount::from_bytes(raw.try_into().unwrap()))
+                .as_chunks::<144>()
+                .0
+                .iter()
+                .map(|raw| crate::resident::SpendingAccount::from_bytes(*raw))
                 .collect(),
         };
-        let buildings: Vec<[u8; 916]> = building_bytes
-            .chunks_exact(916)
-            .map(|raw| raw.try_into().unwrap())
-            .collect();
+        let buildings: Vec<[u8; 916]> = building_bytes.as_chunks::<916>().0.to_vec();
         let catalog = crate::business_pool::BusinessCatalog::from_rows(std::array::from_fn(|i| {
             catalog_bytes[i * 116..(i + 1) * 116].try_into().unwrap()
         }));

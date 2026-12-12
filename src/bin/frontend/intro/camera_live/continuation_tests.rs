@@ -500,7 +500,7 @@ fn receiver_vtable_reloaded_and_poll1_mode_is_fresh() {
     let mut c = Synthetic::new();
     c.device.replace_on_mouse = true;
     c.key(0x0f);
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert!(c.logs().contains(&Log::Resolve(0x2222, 0x52ae80)));
     assert!(c.logs().contains(&Log::Device(0x2222, 1)));
     assert_eq!(c.count(Log::Buffered), 1);
@@ -548,7 +548,7 @@ fn negative_hresult_preserves_device_partial_bytes_and_actual_overrides() {
     c.key(3);
     c.input
         .window_input_effect(WindowInputEffect::ButtonMessage { wparam: 1 });
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert_eq!(c.input.cells().mouse_current.0[0], 0x55);
     assert_eq!(c.input.cells().mouse_current.left(), 1);
     assert_eq!(c.input.cells().mouse_current.right(), 0);
@@ -584,7 +584,7 @@ fn busy_al_nonzero_and_secondary_gate_chat_but_not_activity() {
         let mut c = Synthetic::new();
         c.control.borrow_mut().busy = busy;
         c.key(0x0f);
-        run(&mut c).unwrap();
+        let _ = run(&mut c).unwrap();
         assert_eq!(c.count(Log::Chat), 0);
         assert!(c.effects().is_empty());
         assert_eq!(c.count(Log::Active(Group::Primary)), 1);
@@ -592,7 +592,7 @@ fn busy_al_nonzero_and_secondary_gate_chat_but_not_activity() {
     let mut c = Synthetic::new();
     c.control.borrow_mut().secondary = 1;
     c.key(0x0f);
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert_eq!(c.count(Log::Chat), 0);
     assert!(!c.effects().contains(&Effect::Graph4baf10));
 }
@@ -634,7 +634,7 @@ fn primary_activity_short_circuits_secondary_and_screenshot_changes_fresh_lock()
         Effect::Capture458af0Zero,
         vec![Change::Word(Word::Activity8fcaa4, 0)],
     );
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert_eq!(c.count(Log::Active(Group::Secondary)), 0);
     assert_eq!(c.control.borrow().words[&Word::Activity8fcaa8], 1);
     assert_eq!(
@@ -662,13 +662,13 @@ fn escape_quit_keeps_processing_pause_and_latch_blocks_menu() {
     c.key(1);
     c.key(0x3b);
     c.byte_set(Byte::QuitOnEscape8b23b9, 1);
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert_eq!(c.count(Log::Quit), 1);
     assert_eq!(c.effects(), vec![Effect::Pause43e5f0]);
     let mut c = Synthetic::new();
     c.key(1);
     c.byte_set(Byte::PauseLatch8b22d8, 1);
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert!(!c.effects().contains(&Effect::Menu491720));
 }
 #[test]
@@ -676,13 +676,13 @@ fn f1_bypasses_guard_p_requires_guard_and_menu_changes_later_network() {
     let mut c = Synthetic::new();
     c.key(0x3b);
     c.byte_set(Byte::Guard57e794Plus345, 1);
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert_eq!(c.effects(), vec![Effect::Pause43e5f0]);
     assert_eq!(c.count(Log::Byte(Byte::Guard57e794Plus345)), 0);
     let mut c = Synthetic::new();
     c.key(0x19);
     c.byte_set(Byte::Guard57e794Plus345, 1);
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert!(c.effects().is_empty());
     let mut c = Synthetic::new();
     c.key(1);
@@ -691,7 +691,7 @@ fn f1_bypasses_guard_p_requires_guard_and_menu_changes_later_network() {
         Effect::Menu491720,
         vec![Change::Byte(Byte::Network93bbb9, 1)],
     );
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert_eq!(c.effects(), vec![Effect::Menu491720]);
 }
 #[test]
@@ -710,14 +710,14 @@ fn normal_debug_held_and_alternative_with_distinct_network_guard() {
             c.input =
                 StagedInput::from_process_cells(cells, CharacterQueue::initialize([0x91; 16]));
         }
-        run(&mut c).unwrap();
+        let _ = run(&mut c).unwrap();
         assert_eq!(c.effects(), vec![Effect::DebugCommand4ba9f0_450490]);
     }
     let mut c = Synthetic::new();
     c.byte_set(Byte::Debug8b23c5, 1);
     c.byte_set(Byte::Alternative8fca96, 1);
     c.byte_set(Byte::Network93bbb9, 1);
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert!(c.effects().is_empty());
 }
 #[test]
@@ -725,7 +725,7 @@ fn participant_second_mode_query_is_live_and_zero_count_is_error() {
     let mut c = Synthetic::new();
     c.key(0x22);
     c.modes = VecDeque::from([0, 1]);
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert_eq!(c.count(Log::Current), 0);
     let mut c = Synthetic::new();
     c.key(0x22);
@@ -767,7 +767,7 @@ fn participant_all_ineligible_reads_final_flag_without_lookup() {
     let mut c = Synthetic::new();
     c.key(0x22);
     c.flags = vec![1; 3];
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert_eq!(c.count(Log::Flags(0)), 2);
     assert_eq!(c.count(Log::Lookup(0)), 0);
     assert!(c.current.is_none());
@@ -780,7 +780,7 @@ fn target_words_read_zyx_and_set_kind_after_target() {
     c.word_set(Word::TargetX93af94, 0x11);
     c.word_set(Word::TargetY93af98, 0x22);
     c.word_set(Word::TargetZ93af9c, 0x33);
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert_eq!(
         c.effects(),
         vec![
@@ -813,7 +813,7 @@ fn full_right_override_and_prior_mouse_gate_selection() {
         c.input = StagedInput::from_process_cells(cells, CharacterQueue::initialize([0x91; 16]));
         c.transient = true;
         c.byte_set(Byte::Controller920888, 1);
-        run(&mut c).unwrap();
+        let _ = run(&mut c).unwrap();
         assert_eq!(c.effects().contains(&Effect::Selection4c3a20Zero), expected);
     }
 }
@@ -824,7 +824,7 @@ fn doubleclick_persists_and_signed_reason_only_blocks_action() {
         c.input
             .window_input_effect(WindowInputEffect::LeftDoubleClick);
         c.byte_set(Byte::SignedReason3_8b22d3, reason);
-        run(&mut c).unwrap();
+        let _ = run(&mut c).unwrap();
         assert_eq!(
             c.effects().contains(&Effect::Action4c3b80),
             (reason as i8) <= 0
@@ -848,7 +848,7 @@ fn script_callback_mutates_live_later_gate_and_keeps_char_owner() {
             Change::DoubleClick,
         ],
     );
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert_eq!(c.effects(), vec![Effect::Script4bc9d0Map]);
     assert_eq!(c.input.characters().controls().count, 2);
     assert_eq!(c.input.take_character(), 66);
@@ -903,12 +903,12 @@ fn held_pause_key_is_not_a_rising_scan_and_tab_alt_does_not_toggle() {
     let mut cells = c.input.cells().clone();
     cells.keyboard_current[0x3b] = 0x80;
     c.input = StagedInput::from_process_cells(cells, CharacterQueue::initialize([0x19; 16]));
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert!(c.effects().is_empty());
     let mut c = Synthetic::new();
     c.key(0x0f);
     c.key(0x38);
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert!(!c.effects().contains(&Effect::Graph4baf10));
     assert_eq!(c.count(Log::Chat), 1);
 }
@@ -919,7 +919,7 @@ fn debug_callback_mutates_busy_but_captured_busy_still_admits_participant() {
     c.byte_set(Byte::Debug8b23c5, 1);
     c.byte_set(Byte::Alternative8fca96, 1);
     c.script(Effect::DebugCommand4ba9f0_450490, vec![Change::Busy(2)]);
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert_eq!(c.count(Log::Busy), 1);
     assert!(c.logs().contains(&Log::Lookup(0)));
 }
@@ -979,7 +979,7 @@ fn scene_not_one_skips_chat_and_tab_but_keeps_activity() {
     let mut c = Synthetic::new();
     c.word_set(Word::Scene822d30, 2);
     c.key(0x0f);
-    run(&mut c).unwrap();
+    let _ = run(&mut c).unwrap();
     assert_eq!(c.count(Log::Chat), 0);
     assert!(!c.effects().contains(&Effect::Graph4baf10));
     assert_eq!(c.count(Log::Active(Group::Primary)), 1);

@@ -290,19 +290,13 @@ mod tests {
     }
     #[test]
     fn original_layout_boundaries_use_one_shift_and_strict_horizontal_edges() {
-        let main = [224.800003, 180.292099, 505.183777, 303.631714];
+        let main = [224.8, 180.292_1, 505.183_78, 303.631_7];
         let buttons = crate::human_dialog::buttons(main, 2);
         assert_eq!(
             buttons[0].map(f32::to_bits),
-            [
-                278.2612609863281_f32,
-                274.79681396484375,
-                338.2612609863281,
-                298.79681396484375
-            ]
-            .map(f32::to_bits)
+            [278.261_26_f32, 274.796_8, 338.261_26, 298.796_8].map(f32::to_bits)
         );
-        assert_eq!(buttons[1][0].to_bits(), 391.7225341796875_f32.to_bits());
+        assert_eq!(buttons[1][0].to_bits(), 391.722_53_f32.to_bits());
         let b = buttons[0];
         assert!(!hit(b, [b[0] - 40., b[1]]));
         assert!(!hit(b, [b[2] - 40., b[1]]));

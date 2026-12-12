@@ -258,8 +258,7 @@ mod tests {
     fn collapse_keeps_side_info_and_lease_and_reveals_before_selection() {
         let mut input = Input::default();
         let q = policy();
-        let mut body = true;
-        body = false; // original toggle508 changes body, not side visibility
+        let mut body = false; // original toggle508 changes body, not side visibility
         for a in [Action::Info, Action::Lease] {
             assert!(q.visible(a));
             let action = click(&mut input, q, a).unwrap();
@@ -401,9 +400,9 @@ mod tests {
         }
         let c = bounds(&closed, "P_MAIN_MAIN_WINDOW");
         let o = bounds(&open, "P_MAIN_MAIN_WINDOW");
-        assert_eq!(c[0].to_bits(), 30.399999618530273_f32.to_bits());
-        assert_eq!(c[2].to_bits(), 30.401355743408203_f32.to_bits());
-        assert_eq!(o[2].to_bits(), 188.80380249023438_f32.to_bits());
+        assert_eq!(c[0].to_bits(), 30.4_f32.to_bits());
+        assert_eq!(c[2].to_bits(), 30.401_356_f32.to_bits());
+        assert_eq!(o[2].to_bits(), 188.803_8_f32.to_bits());
         let mut q = policy();
         let side =
             ["P_MAIN_ICON2", "P_MAIN_ICON3", "P_MAIN_ICON4"].map(|name| bounds(&closed, name));

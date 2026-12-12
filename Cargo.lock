@@ -1711,6 +1711,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "openmt-online-services"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "openmt2001"
 version = "0.1.0"
 dependencies = [
@@ -1725,6 +1733,7 @@ dependencies = [
  "junction",
  "libc",
  "md-5",
+ "openmt-online-services",
  "png",
  "pollster 1.0.1",
  "rfd",

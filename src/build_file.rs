@@ -58,8 +58,9 @@ impl<'a> BuildFile<'a> {
     pub fn profile(&self, index: usize, height: u8) -> Result<Vec<BuildingLayer>, String> {
         let model = self
             .models
-            .chunks_exact(28)
-            .nth(index)
+            .as_chunks::<28>()
+            .0
+            .get(index)
             .ok_or("missing building model")?;
         if height >= 250 {
             return Err("native building profile height limit is 249".into());
@@ -71,7 +72,9 @@ impl<'a> BuildFile<'a> {
         }
         let records: Vec<_> = self
             .layers
-            .chunks_exact(32)
+            .as_chunks::<32>()
+            .0
+            .iter()
             .skip(first)
             .take(count)
             .collect();
@@ -185,11 +188,11 @@ impl<'a> BuildFile<'a> {
             models: table(21, 28)?,
             details: table(23, 32)?,
         };
-        for model in result.models.chunks_exact(28) {
+        for model in result.models.as_chunks::<28>().0 {
             check_range(word(model, 0), word(model, 4), result.layers.len() / 32)?;
             check_range(word(model, 8), word(model, 12), result.details.len() / 32)?;
         }
-        for layer in result.layers.chunks_exact(32) {
+        for layer in result.layers.as_chunks::<32>().0 {
             let polygon = word(layer, 0) as usize;
             let attributes = word(layer, 4) as usize;
             if polygon >= result.polygons.len() / 4
@@ -225,7 +228,7 @@ impl<'a> BuildFile<'a> {
         if query.height == 0 {
             return Ok(matches);
         }
-        for (index, record) in self.models.chunks_exact(28).enumerate() {
+        for (index, record) in self.models.as_chunks::<28>().0.iter().enumerate() {
             let height = record[26] as i8;
             if (query.height < 4 && i16::from(height) != i16::from(query.height))
                 || (query.height >= 4 && height < 4)

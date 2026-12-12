@@ -1041,8 +1041,10 @@ impl ResidentAccounts {
                 .collect(),
             accounts: saved
                 .accounts
-                .chunks_exact(0x90)
-                .map(|r| crate::resident::SpendingAccount::from_bytes(r.try_into().unwrap()))
+                .as_chunks::<0x90>()
+                .0
+                .iter()
+                .map(|r| crate::resident::SpendingAccount::from_bytes(*r))
                 .collect(),
         }
     }
@@ -1977,10 +1979,7 @@ mod tests {
             let mut businesses: Vec<[u8; 544]> = Vec::new();
             let mut expected_businesses = &bytes[0..0];
             let command = if batch {
-                businesses = bytes[at..at + 600 * 544]
-                    .chunks_exact(544)
-                    .map(|r| r.try_into().unwrap())
-                    .collect();
+                businesses = bytes[at..at + 600 * 544].as_chunks::<544>().0.to_vec();
                 at += 600 * 544;
                 expected_businesses = &bytes[at..at + 600 * 544];
                 at += 600 * 544;
@@ -2063,10 +2062,8 @@ mod tests {
             let player = word(at) as i32;
             let mutate = word(at + 4) != 0;
             at += 8;
-            let mut businesses: Vec<[u8; 544]> = bytes[at..at + 600 * 544]
-                .chunks_exact(544)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let mut businesses: Vec<[u8; 544]> =
+                bytes[at..at + 600 * 544].as_chunks::<544>().0.to_vec();
             at += 600 * 544;
             let identities: std::collections::BTreeMap<u32, usize> = businesses
                 .iter()
@@ -2277,10 +2274,8 @@ mod tests {
             let length = word(at) as usize;
             at += 4;
             assert_eq!(length, 600 * 544);
-            let mut businesses: Vec<[u8; 544]> = bytes[at..at + length]
-                .chunks_exact(544)
-                .map(|record| record.try_into().unwrap())
-                .collect();
+            let mut businesses: Vec<[u8; 544]> =
+                bytes[at..at + length].as_chunks::<544>().0.to_vec();
             at += length;
             assert_eq!(word(at) as usize, length);
             at += 4;
@@ -2369,10 +2364,7 @@ mod tests {
             let name = std::str::from_utf8(buffer(&mut at)).unwrap();
             let counts = bytes[at..at + 45].try_into().unwrap();
             at += 45;
-            let businesses = buffer(&mut at)
-                .chunks_exact(544)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let businesses = buffer(&mut at).as_chunks::<544>().0.to_vec();
             let player_count = word(at);
             at += 4;
             let mut raw_players: Vec<Vec<u8>> = (0..player_count)
@@ -2489,7 +2481,9 @@ mod tests {
                 active_count: 0,
                 accounts: vec![],
                 nodes: bytes[at..at + 2000 * 0x150]
-                    .chunks_exact(0x150)
+                    .as_chunks::<0x150>()
+                    .0
+                    .iter()
                     .map(|row| {
                         crate::resident::Resident::from_pool_bytes(
                             row[..0x14a].try_into().unwrap(),
@@ -2549,10 +2543,10 @@ mod tests {
                 active_count: 0,
                 nodes: vec![],
                 accounts: bytes[at..at + 2000 * 0x90]
-                    .chunks_exact(0x90)
-                    .map(|row| {
-                        crate::resident::SpendingAccount::from_bytes(row.try_into().unwrap())
-                    })
+                    .as_chunks::<0x90>()
+                    .0
+                    .iter()
+                    .map(|row| crate::resident::SpendingAccount::from_bytes(*row))
                     .collect(),
             };
             at += 2000 * 0x90;
@@ -2615,8 +2609,10 @@ mod tests {
             let expected_record = &bytes[at + 0x220..at + 0x440];
             at += 0x440;
             let nodes = bytes[at..at + 4 * 0x14a]
-                .chunks_exact(0x14a)
-                .map(|row| crate::resident::Resident::from_bytes(row.try_into().unwrap()))
+                .as_chunks::<0x14a>()
+                .0
+                .iter()
+                .map(|row| crate::resident::Resident::from_bytes(*row))
                 .collect();
             at += 4 * 0x14a;
             let expected_nodes = &bytes[at..at + 4 * 0x14a];
@@ -2653,7 +2649,7 @@ mod tests {
             for (node, expected) in residents
                 .nodes
                 .iter()
-                .zip(expected_nodes.chunks_exact(0x14a))
+                .zip(expected_nodes.as_chunks::<0x14a>().0)
             {
                 assert_eq!(node.as_bytes(), expected, "resident case {case}");
             }
@@ -2977,7 +2973,7 @@ mod tests {
         assert_eq!(&bytes[..8], b"MTRNT001");
         assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 7);
         assert_eq!(bytes.len(), 12 + 7 * 84);
-        for (case, r) in bytes[12..].chunks_exact(84).enumerate() {
+        for (case, r) in bytes[12..].as_chunks::<84>().0.iter().enumerate() {
             let word = |i| u32::from_le_bytes(r[i * 4..i * 4 + 4].try_into().unwrap());
             let f = |i| f32::from_bits(word(i));
             let mut business = BusinessAccount {
@@ -3030,7 +3026,12 @@ mod tests {
         let count = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 0x37f);
         assert_eq!(bytes.len(), 16 + count * (4 + 0x440));
-        for (case, r) in bytes[16..].chunks_exact(4 + 0x440).enumerate() {
+        for (case, r) in bytes[16..]
+            .as_chunks::<{ 4 + 0x440 }>()
+            .0
+            .iter()
+            .enumerate()
+        {
             let count = u32::from_le_bytes(r[..4].try_into().unwrap()) as u8;
             let mut record: [u8; 0x220] = r[4..4 + 0x220].try_into().unwrap();
             rotate_business_history(&mut record, count).unwrap();
@@ -3048,7 +3049,7 @@ mod tests {
         let bytes = std::fs::read(crate::fixtures::path("NATIVE_PAYOUTS")).unwrap();
         assert_eq!(&bytes[..8], b"MTPAYOUT");
         assert_eq!(bytes.len(), 12 + 4 * 116);
-        for r in bytes[12..].chunks_exact(116) {
+        for r in bytes[12..].as_chunks::<116>().0 {
             let word = |i| u32::from_le_bytes(r[i * 4..i * 4 + 4].try_into().unwrap());
             let mut players: Vec<_> = (0..4)
                 .map(|i| PlayerAccount {
@@ -3088,7 +3089,7 @@ mod tests {
         assert_eq!(&bytes[..8], b"MTPROPIN");
         assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 4);
         assert_eq!(bytes.len(), 12 + 4 * 116);
-        for r in bytes[12..].chunks_exact(116) {
+        for r in bytes[12..].as_chunks::<116>().0 {
             let word = |i| u32::from_le_bytes(r[i * 4..i * 4 + 4].try_into().unwrap());
             let mut players: Vec<_> = (0..4)
                 .map(|i| PlayerAccount {
@@ -3192,7 +3193,7 @@ mod tests {
         assert_eq!(&bytes[..8], b"MTUTIL01");
         assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 14);
         assert_eq!(bytes.len(), 12 + 14 * 128);
-        for r in bytes[12..].chunks_exact(128) {
+        for r in bytes[12..].as_chunks::<128>().0 {
             let word = |i| u32::from_le_bytes(r[i * 4..i * 4 + 4].try_into().unwrap());
             let float = |i| f32::from_bits(word(i));
             let building = buildings
@@ -3515,9 +3516,9 @@ mod tests {
                 let mut prefixes: Vec<[u8; 64]> = save
                     .building_prefixes()
                     .unwrap()
-                    .chunks_exact(64)
-                    .map(|p| p.try_into().unwrap())
-                    .collect();
+                    .as_chunks::<64>()
+                    .0
+                    .to_vec();
                 let mut ledgers = super::Ledgers {
                     businesses: records,
                     residents,
@@ -3645,9 +3646,9 @@ mod tests {
         let prefixes: Vec<[u8; 64]> = save
             .building_prefixes()
             .unwrap()
-            .chunks_exact(64)
-            .map(|p| p.try_into().unwrap())
-            .collect();
+            .as_chunks::<64>()
+            .0
+            .to_vec();
         let mut categories = [-1; 600];
         for building in &buildings {
             categories[building.slot] = building.category as i16;
@@ -3747,10 +3748,7 @@ mod tests {
             let mut owners = [0; 52];
             owners[0] = word(at + 36) as u8;
             at += 40;
-            let mut records: Vec<[u8; 544]> = buffer(&mut at)
-                .chunks_exact(544)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let mut records: Vec<[u8; 544]> = buffer(&mut at).as_chunks::<544>().0.to_vec();
             let expected_businesses = buffer(&mut at);
             let mut raw_player = buffer(&mut at).to_vec();
             let expected_player = buffer(&mut at);

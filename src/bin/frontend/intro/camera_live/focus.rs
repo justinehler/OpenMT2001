@@ -303,10 +303,8 @@ pub fn present(
         Some(hud)
     } else if let Some(action) = toolbar {
         Some((ChildKey::Toolbar(action.index()), action.tooltip()))
-    } else if let Some(id) = locator {
-        Some((ChildKey::Locator(id), id))
     } else {
-        None
+        locator.map(|id| (ChildKey::Locator(id), id))
     };
     match child {
         Some((key, id)) => view.camera_focus.show_child(key, id, false)?,

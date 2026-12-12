@@ -211,10 +211,12 @@ mod tests {
         let word = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
         assert_eq!((word(8), word(12)), (0x037f, 3));
         assert_eq!(bytes.len(), 16 + 3 * 128);
-        for (case, row) in bytes[16..].chunks_exact(128).enumerate() {
+        for (case, row) in bytes[16..].as_chunks::<128>().0.iter().enumerate() {
             let values: Vec<_> = row[80..]
-                .chunks_exact(4)
-                .map(|row| u32::from_le_bytes(row.try_into().unwrap()))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|row| u32::from_le_bytes(*row))
                 .collect();
             assert_eq!(
                 matrix()
@@ -226,8 +228,10 @@ mod tests {
             );
             if case == 0 {
                 let projection: Vec<_> = row[16..80]
-                    .chunks_exact(4)
-                    .map(|row| u32::from_le_bytes(row.try_into().unwrap()))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|row| u32::from_le_bytes(*row))
                     .collect();
                 assert_eq!(VIEW.map(f32::to_bits).as_slice(), projection);
             }

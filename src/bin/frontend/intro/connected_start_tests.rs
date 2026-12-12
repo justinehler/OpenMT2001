@@ -748,14 +748,14 @@ fn linked_sessions<'s, const PEERS: usize>(
         unreachable!()
     };
     let mut workers = vec![host_worker];
-    for client in 1..PEERS {
-        let probe = Handle::open_on_owner(owners[client], Open::Probe(initial.address)).unwrap();
+    for (client, &owner) in owners.iter().enumerate().take(PEERS).skip(1) {
+        let probe = Handle::open_on_owner(owner, Open::Probe(initial.address)).unwrap();
         let Update::Probed(selection) = wait(&probe, |u| matches!(u, Update::Probed(_))) else {
             unreachable!()
         };
         drop(probe);
         let worker = Handle::open_on_owner(
-            owners[client],
+            owner,
             Open::Join {
                 selection,
                 name: if client == 1 {

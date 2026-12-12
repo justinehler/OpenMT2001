@@ -333,7 +333,7 @@ fn no_owned_device_reports_boundary_with_prior_already_copied() {
 #[test]
 fn char_storage_overwrites_slot0_and_event10_takes_twice() {
     let mut input = owner();
-    for byte in [b'A', b'B', b'C'] {
+    for byte in *b"ABC" {
         input.window_input_effect(WindowInputEffect::Character {
             wparam: byte.into(),
         });

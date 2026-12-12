@@ -354,7 +354,7 @@ mod tests {
         assert_eq!(&data[..8], b"MTAPPH01");
         let count = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
         assert_eq!(data.len(), 12 + count * 20);
-        for row in data[12..].chunks_exact(20) {
+        for row in data[12..].as_chunks::<20>().0 {
             let words: [u32; 5] = std::array::from_fn(|i| {
                 u32::from_le_bytes(row[i * 4..i * 4 + 4].try_into().unwrap())
             });

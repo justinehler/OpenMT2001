@@ -1014,9 +1014,11 @@ pub fn verify_card_panel(scene: &openmt2001::render_scene::Scene, player: &[u8; 
     let bytes = fs::read(language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = offsets
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|n| {
-            let end = at + u16::from_le_bytes(n.try_into().unwrap()) as usize;
+            let end = at + u16::from_le_bytes(*n) as usize;
             let text = &bytes[at..end];
             at = end;
             text
@@ -1494,7 +1496,7 @@ mod tests {
         }
         let count = u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize;
         assert_eq!(bytes.len(), 36 + count * 24);
-        for row in bytes[36..].chunks_exact(24) {
+        for row in bytes[36..].as_chunks::<24>().0 {
             let word = |at| u32::from_le_bytes(row[at..at + 4].try_into().unwrap());
             let offset = [f32::from_bits(word(0)), f32::from_bits(word(4))];
             let visible = word(8) != 0;
@@ -1571,9 +1573,11 @@ fn original_human_dialog_resources() {
     let bytes = fs::read(language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = offsets
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|n| {
-            let end = at + usize::from(u16::from_le_bytes(n.try_into().unwrap()));
+            let end = at + usize::from(u16::from_le_bytes(*n));
             let s = &bytes[at..end];
             at = end;
             s
@@ -1927,7 +1931,7 @@ mod resource_format_tests {
         };
         let mut tab = vec![0; 4 + 224 * 44];
         tab[..4].copy_from_slice(&224u32.to_le_bytes());
-        for glyph in tab[4..].chunks_exact_mut(44) {
+        for glyph in tab[4..].as_chunks_mut::<44>().0 {
             glyph[32..36].copy_from_slice(&8i32.to_le_bytes());
             glyph[36..40].copy_from_slice(&12i32.to_le_bytes());
         }
@@ -1935,7 +1939,9 @@ mod resource_format_tests {
         let body = text_quads(
             &tab,
             &test_language_map(),
-            &script_field(&r, 1, &[row.clone()]).unwrap().unwrap(),
+            &script_field(&r, 1, std::slice::from_ref(&row))
+                .unwrap()
+                .unwrap(),
             [0., 0., 100., 24.],
             false,
             0,
@@ -1987,9 +1993,11 @@ mod desktop_quit_assets_tests {
         let bytes = fs::read(language.join("tycoon.bin")).unwrap();
         let mut at = 0;
         let strings = offsets
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|n| {
-                let end = at + usize::from(u16::from_le_bytes(n.try_into().unwrap()));
+                let end = at + usize::from(u16::from_le_bytes(*n));
                 let row = &bytes[at..end];
                 at = end;
                 row
@@ -2014,18 +2022,9 @@ mod desktop_quit_assets_tests {
             .unwrap();
         assert_eq!(
             assets.main.map(f32::to_bits),
-            [
-                224.8000030517578_f32,
-                180.29209899902344,
-                505.18377685546875,
-                303.6317138671875
-            ]
-            .map(f32::to_bits)
+            [224.8_f32, 180.292_1, 505.183_78, 303.631_7].map(f32::to_bits)
         );
-        assert_eq!(
-            assets.input_bounds[0].to_bits(),
-            224.00448608398438_f32.to_bits()
-        );
+        assert_eq!(assets.input_bounds[0].to_bits(), 224.004_49_f32.to_bits());
         // Shared mesh parts retain their authored positions, shifted once.
         for (base, actual) in assets.base.iter().zip(&surfaces) {
             for (before, after) in base.vertices.iter().zip(&actual.vertices) {
@@ -2051,13 +2050,10 @@ mod desktop_quit_assets_tests {
         );
         assert!(
             assets
-                .desktop_quit_hit_at([250., 274.79681396484375], false)
+                .desktop_quit_hit_at([250., 274.796_8], false)
                 .is_some()
         );
-        assert_eq!(
-            assets.desktop_quit_hit_at([250., 274.79681396484375], true),
-            None
-        );
+        assert_eq!(assets.desktop_quit_hit_at([250., 274.796_8], true), None);
         // Exact USA language identity prevents accidentally using the unpatched table.
         let supplied = openmt2001::packed_language::PackedLanguage::load(
             &openmt2001::fixtures::path("LANGUAGE").join("tycoon"),
@@ -2070,12 +2066,7 @@ mod desktop_quit_assets_tests {
         }
         // Body spans the whole default main width, centered with original4/4
         // layout, instead of reserving the portrait-right column.
-        let body_bounds = [
-            assets.main[0],
-            assets.main[1],
-            assets.main[2],
-            274.79681396484375,
-        ];
+        let body_bounds = [assets.main[0], assets.main[1], assets.main[2], 274.796_8];
         let body = text_quads(
             &assets.tabs[0],
             &assets.strings[0],
@@ -2092,14 +2083,14 @@ mod desktop_quit_assets_tests {
         assert!(
             body.iter()
                 .flat_map(|q| q.positions)
-                .any(|p| p[0] < 261.96099853515625)
+                .any(|p| p[0] < 261.961)
         );
         let body_pages = &surfaces[base + 3..base + 3 + assets.fonts[0].len()];
         assert!(
             body_pages
                 .iter()
                 .flat_map(|s| &s.vertices)
-                .any(|v| v[0] < 261.96099853515625)
+                .any(|v| v[0] < 261.961)
         );
         // Existing ordinary dialog defaults still include portrait302 and keep
         // the historical portrait-column bounds. This variant is not global.

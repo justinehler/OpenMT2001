@@ -308,7 +308,9 @@ mod tests {
             let pointers = r.blob();
             let records = r.blob();
             let players: Vec<_> = records
-                .chunks_exact(0x300)
+                .as_chunks::<0x300>()
+                .0
+                .iter()
                 .enumerate()
                 .map(|(i, b)| Player {
                     reference: word(pointers, i * 4),

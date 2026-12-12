@@ -301,7 +301,9 @@ mod tests {
             let frame = reader.next_frame(&mut pixels).unwrap();
             assert!(
                 pixels[..frame.buffer_size()]
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .any(|pixel| pixel[..3] != [6, 9, 13]),
                 "{name} pulse absent from GPU image"
             );

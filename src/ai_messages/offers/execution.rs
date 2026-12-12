@@ -417,21 +417,9 @@ mod tests {
                 auxiliaries: vec![],
             };
             let mut a: [u8; 128] = r.blob().try_into().unwrap();
-            let ownership = r
-                .blob()
-                .chunks_exact(28)
-                .map(|b| b.try_into().unwrap())
-                .collect();
-            let categories: Vec<[u8; 380]> = r
-                .blob()
-                .chunks_exact(380)
-                .map(|b| b.try_into().unwrap())
-                .collect();
-            let buildings: Vec<[u8; 916]> = r
-                .blob()
-                .chunks_exact(916)
-                .map(|b| b.try_into().unwrap())
-                .collect();
+            let ownership = r.blob().as_chunks::<28>().0.to_vec();
+            let categories: Vec<[u8; 380]> = r.blob().as_chunks::<380>().0.to_vec();
+            let buildings: Vec<[u8; 916]> = r.blob().as_chunks::<916>().0.to_vec();
             let expected_p = r.blob();
             let expected_a = r.blob();
             let expected_list = r.blob();

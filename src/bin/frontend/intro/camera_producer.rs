@@ -3,9 +3,11 @@
 //! bridge sessions keep their existing capture path and never install this source.
 use super::{CameraSample, Inspection, NORMAL_CITY_VERTICAL_FOV, camera_live};
 use crate::save_menu::camera_source::Publisher;
+#[cfg(test)]
+use openmt2001::camera::bank::StrategicTransition;
 use openmt2001::camera::{
     BlockCamera, BlockCameraInertia,
-    bank::{Bank, Capture, RawRecord, StrategicTransition},
+    bank::{Bank, Capture, RawRecord},
 };
 use openmt2001::stall::{ReceiverExt, SenderExt};
 
@@ -1739,13 +1741,13 @@ pub(super) struct OfflineLease {
 }
 impl Drop for OfflineLease {
     fn drop(&mut self) {
-        if let Some(process) = &self.process {
-            if let Err(error) = process.network_teardown4e1c50() {
-                record_exit(
-                    &self.failures,
-                    format!("Shared offline teardown failed: {error}"),
-                );
-            }
+        if let Some(process) = &self.process
+            && let Err(error) = process.network_teardown4e1c50()
+        {
+            record_exit(
+                &self.failures,
+                format!("Shared offline teardown failed: {error}"),
+            );
         }
     }
 }

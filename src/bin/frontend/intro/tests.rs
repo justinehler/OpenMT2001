@@ -379,11 +379,11 @@ fn supplied_normal_city_camera_matches_pe_fov_and_projection() {
         // Original004f1480 full-clip focal scales at53 degrees and4:3.
         // Specified viewport only; not a claim about the recording's aspect.
         assert!(
-            (matrix[5] - 2.0056954286f32).abs() < 0.000001,
+            (matrix[5] - 2.005_695_3_f32).abs() < 0.000001,
             "{key} vertical focal scale"
         );
         assert!(
-            (matrix[0] - 1.5042715714f32).abs() < 0.000001,
+            (matrix[0] - 1.504_271_6_f32).abs() < 0.000001,
             "{key} aspect scaling"
         );
         assert_eq!(
@@ -2502,7 +2502,7 @@ fn building_tree_saved_snapshot_retention() {
                 let state = session.models.tree_state.as_ref().unwrap().clone();
                 let revision = state.borrow().revision();
                 let mut seen = std::collections::BTreeSet::new();
-                for (&slot, _) in &session.models.bindings {
+                for &slot in session.models.bindings.keys() {
                     use openmt2001::trees::building::{OWNER_COUNT_OFFSET, OWNER_INDICES_OFFSET};
                     let record = &session.world.buildings[slot];
                     let word = |at| u32::from_le_bytes(record[at..at+4].try_into().unwrap()) as usize;
@@ -3035,7 +3035,7 @@ fn capture_static_details_against_fresh_city() {
             };
             let before_pixels = pixels(before_path);
             let after_pixels = pixels(after_path);
-            let changed = before_pixels.chunks_exact(4).zip(after_pixels.chunks_exact(4))
+            let changed = before_pixels.as_chunks::<4>().0.iter().zip(after_pixels.as_chunks::<4>().0)
                 .filter(|(before, after)| before[..3] != after[..3]).count();
             assert!(changed > 16, "static meshes changed only {changed} GPU pixels");
             eprintln!("Static capture: {removed_vertices} submitted vertices, {changed} changed pixels; focus {focus:?}");

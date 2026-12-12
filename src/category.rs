@@ -339,11 +339,15 @@ mod tests {
                 ),
             });
             let mut buildings: Vec<[u8; 64]> = actual[1]
-                .chunks_exact(916)
+                .as_chunks::<916>()
+                .0
+                .iter()
                 .map(|b| b[..64].try_into().unwrap())
                 .collect();
             let render_kinds: Vec<u32> = actual[1]
-                .chunks_exact(916)
+                .as_chunks::<916>()
+                .0
+                .iter()
                 .map(|b| field(b, 0x4c))
                 .collect();
             let chains: [Vec<usize>; 52] = std::array::from_fn(|i| {
@@ -359,10 +363,7 @@ mod tests {
                 }
                 chain
             });
-            ledgers.businesses = actual[2]
-                .chunks_exact(544)
-                .map(|b| b.try_into().unwrap())
-                .collect();
+            ledgers.businesses = actual[2].as_chunks::<544>().0.to_vec();
             ledgers.players = vec![
                 crate::economy::PlayerAccount::from_saved(&crate::save::SavedPlayer {
                     metadata: &[0; 48],

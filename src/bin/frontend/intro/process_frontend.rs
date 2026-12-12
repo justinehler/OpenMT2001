@@ -1,6 +1,6 @@
 //! One UI process owner. Winit foreground admission is an event backend, not
 //! COM Acquire/HRESULT, buffered polling, scan code or native pointer equivalence.
-use super::focus::{self, AttachmentId, Effects, Prefix};
+use super::focus::{AttachmentId, Effects, Prefix};
 use crate::{audio_bus::focus as audio, process_dispatch::DispatchCustody};
 use openmt2001::native_input::{self, focus as native};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
@@ -314,11 +314,11 @@ impl ProcessFrontend {
             .checked_add(1)
             .ok_or("OS observation sequence exhausted")?;
         self.observed = Some(focused);
-        if self.phase == Phase::Menu {
-            if let Err(e) = self.menu_focus(focused) {
-                self.fail(e.clone());
-                return Err(e);
-            }
+        if self.phase == Phase::Menu
+            && let Err(e) = self.menu_focus(focused)
+        {
+            self.fail(e.clone());
+            return Err(e);
         }
         Ok(())
     }
@@ -655,7 +655,7 @@ pub(crate) fn project_camera_sample(
         }
         PhysicalSample::Unfocus => {
             physical.unfocus();
-            if let Some(view) = view.as_deref_mut() {
+            if let Some(view) = view {
                 view.keys = [false; 4];
                 view.taps = [false; 4];
             }

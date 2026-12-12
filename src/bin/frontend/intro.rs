@@ -105,10 +105,10 @@ fn update_locator_financial(
     locator: &mut Option<crate::locator::Locator>,
     status: &crate::live_host::Status,
 ) -> Result<(), String> {
-    if let (Some(locator), Some(snapshot)) = (locator, status.financial.as_ref()) {
-        if !locator.activity_watched() {
-            locator.apply_financial_snapshot(snapshot.clone())?;
-        }
+    if let (Some(locator), Some(snapshot)) = (locator, status.financial.as_ref())
+        && !locator.activity_watched()
+    {
+        locator.apply_financial_snapshot(snapshot.clone())?;
     }
     Ok(())
 }
@@ -339,14 +339,13 @@ impl Assets {
                     &mut ui_images,
                 )?,
             );
-            let main_prefix =
-                camera_live::main_construction::CompletedMainLayout::continue_parent_tail(
-                    &mut parent_tail,
-                    &mut ui_text,
-                    navigator.process_primitives_mut(),
-                    &mut ui_images,
-                )?;
-            main_prefix
+
+            camera_live::main_construction::CompletedMainLayout::continue_parent_tail(
+                &mut parent_tail,
+                &mut ui_text,
+                navigator.process_primitives_mut(),
+                &mut ui_images,
+            )?
         };
         let tooltip = crate::tooltip::Tooltip::load_shared(
             &index,
@@ -1536,7 +1535,7 @@ enum FreshRequest {
 }
 #[path = "intro/scene_inputs.rs"]
 mod scene_inputs;
-struct Inspection {
+pub(crate) struct Inspection {
     navigator_input: Option<crate::live_host::navigator_input::Ui>,
     citizen: citizen::State,
     tutorial_start: camera_producer::TutorialStart,
@@ -1888,20 +1887,17 @@ pub struct Intro {
     frame_target: FrameTarget,
     render_scale: crate::render_settings::RenderScale,
     frame_layout: crate::render_settings::FrameLayout,
+    post_aa: crate::render_settings::PostAa,
     fog_enabled: bool,
     world_size: [f32; 2],
     content_notice: content_notice::Overlay,
     autosave_notice: autosave_notice::Overlay,
     save_failure_notice: autosave_notice::SaveFailureOverlay,
     connection_notice: autosave_notice::ConnectionOverlay,
-    engine_page: crate::render_settings::EnginePage,
+    engine_settings_ui: crate::engine_settings_ui::EngineSettingsUi,
     engine_store: crate::render_settings::storage::Store,
-    engine_page_prepared: Option<(
-        crate::render_settings::RenderSettings,
-        usize,
-        bool,
-        PreparedScene,
-    )>,
+    pending_window_mode: Option<crate::render_settings::WindowMode>,
+    fps_overlay: crate::fps_overlay::FpsOverlay,
     started: Instant,
     city_ui_clock: crate::menu::front_main::Clock,
     city_ui_updated: Instant,
@@ -2063,10 +2059,10 @@ impl Intro {
             }
             Ok(())
         })();
-        if let Err(error) = &result {
-            if let Some(process) = &self.process_frontend {
-                process.borrow_mut().fail(error.clone());
-            }
+        if let Err(error) = &result
+            && let Some(process) = &self.process_frontend
+        {
+            process.borrow_mut().fail(error.clone());
         }
         result
     }
@@ -2402,9 +2398,11 @@ impl Intro {
             [window.width, window.height],
         );
         frame_target.set_post_aa(&renderer, settings.post_aa);
-        // Seed the page from saved preferences, not the effective settings, so that
+        // Seed the panel from saved preferences, not the effective settings, so that
         // --preset/--render overrides are never written back to the file.
-        let engine_page = crate::render_settings::EnginePage::new(engine_store.load());
+        let engine_settings_ui =
+            crate::engine_settings_ui::EngineSettingsUi::new(engine_store.load(), settings.clone());
+        let fps_overlay = crate::fps_overlay::FpsOverlay::new(settings.show_fps_overlay);
         Ok(Self {
             software_cursor,
             camera_worker: None,
@@ -2425,6 +2423,7 @@ impl Intro {
             frame_target,
             render_scale: settings.render_scale,
             frame_layout: settings.frame_layout,
+            post_aa: settings.post_aa,
             fog_enabled: settings.fog,
             world_size: crate::frame_target::world_logical_size(
                 [window.width, window.height],
@@ -2434,9 +2433,10 @@ impl Intro {
             autosave_notice: Default::default(),
             save_failure_notice: Default::default(),
             connection_notice: Default::default(),
-            engine_page,
+            engine_settings_ui,
             engine_store: engine_store.clone(),
-            engine_page_prepared: None,
+            pending_window_mode: None,
+            fps_overlay,
             started: Instant::now(),
             city_ui_clock: Default::default(),
             city_ui_updated: Instant::now(),
@@ -2533,34 +2533,18 @@ impl Intro {
             self.open_menu();
         }
     }
+    pub(crate) fn take_pending_window_mode(
+        &mut self,
+    ) -> Option<crate::render_settings::WindowMode> {
+        self.pending_window_mode.take()
+    }
     fn draw_engine_page(&mut self) -> Result<(), String> {
-        if !self.engine_page.visible() {
-            self.engine_page_prepared = None;
-            return Ok(());
-        }
-        let page = &self.engine_page;
-        let failed = page.error.is_some();
-        if self
-            .engine_page_prepared
-            .as_ref()
-            .is_none_or(|(settings, row, error, _)| {
-                *settings != page.settings || *row != page.selected || *error != failed
-            })
-        {
-            let panel = self
-                .assets
-                .settings_menu
-                .prepare_engine_page(&self.renderer, page)?;
-            self.engine_page_prepared = Some((page.settings.clone(), page.selected, failed, panel));
-        }
-        if let Some((_, _, _, panel)) = &self.engine_page_prepared {
-            self.renderer.draw_overlay(
-                &self.frame_target.color_view,
-                &self.frame_target.depth_view,
-                panel,
-            );
-        }
-        Ok(())
+        self.engine_settings_ui.draw(
+            &self.assets.settings_menu,
+            &self.renderer,
+            &self.frame_target.color_view,
+            &self.frame_target.depth_view,
+        )
     }
     pub(crate) fn capabilities(&self) -> openmt2001::executable::notice::Report {
         self.assets.inputs.capabilities.clone()
@@ -2602,6 +2586,11 @@ impl Intro {
                 .as_ref()
                 .filter(|view| view.save_dialog.visible)
                 .and_then(|view| view.save_dialog.failure.as_deref()),
+            &self.assets.settings_menu,
+            &self.renderer,
+            &self.frame_target,
+        )?;
+        self.fps_overlay.draw(
             &self.assets.settings_menu,
             &self.renderer,
             &self.frame_target,
@@ -2651,6 +2640,11 @@ impl Intro {
         }
     }
     pub fn inspection_cursor_kind(&self) -> Option<usize> {
+        if self.engine_settings_ui.visible() {
+            return Some(crate::cursor::control_kind(
+                self.engine_settings_ui.hovering_interactive(),
+            ));
+        }
         if self.inspection.is_none() {
             // Keep the existing city indices; appended index3 is original cursor1.
             let hover = self.loading.is_none()
@@ -2996,6 +2990,7 @@ impl Intro {
                 s.tutorial_controls.all_disabled || s.tutorial_controls.camera_disabled
             });
             gates.free_camera = !view.strategic
+                && !self.engine_settings_ui.visible()
                 && view.camera_ui.is_none()
                 && (view.pointer.is_none()
                     || view
@@ -3003,15 +2998,16 @@ impl Intro {
                         .is_some())
                 && pause_keys::suppressed(&self.assets.process_runtime)
                     .is_ok_and(|blocked| !blocked);
-            gates.city_view = view
-                .camera_navigation
-                .as_ref()
-                .is_none_or(|n| n.mode() != 1)
+            gates.city_view = !self.engine_settings_ui.visible()
+                && view
+                    .camera_navigation
+                    .as_ref()
+                    .is_none_or(|n| n.mode() != 1)
                 && (view.ui_graph.is_none() || view.graph_input(camera_live::ui_graph::PanelId::E));
             // 0x4ba7c9 requires ordinary frame mode0; camera sequences and
             // media suppression bypass central keyboard dispatch entirely.
             gates.resident_cycle = camera_live::flight::resident_cycle_view_gate(view)
-                && !self.engine_page.visible()
+                && !self.engine_settings_ui.visible()
                 && resident_busy == Some(0)
                 && pause_keys::suppressed(&self.assets.process_runtime)
                     .is_ok_and(|blocked| !blocked);

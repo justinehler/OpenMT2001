@@ -533,12 +533,7 @@ mod tests {
         );
         assert_eq!(
             regions[0].bounds,
-            [
-                530.3883666992188,
-                355.96807861328125,
-                637.0919189453125,
-                446.5613708496094
-            ]
+            [530.388_37, 355.968_08, 637.091_9, 446.561_37]
         );
         assert_eq!(mesh.parts[0].indices.len(), 12); // full backing: two triangles
         assert_eq!(mesh.parts[1].indices.len(), 48); // border: four edge quads

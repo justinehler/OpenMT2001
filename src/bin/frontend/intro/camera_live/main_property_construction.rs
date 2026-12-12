@@ -685,7 +685,7 @@ impl Product {
             let second = self.property_text(0x98 + index * 4, e, 0x405bf7)?;
             self.text_mut(second)?.style440650(2, -999, -999);
             self.text_mut(second)?.set_font(fonts, 3)?;
-            self.text_mut(second)?.literal(fonts, &space, &[])?;
+            self.text_mut(second)?.literal(fonts, space, &[])?;
             self.increment(p, 0x405c55)?;
         }
         let left = add(m[0], d.layout.metrics.amount_inset)?;
@@ -706,7 +706,7 @@ impl Product {
         let t = self.property_text(0xb4, [left, amount_y, right, amount_bottom, 0.5], 0x405d24)?;
         self.text_mut(t)?.set_font(fonts, 3)?;
         self.text_mut(t)?.style440650(1, -999, -999);
-        self.text_mut(t)?.literal(fonts, &space, &[])?;
+        self.text_mut(t)?.literal(fonts, space, &[])?;
         self.increment(p, 0x405d6c)?;
         let e = self.centered_button(
             d,
@@ -742,7 +742,7 @@ impl Product {
             let t = self.property_text(offset, e, source)?;
             self.text_mut(t)?.style440650(0, -999, -999);
             self.text_mut(t)?.set_font(fonts, 3)?;
-            self.text_mut(t)?.literal(fonts, &space, &[])?;
+            self.text_mut(t)?.literal(fonts, space, &[])?;
             self.increment(p, increment)?;
         }
         let e = self.centered_button(d, images, add(m[1], d.layout.metrics.amount_inset)?)?;

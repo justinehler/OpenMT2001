@@ -1606,9 +1606,9 @@ impl<'data> Session<'data> {
             .residents
             .accounts
             .iter_mut()
-            .zip(saved_residents.accounts.chunks_exact(0x90))
+            .zip(saved_residents.accounts.as_chunks::<0x90>().0)
         {
-            *row = crate::resident::SpendingAccount::from_bytes(bytes.try_into().unwrap());
+            *row = crate::resident::SpendingAccount::from_bytes(*bytes);
         }
         for (row, category) in self.world.categories.iter_mut().zip(&housing.categories) {
             row[0x88..0x8c].copy_from_slice(&category.resident_counter.to_le_bytes());

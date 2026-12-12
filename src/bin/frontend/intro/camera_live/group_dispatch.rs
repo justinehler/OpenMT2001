@@ -245,10 +245,10 @@ fn advance_inner<C: Dispatch>(c: &mut C, g: Group) -> Result<()> {
         //EAX is the entry selected if no enter/leave ran, otherwise its reload.
         //No callback intervenes before this current selected read.
         if selected != c.group(g)?.dwell {
-            if let Some(search) = search {
-                if c.block34c(search)? == 0 {
-                    c.group_mut(g)?.dwell = selected;
-                }
+            if let Some(search) = search
+                && c.block34c(search)? == 0
+            {
+                c.group_mut(g)?.dwell = selected;
             }
             if let Some(target) = c.group(g)?.dwell {
                 c.show_focus43e310(target)?;
@@ -292,14 +292,15 @@ fn advance_inner<C: Dispatch>(c: &mut C, g: Group) -> Result<()> {
     } else {
         reset_dwell(c, g)?;
     }
-    if let Some(key) = c.group(g)?.key_target {
-        if c.node1c(key)? == 1 && c.has_character()? {
-            let fresh = c
-                .group(g)?
-                .key_target
-                .ok_or("native key-target slot14 dereference became null after has-CHAR")?;
-            c.generic14(fresh, 10, 0, 0)?;
-        }
+    if let Some(key) = c.group(g)?.key_target
+        && c.node1c(key)? == 1
+        && c.has_character()?
+    {
+        let fresh = c
+            .group(g)?
+            .key_target
+            .ok_or("native key-target slot14 dereference became null after has-CHAR")?;
+        c.generic14(fresh, 10, 0, 0)?;
     }
     Ok(())
 }

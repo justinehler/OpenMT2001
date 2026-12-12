@@ -32,10 +32,12 @@ impl<'a> Font<'a> {
             return Err("invalid glyph table length".into());
         }
         let records = &bytes[4..];
-        for record in records.chunks_exact(44) {
+        for record in records.as_chunks::<44>().0 {
             if record[..32]
-                .chunks_exact(4)
-                .any(|v| !f32::from_le_bytes(v.try_into().unwrap()).is_finite())
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|v| !f32::from_le_bytes(*v).is_finite())
             {
                 return Err("non-finite glyph UV".into());
             }

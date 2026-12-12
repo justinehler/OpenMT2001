@@ -374,50 +374,49 @@ impl Route {
             }
             return Ok(());
         }
-        if let Some(s) = self.setup.as_mut().filter(|s| s.visible) {
-            if let Some(PointerTarget::Setup(action)) = target {
-                let exe = &self.executable;
-                let scripts = &self.scripts;
-                let outcome = match p {
-                    Some(point) => self
-                        .setup_panel
-                        .activate(s, action, point, &mut |l| objective(exe, scripts, l))?,
-                    None => self
-                        .setup_panel
-                        .keyboard_activate(s, action, &mut |l| objective(exe, scripts, l))?,
-                };
-                if let setup::Outcome::Roster(h) = outcome {
-                    if !self.save_root.as_os_str().is_empty() {
-                        crate::profile_settings::save_session_name(
-                            &crate::profile_settings::session_name_path(&self.save_root),
-                            &h.session_name,
-                        )?;
-                    }
-                    let level = s.catalog.selected_level().ok_or("selected level missing")?;
-                    self.metadata[0] = match level.labels() {
-                        Labels::Localized { title, .. } => self
-                            .strings
-                            .get(title as usize)
-                            .ok_or("title missing")?
-                            .clone(),
-                        Labels::Literal { title, .. } => encode(&self.map, &title)?,
-                    };
-                    self.metadata[1] = roster::difficulty_caption(
-                        &self.strings,
-                        h.difficulty,
-                        h.objective_kind,
-                        h.objective_target,
+        if let Some(s) = self.setup.as_mut().filter(|s| s.visible)
+            && let Some(PointerTarget::Setup(action)) = target
+        {
+            let exe = &self.executable;
+            let scripts = &self.scripts;
+            let outcome = match p {
+                Some(point) => self
+                    .setup_panel
+                    .activate(s, action, point, &mut |l| objective(exe, scripts, l))?,
+                None => self
+                    .setup_panel
+                    .keyboard_activate(s, action, &mut |l| objective(exe, scripts, l))?,
+            };
+            if let setup::Outcome::Roster(h) = outcome {
+                if !self.save_root.as_os_str().is_empty() {
+                    crate::profile_settings::save_session_name(
+                        &crate::profile_settings::session_name_path(&self.save_root),
+                        &h.session_name,
                     )?;
-                    let roster = self.roster_panel.initial_roster(
-                        &self.profile,
-                        self.token,
-                        [0; 6],
-                        |g| decode(&self.map, g),
-                    )?;
-                    self.roster = Some(roster::State::open(h, roster)?);
-                    s.visible = false;
-                    self.keyboard = None;
                 }
+                let level = s.catalog.selected_level().ok_or("selected level missing")?;
+                self.metadata[0] = match level.labels() {
+                    Labels::Localized { title, .. } => self
+                        .strings
+                        .get(title as usize)
+                        .ok_or("title missing")?
+                        .clone(),
+                    Labels::Literal { title, .. } => encode(&self.map, &title)?,
+                };
+                self.metadata[1] = roster::difficulty_caption(
+                    &self.strings,
+                    h.difficulty,
+                    h.objective_kind,
+                    h.objective_target,
+                )?;
+                let roster =
+                    self.roster_panel
+                        .initial_roster(&self.profile, self.token, [0; 6], |g| {
+                            decode(&self.map, g)
+                        })?;
+                self.roster = Some(roster::State::open(h, roster)?);
+                s.visible = false;
+                self.keyboard = None;
             }
         }
         Ok(())
@@ -540,10 +539,10 @@ impl Route {
         if self.busy {
             return;
         }
-        if let (Some(s), Some(p)) = (self.setup.as_mut().filter(|s| s.visible), p) {
-            if let Err(e) = self.setup_panel.scroll(s, p, delta) {
-                fail(e)
-            }
+        if let (Some(s), Some(p)) = (self.setup.as_mut().filter(|s| s.visible), p)
+            && let Err(e) = self.setup_panel.scroll(s, p, delta)
+        {
+            fail(e)
         }
     }
     pub fn draw(

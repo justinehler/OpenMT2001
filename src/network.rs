@@ -15,10 +15,13 @@ pub mod chat;
 pub mod chat_ring;
 pub mod codec;
 pub mod commands;
+pub mod dedicated;
 pub mod directory;
 pub mod discovery;
 pub mod lobby;
 pub mod map_transfer;
+#[cfg(feature = "online-services")]
+pub mod online;
 pub mod snapshot_transfer;
 pub mod stream;
 pub mod synchronization;

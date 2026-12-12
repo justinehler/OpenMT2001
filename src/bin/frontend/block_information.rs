@@ -227,7 +227,12 @@ impl Report {
         if table.len() != 0xb270 {
             return Err("block information category size".into());
         }
-        let categories: Vec<_> = table[0x9600..].chunks_exact(0x8c).collect();
+        let categories: Vec<_> = table[0x9600..]
+            .as_chunks::<0x8c>()
+            .0
+            .iter()
+            .map(<[u8; 0x8c]>::as_slice)
+            .collect();
         let mut report = Self::from_records(
             &categories,
             &players,
@@ -241,7 +246,12 @@ impl Report {
         )?;
         let economy = save.economy()?;
         let businesses: Vec<_> = economy.businesses().map(|b| b.bytes.as_slice()).collect();
-        let buildings: Vec<_> = table[..0x9600].chunks_exact(64).collect();
+        let buildings: Vec<_> = table[..0x9600]
+            .as_chunks::<64>()
+            .0
+            .iter()
+            .map(<[u8; 64]>::as_slice)
+            .collect();
         report.land_rent =
             land_rent::from_records(&categories, &buildings, &businesses, players.len(), image)?;
         Ok(Some(report))
@@ -530,8 +540,10 @@ mod tests {
         let special = image
             .at(0x541eac, 32)
             .unwrap()
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b) as usize)
             .collect::<Vec<_>>();
         assert_eq!(word(&mut at), 52);
         for i in 0..52 {

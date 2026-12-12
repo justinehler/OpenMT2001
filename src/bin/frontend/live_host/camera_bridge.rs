@@ -900,10 +900,10 @@ impl Worker {
                     } else {
                         Err("Session subcall sequence exhausted".into())
                     };
-                    if let Err(error) = &result {
-                        if callback_failure.is_none() {
-                            callback_failure = Some(error.clone());
-                        }
+                    if let Err(error) = &result
+                        && callback_failure.is_none()
+                    {
+                        callback_failure = Some(error.clone());
                     }
                     request
                         .reply
