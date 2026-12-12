@@ -168,6 +168,7 @@ pub fn lobby(
             character,
             players,
             ai,
+            password,
         } => {
             let settings = host_settings(
                 image,
@@ -180,30 +181,72 @@ pub fn lobby(
             )?;
             let snapshot = Snapshot::host(settings, b"Host".to_vec(), *character as i8)
                 .map_err(|e| e.to_string())?;
-            let worker = open_worker(
-                Open::Host {
-                    address: SocketAddr::from(([0, 0, 0, 0], *port)),
-                    snapshot,
-                    token_names: names.clone(),
-                },
-                Some(&paths.scripts),
-            )?;
+            let mut open = Open::Host {
+                address: SocketAddr::from(([0, 0, 0, 0], *port)),
+                snapshot,
+                token_names: names.clone(),
+            };
+            if let Some(password) = password {
+                open = open.with_password(password.as_bytes());
+            }
+            let worker = open_worker(open, Some(&paths.scripts))?;
             let Some(ticket) = host_lobby(&worker, *players, *ai)? else {
                 return Ok(None);
             };
             (worker, ticket)
         }
-        Start::Join { address, character } => {
-            let selection = probe(*address)?;
-            let worker = open_worker(
-                Open::Join {
-                    selection,
-                    name: b"Client".to_vec(),
-                    token: *character as i8,
-                    release: own_release(paths),
+        Start::Join {
+            address,
+            password,
+            spectate: true,
+            ..
+        } => {
+            let mut open = Open::Spectate {
+                address: *address,
+                name: b"Spectator".to_vec(),
+                release: own_release(paths),
+            };
+            if let Some(password) = password {
+                open = open.with_password(password.as_bytes());
+            }
+            let worker = open_worker(open, Some(&paths.scripts))?;
+            let completed = spectator_snapshot(&worker)?;
+            let peer = Peer {
+                slot: completed.header.slot,
+                seed: 0,
+                remote: Vec::new(),
+            };
+            eprintln!(
+                "spectator: received snapshot at tick {} ({} bytes), slot {}",
+                completed.header.tick,
+                completed.bytes.len(),
+                peer.slot
+            );
+            return Ok(Some((
+                crate::intro::connected_start::Request::Snapshot {
+                    snapshot: Box::new(completed),
+                    worker,
                 },
-                Some(&paths.scripts),
-            )?;
+                peer,
+            )));
+        }
+        Start::Join {
+            address,
+            character,
+            password,
+            spectate: false,
+        } => {
+            let selection = probe(*address)?;
+            let mut open = Open::Join {
+                selection,
+                name: b"Client".to_vec(),
+                token: *character as i8,
+                release: own_release(paths),
+            };
+            if let Some(password) = password {
+                open = open.with_password(password.as_bytes());
+            }
+            let worker = open_worker(open, Some(&paths.scripts))?;
             let Some(ticket) = client_lobby(&worker)? else {
                 return Ok(None);
             };
@@ -311,6 +354,31 @@ fn probe(address: SocketAddr) -> Result<openmt2001::network::lobby::worker::Sele
             }
             Err(_) => std::thread::sleep(Duration::from_millis(250)),
         }
+    }
+}
+
+fn spectator_snapshot(
+    worker: &Handle,
+) -> Result<openmt2001::network::snapshot_transfer::CompletedSnapshot, String> {
+    let deadline = Instant::now() + LOBBY_TIMEOUT;
+    loop {
+        if let Some(completed) = worker.poll_snapshot() {
+            return Ok(completed);
+        }
+        while let Some(update) = worker.poll() {
+            match update {
+                Update::Refused(reason) => return Err(reason),
+                Update::Failed(error) => return Err(error),
+                Update::Unreachable(reason) => return Err(reason),
+                Update::Removed => return Err("spectator removed before snapshot".into()),
+                Update::Notice(notice) => eprintln!("spectator: {notice}"),
+                _ => (),
+            }
+        }
+        if Instant::now() > deadline {
+            return Err("timed out waiting for spectator snapshot".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -601,13 +669,22 @@ pub fn advance(
     }
     let start = session.world.clock.timing[0];
     let target = start.saturating_add(options.ticks);
+    let role = if session
+        .connected
+        .as_ref()
+        .is_some_and(|link| link.commands.is_spectator())
+    {
+        "spectator"
+    } else if is_host(session) {
+        "host"
+    } else {
+        "client"
+    };
     line(
         out,
         &format!(
-            "{{\"connected\":\"{}\",\"slot\":{},\"seed\":{}}}",
-            if is_host(session) { "host" } else { "client" },
-            peer.slot,
-            peer.seed
+            "{{\"connected\":\"{role}\",\"slot\":{},\"seed\":{}}}",
+            peer.slot, peer.seed
         ),
     )?;
     report_hour(
@@ -875,6 +952,13 @@ fn finish(
     samples: &mut Samples,
     out: &mut dyn Write,
 ) -> Result<End, String> {
+    if session
+        .connected
+        .as_ref()
+        .is_some_and(|link| link.commands.is_spectator())
+    {
+        return Ok(End::Ticks);
+    }
     let deadline = Instant::now() + STALL;
     let was_host = is_host(session);
     loop {
@@ -1727,10 +1811,13 @@ mod tests {
             character: 4,
             players: 2,
             ai: 0,
+            password: None,
         });
         let client = options(Start::Join {
             address: SocketAddr::from(([127, 0, 0, 1], port)),
             character: 3,
+            password: None,
+            spectate: false,
         });
         let peer = |options: Options| {
             std::thread::Builder::new()
@@ -1809,10 +1896,13 @@ mod tests {
             character: 4,
             players: 2,
             ai: 0,
+            password: None,
         });
         let client = options(Start::Join {
             address: SocketAddr::from(([127, 0, 0, 1], port)),
             character: 3,
+            password: None,
+            spectate: false,
         });
         let progress = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let peer = |mut options: Options| {
@@ -1850,5 +1940,284 @@ mod tests {
             "{summary}"
         );
         assert!(host_log.contains("{\"sample\":2400,\"player\":1,\"result\":\"match\"}"));
+    }
+
+    /// Real fixture-backed E2E proof for `openmt_headless::dedicated_server::HeadlessMatchBackend`:
+    /// passworded dedicated server + wrong-password rejection + 2 real connected clients +
+    /// 1 mid-game spectator snapshot + admin console `status`/`say`/`quit` advancing past tick 600
+    /// with zero desyncs.
+    #[test]
+    #[ignore = "requires original assets; live dedicated server + 2 clients + spectator over loopback TCP"]
+    fn dedicated_server_advances_ticks_enforces_password_and_serves_midgame_spectator() {
+        use openmt_headless::dedicated_server::{DataPaths, HeadlessMatchBackend};
+        use openmt2001::network::dedicated::{
+            ConsoleReader, MatchBackend, MatchOutcome, PlayingConsole, ServerConfig,
+            ShutdownSignal, run_dedicated_server,
+        };
+        use std::sync::{Arc, Mutex, mpsc};
+
+        struct SharedLog(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for SharedLog {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        struct NotifyingBackend {
+            inner: HeadlessMatchBackend,
+            ready_tx: mpsc::Sender<SocketAddr>,
+        }
+        impl MatchBackend for NotifyingBackend {
+            type Staged = <HeadlessMatchBackend as MatchBackend>::Staged;
+            fn lobby_settings(
+                &self,
+                config: &ServerConfig,
+            ) -> Result<(Settings, [Vec<u8>; 10]), String> {
+                self.inner.lobby_settings(config)
+            }
+            fn scripts_dir(&self) -> Option<std::path::PathBuf> {
+                self.inner.scripts_dir()
+            }
+            fn stage(
+                &self,
+                ticket: &Ticket,
+            ) -> Result<(Self::Staged, openmt2001::network::Content), String> {
+                self.inner.stage(ticket)
+            }
+            fn run_match(
+                &mut self,
+                worker: Handle,
+                ticket: Ticket,
+                staged: Self::Staged,
+                control: &mut PlayingConsole<'_>,
+            ) -> Result<MatchOutcome, String> {
+                self.inner.run_match(worker, ticket, staged, control)
+            }
+            fn on_lobby_ready(&mut self, _match_number: u64, address: SocketAddr) {
+                let _ = self.ready_tx.send(address);
+            }
+        }
+
+        let paths = super::super::Paths::from_fixtures(None, None).unwrap();
+        let data_paths = DataPaths {
+            installer: paths.installer.clone(),
+            scene: paths.scene.clone(),
+            executable: paths.executable.clone(),
+            scripts: paths.scripts.clone(),
+            language: paths.language.clone(),
+        };
+        let password = "tycoon-dedicated-e2e-42".to_string();
+        let config = ServerConfig {
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            session_name: "Dedicated E2E".into(),
+            password: password.clone(),
+            map: "empty.lua".into(),
+            objective: "net0".into(),
+            target: None,
+            ai_players: 0,
+            ai_difficulty: 1,
+            max_humans: 3,
+            min_humans_to_start: 2,
+            auto_start_when_ready: true,
+            auto_restart: false,
+            lan_discovery: false,
+        };
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (console_tx, console) = ConsoleReader::channel();
+        let shutdown = ShutdownSignal::new();
+        let server_shutdown = shutdown.clone();
+        let server_log = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let server_log_writer = SharedLog(Arc::clone(&server_log));
+        let server_config = config.clone();
+
+        let server_thread = std::thread::Builder::new()
+            .name("dedicated-e2e-server".into())
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || {
+                let backend = HeadlessMatchBackend::load(data_paths, 40, 2).unwrap();
+                let mut notifying = NotifyingBackend {
+                    inner: backend,
+                    ready_tx,
+                };
+                let mut out = server_log_writer;
+                run_dedicated_server(
+                    &server_config,
+                    &mut notifying,
+                    &console,
+                    &server_shutdown,
+                    &mut out,
+                )
+            })
+            .unwrap();
+
+        let addr = ready_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("dedicated server lobby became ready");
+
+        let make_options = |start, ticks| Options {
+            start,
+            paths: paths.clone(),
+            ticks,
+            every: None,
+            fine_window: None,
+            trace_ai: None,
+            frame_ms: 40,
+            dialogs: super::super::DialogPolicy::Last,
+            incoming_offers: Vec::new(),
+            auctions: super::super::AuctionPolicy::Pass,
+            write_save: None,
+            autosave_dir: None,
+            autosaves: None,
+            rng: false,
+            checkpoint_saves: None,
+            shared_dir: None,
+            pace_ms: 0,
+            quit_at: None,
+            starting_cash: Vec::new(),
+            hold_result: None,
+            actions: None,
+            player_stats: false,
+        };
+
+        let spawn_peer = |options: Options| {
+            std::thread::Builder::new()
+                .stack_size(64 * 1024 * 1024)
+                .spawn(move || {
+                    ISOLATED_OWNER.set(true);
+                    let mut out = Vec::new();
+                    let end = super::super::run(&options, &mut out);
+                    (end, String::from_utf8(out).unwrap())
+                })
+                .unwrap()
+        };
+
+        // 1. Wrong password must be rejected cleanly.
+        let (wrong_end, _wrong_log) = spawn_peer(make_options(
+            Start::Join {
+                address: addr,
+                character: 1,
+                password: Some("wrong-password".into()),
+                spectate: false,
+            },
+            200,
+        ))
+        .join()
+        .unwrap();
+        let wrong_err = wrong_end.expect_err("wrong password must be refused");
+        assert!(
+            wrong_err.to_ascii_lowercase().contains("password"),
+            "unexpected wrong-password error: {wrong_err}"
+        );
+
+        // 2. Two authorized human clients join and advance past tick 600+.
+        let client1 = spawn_peer(make_options(
+            Start::Join {
+                address: addr,
+                character: 1,
+                password: Some(password.clone()),
+                spectate: false,
+            },
+            1000,
+        ));
+        let client2 = spawn_peer(make_options(
+            Start::Join {
+                address: addr,
+                character: 2,
+                password: Some(password.clone()),
+                spectate: false,
+            },
+            1000,
+        ));
+
+        let parse_max_playing_tick = |log: &str| -> Option<u32> {
+            log.lines()
+                .filter(|line| line.contains("phase=playing"))
+                .filter_map(|line| {
+                    let rest = line.split("tick=").nth(1)?;
+                    rest.split_whitespace().next()?.parse::<u32>().ok()
+                })
+                .max()
+        };
+
+        // Wait until the dedicated server is live in-match and past tick >= 200.
+        let wait_tick = |min_tick: u32| -> u32 {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                let _ = console_tx.send("status\n".into());
+                std::thread::sleep(Duration::from_millis(50));
+                let snapshot = String::from_utf8_lossy(&server_log.lock().unwrap()).into_owned();
+                if let Some(tick) = parse_max_playing_tick(&snapshot)
+                    && tick >= min_tick
+                {
+                    return tick;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "dedicated server did not reach tick {min_tick}; logs:\n{snapshot}"
+                );
+            }
+        };
+
+        let mid_tick = wait_tick(200);
+        assert!(mid_tick >= 200);
+        let _ = console_tx.send("say mid-match check\n".into());
+
+        // 3. Mid-game spectator joins with password, receives live snapshot, and advances 200 ticks.
+        let (spec_end, spec_log) = spawn_peer(make_options(
+            Start::Join {
+                address: addr,
+                character: 0,
+                password: Some(password),
+                spectate: true,
+            },
+            200,
+        ))
+        .join()
+        .unwrap();
+        assert_eq!(spec_end, Ok(End::Ticks), "spectator failed:\n{spec_log}");
+        assert!(
+            spec_log.contains("\"connected\":\"spectator\""),
+            "spectator log missing role:\n{spec_log}"
+        );
+
+        // Wait until the dedicated server advances cleanly past tick 1000.
+        let final_tick = wait_tick(1000);
+        assert!(final_tick >= 1000);
+
+        // 4. Clean admin `quit` shuts server down and lets both clients finish cleanly.
+        let _ = console_tx.send("quit\n".into());
+        let (c1_end, c1_log) = client1.join().unwrap();
+        let (c2_end, c2_log) = client2.join().unwrap();
+        let server_result = server_thread.join().unwrap();
+        let server_logs = String::from_utf8_lossy(&server_log.lock().unwrap()).into_owned();
+        assert!(
+            server_result.is_ok(),
+            "dedicated server returned error: {server_result:?}\n{server_logs}"
+        );
+        assert!(
+            server_logs.contains("[server] stopped cleanly"),
+            "missing clean stop log:\n{server_logs}"
+        );
+        assert!(
+            server_logs.contains("[chat] Dedicated E2E: mid-match check"),
+            "missing admin say output:\n{server_logs}"
+        );
+        assert_eq!(c1_end, Ok(End::Ticks), "client 1 failed:\n{c1_log}");
+        assert_eq!(c2_end, Ok(End::Ticks), "client 2 failed:\n{c2_log}");
+        // Verify both remote clients stayed in identical lockstep state at every reported hour.
+        let c1_hours: Vec<_> = c1_log.lines().filter_map(hour).collect();
+        let c2_hours: Vec<_> = c2_log.lines().filter_map(hour).collect();
+        assert!(
+            c1_hours.len() >= 2,
+            "expected >= 2 hourly checkpoints from client 1:\n{c1_log}"
+        );
+        assert_eq!(
+            c1_hours, c2_hours,
+            "client 1 and client 2 diverged!\nc1:\n{c1_log}\nc2:\n{c2_log}"
+        );
     }
 }

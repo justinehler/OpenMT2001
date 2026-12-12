@@ -421,7 +421,7 @@ impl SceneInputs {
             .parent()
             .ok_or("Missing connected script directory")?;
         let catalog = crate::campaign_store::load_catalog(&image, scripts)?;
-        let (_, index, [_, _, _, difficulty]) = crate::load::refusal::validate(
+        let (save, index, [_, _, _, difficulty]) = crate::load::refusal::validate(
             &completed.bytes,
             &image.session_save_compatibility()?,
             &catalog,
@@ -501,6 +501,8 @@ impl SceneInputs {
         session
             .chimney_smoke
             .bind_archive(&archive_index, &self.archive)?;
+        crate::process_dispatch::native_load_completed(&mut session)?;
+        let _ = session.restore_v2_extension_with_image(&save, &image, self.compatibility)?;
         // Bind local current_player to the reconnected human's compact row (or
         // the first active player for a read-only spectator).
         if let Some(compact) = header

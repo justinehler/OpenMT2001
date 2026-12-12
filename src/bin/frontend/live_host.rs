@@ -2656,7 +2656,7 @@ impl Host {
         })
     }
 
-    fn service_pending_snapshots(
+    pub fn service_pending_snapshots(
         &mut self,
         session: &mut Session<'_>,
         assets: &CommandAssets<'_, '_>,
@@ -4328,6 +4328,7 @@ impl Host {
             self.fail(error);
             return;
         }
+        self.service_pending_snapshots(session, assets);
         self.collect_synchronization_dialog(session);
         if synchronization_dialog_active(session) {
             return;

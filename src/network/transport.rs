@@ -223,6 +223,10 @@ struct Link {
     /// Reliable application frames waiting behind the bounded write window.
     pending: VecDeque<Vec<u8>>,
     pending_bytes: usize,
+    /// Complete frames read in the same TCP burst behind a StartCommit or final
+    /// SnapshotChunk before the local world binding is attached.
+    deferred_rx: VecDeque<Vec<u8>>,
+    deferred_terminal: Option<Error>,
 }
 impl Link {
     fn new(socket: TcpStream, admission: Admission) -> Result<Self, Error> {
@@ -239,6 +243,8 @@ impl Link {
             write_failure: None,
             pending: VecDeque::new(),
             pending_bytes: 0,
+            deferred_rx: VecDeque::new(),
+            deferred_terminal: None,
         })
     }
     fn flush(&mut self) -> Result<(), Error> {
@@ -811,7 +817,18 @@ impl Transport {
                 });
                 continue;
             }
-            let batch = link.stream.read();
+            let (mut frames, mut terminal) = if !link.deferred_rx.is_empty() {
+                (
+                    std::mem::take(&mut link.deferred_rx),
+                    link.deferred_terminal.take(),
+                )
+            } else {
+                let batch = link.stream.read();
+                (
+                    VecDeque::from(batch.frames),
+                    link.deferred_terminal.take().or(batch.terminal),
+                )
+            };
             let mut failure = link.write_failure.take().or_else(|| {
                 if matches!(link.admission, Admission::WelcomePending) {
                     state.phase(Phase::Lobby).err().map(Error::from)
@@ -823,8 +840,8 @@ impl Transport {
             });
             let mut pinged = false;
             let mut moved_to_spectator = None;
-            let input_saturated = batch.frames.len() == super::stream::MAX_INPUT_FRAMES;
-            for bytes in batch.frames {
+            let mut input_saturated = frames.len() == super::stream::MAX_INPUT_FRAMES;
+            while let Some(bytes) = frames.pop_front() {
                 if matches!(link.admission, Admission::Hello)
                     && let Ok(frame) = codec::decode(&bytes)
                 {
@@ -896,7 +913,28 @@ impl Transport {
                     }
                 }
                 match self.receive(state, &mut link, slot as u8, binding, &bytes, &mut events) {
-                    Ok(ping) => pinged |= ping,
+                    Ok(ping) => {
+                        pinged |= ping;
+                        if binding.is_none()
+                            && !frames.is_empty()
+                            && matches!(
+                                events.last(),
+                                Some(Event::Message { message, .. })
+                                    if matches!(
+                                        message.as_ref(),
+                                        Message::StartCommit
+                                            | Message::SnapshotChunk(
+                                                super::snapshot_transfer::Chunk { last: true, .. }
+                                            )
+                                    )
+                            )
+                        {
+                            link.deferred_rx = frames;
+                            link.deferred_terminal = terminal.take();
+                            input_saturated = true;
+                            break;
+                        }
+                    }
                     Err(error) => {
                         failure = Some(error);
                         break;
@@ -909,7 +947,7 @@ impl Transport {
             }
             link.pong_pending |= pinged;
             // Received complete frames are admitted before EOF/read/write errors.
-            failure = failure.or(batch.terminal);
+            failure = failure.or(terminal);
             if failure.is_none()
                 && link.connection().is_some()
                 && let Some(session) = state.session
