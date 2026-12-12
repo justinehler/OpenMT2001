@@ -46,20 +46,22 @@ impl LevelTextCatalog {
         result
     }
     pub fn title(&self, id: u32, strings: &[Vec<u8>]) -> Vec<u8> {
-        self.entries
+        let text = self
+            .entries
             .get(&id)
             .and_then(|text| text.0.as_ref())
             .or_else(|| level_labels(id).and_then(|(title, _)| strings.get(title)))
             .cloned()
-            .unwrap_or_else(|| ascii(&format!("Level {id}")))
+            .unwrap_or_else(|| ascii(&format!("Level {id}")));
+        crate::prompt_format::expand_currency(&text, strings)
     }
-    pub fn description<'a>(&'a self, id: u32, strings: &'a [Vec<u8>]) -> Option<&'a [u8]> {
+    pub fn description(&self, id: u32, strings: &[Vec<u8>]) -> Option<Vec<u8>> {
         self.entries
             .get(&id)
             .and_then(|text| text.1.as_ref())
             .or_else(|| level_labels(id).and_then(|(_, description)| strings.get(description)))
             .filter(|text| !text.is_empty())
-            .map(Vec::as_slice)
+            .map(|text| crate::prompt_format::expand_currency(text, strings))
     }
 }
 // GAMESTART/hub.lua level IDs + original4dc80d numeric language registrations.
@@ -118,4 +120,47 @@ pub fn wrap_lines(tab: &[u8], text: &[u8], max_width: f32) -> Result<Vec<Vec<u8>
         lines.push(line);
     }
     Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::level_catalog::{Catalog, Labels, Registration};
+
+    /// Language rows 2243/2244 hold the currency symbol and its placement;
+    /// this invented table must reach scenario titles and descriptions.
+    #[test]
+    fn currency_directives_in_level_text_show_the_language_symbol() {
+        let mut strings = vec![vec![]; 2245];
+        strings[7] = ascii("%c3000 Profit");
+        strings[8] = ascii("Costs %c2500.");
+        strings[2243] = ascii("$");
+        strings[2244] = vec![b'L'];
+        let mut catalog = Catalog::default();
+        catalog
+            .register(
+                Registration {
+                    id: 500000,
+                    directory: b"CUSTOM/Example".to_vec(),
+                    labels: Labels::Localized {
+                        title: 7,
+                        description: 8,
+                    },
+                    checksum: 0,
+                },
+                false,
+                true,
+            )
+            .unwrap();
+        let text = LevelTextCatalog::new(&catalog, &strings);
+        let title = text.title(500000, &strings);
+        assert_eq!(title, [ascii("$"), ascii("3000 Profit")].concat());
+        assert!(!title.contains(&(b'%' - 32)));
+        let description = text.description(500000, &strings).unwrap();
+        assert_eq!(
+            description,
+            [ascii("Costs "), ascii("$"), ascii("2500.")].concat()
+        );
+        assert!(!description.contains(&(b'%' - 32)));
+    }
 }

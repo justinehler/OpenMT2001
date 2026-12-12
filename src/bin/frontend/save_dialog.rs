@@ -238,7 +238,7 @@ impl Assets {
         let info = self.bounds[21];
         openmt2001::prompt_queue::wrap_with_gap(
             &self.tab2,
-            description,
+            &description,
             (info[2] - info[0] - 18.).trunc() as i32,
             -1,
         )
@@ -395,7 +395,7 @@ impl Assets {
                     let info = b[21];
                     let (offsets, wrapped) = openmt2001::prompt_queue::wrap_with_gap(
                         &self.tab2,
-                        description,
+                        &description,
                         (info[2] - info[0] - 18.).trunc() as i32,
                         -1,
                     )?;
