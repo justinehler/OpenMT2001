@@ -1286,9 +1286,18 @@ mod render_settings_gpu_tests {
                     expected[start..start + content[0] as usize * 4]
                         .copy_from_slice(&inner[source..source + content[0] as usize * 4]);
                 }
-                assert_eq!(
-                    render(&current, window[0], window[1]),
-                    expected,
+                let actual = render(&current, window[0], window[1]);
+                // Sharp bilinear's one-pixel blend band is computed from
+                // interpolated UVs, which D3D12/WARP rounds up to one 8-bit
+                // step differently when the viewport has an offset. Every
+                // other filter, and every bar byte, stays exact.
+                let tolerance = u8::from(filter == PresentFilter::SharpBilinear);
+                assert_eq!(actual.len(), expected.len(), "{layout:?} {filter:?}");
+                assert!(
+                    actual
+                        .iter()
+                        .zip(&expected)
+                        .all(|(a, e)| a.abs_diff(*e) <= tolerance),
                     "{layout:?} {filter:?}"
                 );
             }
