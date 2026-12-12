@@ -52,6 +52,39 @@ impl BlockCamera {
         pose.0[1] = self.height;
         Ok(())
     }
+    /// Smooth ground-plane pan along the current camera heading, matching
+    /// `Primary::mode12_inner`'s both-button pan basis. Used by opt-in modern
+    /// camera controls on the legacy `BlockCamera` path.
+    pub fn pan_drag(&mut self, delta: [i32; 2], sensitivity: i32) -> Result<(), String> {
+        if !(0..=100).contains(&sensitivity) || delta[0] == i32::MIN || delta[1] == i32::MIN {
+            return Err("unsupported camera input range".into());
+        }
+        let angle = f64::from(self.angle);
+        let sin = f64::from(angle.sin() as f32);
+        let cos = f64::from(angle.cos() as f32);
+        let step = f64::from(((f64::from(sensitivity) * f64::from(0.01f32)) * 2. + 1.) as f32);
+        let dx = f64::from(delta[0]) * step;
+        let dy = f64::from(delta[1]) * step;
+        self.center[0] =
+            ((f64::from(self.center[0]) - dx * sin + dy * cos) as f32).clamp(-500., 500.);
+        self.center[2] =
+            ((f64::from(self.center[2]) + dx * cos + dy * sin) as f32).clamp(-500., 500.);
+        Ok(())
+    }
+    /// Smooth mouse-wheel zoom helper built on `right_drag` vertical zoom
+    /// (zero yaw change, non-inverted wheel direction: positive `zoom_dy` zooms in).
+    pub fn zoom_wheel(
+        &mut self,
+        pose: &mut ([f32; 3], [f32; 3]),
+        zoom_dy: i32,
+        sensitivity: i32,
+        low_height: bool,
+    ) -> Result<(), String> {
+        if zoom_dy == 0 {
+            return Ok(());
+        }
+        self.right_drag(pose, [0, zoom_dy], sensitivity, false, false, low_height)
+    }
     /// Emit the pose before applying keys, as the original callback does.
     /// Key order is right, left, down, up (DirectInput CD, CB, D0, C8).
     pub fn tick(&mut self, keys: [bool; 4]) -> ([f32; 3], [f32; 3]) {
@@ -698,3 +731,36 @@ mod flyby_tests {
 
 pub mod bank;
 pub mod primary;
+
+#[cfg(test)]
+mod modern_camera_math_tests {
+    use super::BlockCamera;
+
+    #[test]
+    fn pan_drag_moves_along_heading_and_clamps_and_zoom_wheel_preserves_yaw() {
+        let mut cam = BlockCamera {
+            center: [0.; 3],
+            angle: 0.0,
+            height: 100.,
+            radius: 50.,
+        };
+        cam.pan_drag([10, 5], 50).unwrap();
+        // At angle = 0: sin = 0, cos = 1 -> center.x += dy * step, center.z += dx * step.
+        assert_eq!(cam.center[0], 10.);
+        assert_eq!(cam.center[2], 20.);
+
+        // Clamps to [-500, 500].
+        cam.pan_drag([1000, 1000], 100).unwrap();
+        assert_eq!(cam.center[0], 500.);
+        assert_eq!(cam.center[2], 500.);
+
+        let mut pose = cam.tick([false; 4]);
+        let before_height = cam.height;
+        cam.zoom_wheel(&mut pose, 6, 50, false).unwrap();
+        assert!(cam.height < before_height);
+        assert_eq!(cam.angle, 0.0);
+        cam.zoom_wheel(&mut pose, -6, 50, false).unwrap();
+        assert_eq!(cam.height, before_height);
+        assert_eq!(cam.angle, 0.0);
+    }
+}

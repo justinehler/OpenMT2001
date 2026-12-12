@@ -14,7 +14,21 @@ pub const MAX_BASENAME: usize = 255;
 pub const NO_OVERLAY: &str = "empty.lua";
 /// Modern bounded input policy, not a recovered original byte limit.
 pub const MAX_SOURCE_LEN: u32 = 1024 * 1024;
+/// Optional read-only subdirectory inside the user data directory scanned for
+/// player-supplied `.lua` skirmish maps.
+pub const CUSTOM_MAPS_DIR: &str = "maps";
 const V6_HEADER: usize = 28;
+
+/// Path to the optional read-only user custom maps folder inside `user_data`.
+pub fn custom_maps_dir(user_data: &Path) -> PathBuf {
+    user_data.join(CUSTOM_MAPS_DIR)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapOrigin {
+    BuiltIn,
+    Custom,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MapIdentity {
@@ -40,6 +54,8 @@ pub struct Selection {
 #[derive(Debug)]
 pub struct Catalog {
     names: Vec<String>,
+    origins: Vec<MapOrigin>,
+    custom_dir: Option<PathBuf>,
     hub_owned: bool,
 }
 
@@ -183,6 +199,98 @@ fn read_launch(maps: &Path, name: &str) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
+/// Read a single validated custom map directly from `custom_dir` (read-only),
+/// enforcing non-symlink, directory confinement, `MAX_SOURCE_LEN`, and
+/// TOCTOU stability.
+fn read_custom_launch(custom_dir: &Path, name: &str) -> Result<Vec<u8>, String> {
+    basename(name)?;
+    metadata(custom_dir, true)?;
+    let dir_canonical = custom_dir
+        .canonicalize()
+        .map_err(|e| crate::stall::name_file(custom_dir, e).to_string())?;
+    let path = dir_canonical.join(name);
+    let before = metadata(&path, false)?;
+    if path
+        .canonicalize()
+        .map_err(|e| crate::stall::name_file(&path, e).to_string())?
+        .parent()
+        != Some(dir_canonical.as_path())
+    {
+        return Err("custom map launch source escapes maps folder".into());
+    }
+    let file = File::open(&path).map_err(|e| crate::stall::name_file(&path, e).to_string())?;
+    let opened = file
+        .metadata()
+        .map_err(|e| crate::stall::name_file(&path, e).to_string())?;
+    if !opened.is_file() || !same_file(&before, &opened) {
+        return Err("custom map source changed during open".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(u64::from(MAX_SOURCE_LEN) + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| crate::stall::name_file(&path, e).to_string())?;
+    let after = metadata(&path, false)?;
+    if bytes.len() > MAX_SOURCE_LEN as usize
+        || !same_file(&before, &after)
+        || before.len() != bytes.len() as u64
+        || after.len() != bytes.len() as u64
+        || before.modified().ok() != after.modified().ok()
+    {
+        return Err("custom map source exceeds limit or changed during read".into());
+    }
+    Ok(bytes)
+}
+/// Read-only scan of an optional user `maps/` directory.
+/// Missing, unreadable, symlinked, or non-directory paths are gracefully ignored.
+/// Invalid filenames, symlinks, subdirectories, oversized files, and names
+/// colliding (ASCII case-insensitively) with built-in maps are safely skipped.
+fn scan_custom_maps(dir: &Path, builtin: &[String]) -> Option<(PathBuf, Vec<String>)> {
+    let dir_meta = fs::symlink_metadata(dir).ok()?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return None;
+    }
+    let canonical_dir = dir.canonicalize().ok()?;
+    let entries = fs::read_dir(&canonical_dir).ok()?;
+    let mut candidates = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !name.to_ascii_lowercase().ends_with(".lua") {
+            continue;
+        }
+        if name.eq_ignore_ascii_case("intromap.lua") {
+            continue;
+        }
+        if check_name(&name).is_err() {
+            continue;
+        }
+        if metadata(&entry.path(), false).is_err() {
+            continue;
+        }
+        if builtin.iter().any(|b| b.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        candidates.push(name);
+    }
+    candidates.sort_by(|a, b| {
+        a.to_ascii_lowercase()
+            .cmp(&b.to_ascii_lowercase())
+            .then(a.cmp(b))
+    });
+    let mut deduped: Vec<String> = Vec::with_capacity(candidates.len());
+    let remaining_cap = MAX_MAPS.saturating_sub(builtin.len());
+    for name in candidates {
+        if deduped.len() >= remaining_cap {
+            break;
+        }
+        if deduped.iter().any(|kept| kept.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        deduped.push(name);
+    }
+    Some((canonical_dir, deduped))
+}
 /// This content's map picker, `MAPS/Multiplayer`. Versions before 1.4 have
 /// none: their network hubs choose the city's map themselves.
 fn picker_folder(scripts: &Path) -> Result<Option<PathBuf>, String> {
@@ -243,6 +351,35 @@ pub fn local_checksum(scripts: &Path, name: &str) -> Result<Option<u32>, String>
     let map = catalog.resolve(scripts, local_name)?;
     Ok(Some(crate::network::map_transfer::checksum(&map.bytes)))
 }
+/// Checksum lookup that checks built-in maps first and then optionally checks
+/// the player's custom `maps/` directory. Peers without a custom map still
+/// receive `Ok(None)`, preserving multiplayer checksum mismatch warnings.
+pub fn local_checksum_with_custom(
+    scripts: &Path,
+    custom_dir: Option<&Path>,
+    name: &str,
+) -> Result<Option<u32>, String> {
+    if let Some(sum) = local_checksum(scripts, name)? {
+        return Ok(Some(sum));
+    }
+    let Some(custom_dir) = custom_dir else {
+        return Ok(None);
+    };
+    let catalog = Catalog::discover_with_custom(
+        scripts,
+        crate::executable::release::Release::Unrecognized,
+        Some(custom_dir),
+    )?;
+    let Some(local_name) = catalog
+        .names()
+        .iter()
+        .find(|local| local.eq_ignore_ascii_case(name))
+    else {
+        return Ok(None);
+    };
+    let map = catalog.resolve(scripts, local_name)?;
+    Ok(Some(crate::network::map_transfer::checksum(&map.bytes)))
+}
 /// The bytes the authority sends for a map request: its own
 /// `MAPS/Multiplayer/<name>`, or `MAPS/Multiplayer/empty.lua` when that is
 /// missing (0x450870). The flag reports the fallback, which the original
@@ -277,6 +414,16 @@ impl Catalog {
         scripts: &Path,
         release: crate::executable::release::Release,
     ) -> Result<Self, String> {
+        Self::discover_with_custom(scripts, release, None)
+    }
+    /// Discover built-in maps and optionally append validated read-only custom
+    /// `.lua` maps from `custom_dir` (e.g. `<user_data>/maps/`). Built-in maps
+    /// always take precedence and are never overwritten.
+    pub fn discover_with_custom(
+        scripts: &Path,
+        release: crate::executable::release::Release,
+        custom_dir: Option<&Path>,
+    ) -> Result<Self, String> {
         let Some(picker) = picker_folder(scripts)? else {
             if release.expects_map_picker() {
                 crate::content_notice::once(
@@ -286,6 +433,8 @@ impl Catalog {
             }
             return Ok(Self {
                 names: vec![],
+                origins: vec![],
+                custom_dir: None,
                 hub_owned: true,
             });
         };
@@ -338,8 +487,20 @@ impl Catalog {
                 .cmp(&b.to_ascii_lowercase())
                 .then(a.cmp(b))
         });
+        let mut origins = vec![MapOrigin::BuiltIn; names.len()];
+        let mut retained_custom_dir = None;
+        if let Some(dir) = custom_dir
+            && let Some((canonical, custom_names)) = scan_custom_maps(dir, &names)
+            && !custom_names.is_empty()
+        {
+            origins.extend(std::iter::repeat_n(MapOrigin::Custom, custom_names.len()));
+            names.extend(custom_names);
+            retained_custom_dir = Some(canonical);
+        }
         Ok(Self {
             names,
+            origins,
+            custom_dir: retained_custom_dir,
             hub_owned: false,
         })
     }
@@ -361,6 +522,31 @@ impl Catalog {
     pub fn names(&self) -> &[String] {
         &self.names
     }
+    pub fn origin(&self, index: usize) -> Option<MapOrigin> {
+        self.origins.get(index).copied()
+    }
+    pub fn is_custom(&self, name: &str) -> bool {
+        self.names
+            .iter()
+            .position(|n| n == name)
+            .and_then(|i| self.origins.get(i))
+            .is_some_and(|origin| *origin == MapOrigin::Custom)
+    }
+    pub fn custom_names(&self) -> impl Iterator<Item = &str> {
+        self.names
+            .iter()
+            .zip(&self.origins)
+            .filter_map(|(name, origin)| (*origin == MapOrigin::Custom).then_some(name.as_str()))
+    }
+    /// Display label for the Skirmish map picker: built-in maps show their
+    /// bare original filename, while custom user maps are prefixed `[Custom] `.
+    pub fn display_label(&self, index: usize) -> Option<String> {
+        let name = self.names.get(index)?;
+        match self.origins.get(index).copied() {
+            Some(MapOrigin::Custom) => Some(format!("[Custom] {name}")),
+            _ => Some(name.clone()),
+        }
+    }
     pub fn default_index(&self) -> Option<usize> {
         self.names
             .iter()
@@ -371,13 +557,24 @@ impl Catalog {
     /// Read once; caller executes THESE owned bytes, never reopens a UI promise.
     pub fn resolve(&self, scripts: &Path, name: &str) -> Result<ResolvedMap, String> {
         basename(name)?;
-        if !self.names.iter().any(|n| n == name) {
+        let Some(index) = self.names.iter().position(|n| n == name) else {
             return Err("map is not in selected catalog".into());
-        }
-        let maps = maps_root(scripts)?;
-        let picker = child(&maps, "Multiplayer", true)?;
-        child(&picker, name, false)?;
-        let bytes = read_launch(&maps, name)?;
+        };
+        let bytes = match self.origins.get(index).copied() {
+            Some(MapOrigin::Custom) => {
+                let custom_dir = self
+                    .custom_dir
+                    .as_deref()
+                    .ok_or("custom map directory missing")?;
+                read_custom_launch(custom_dir, name)?
+            }
+            _ => {
+                let maps = maps_root(scripts)?;
+                let picker = child(&maps, "Multiplayer", true)?;
+                child(&picker, name, false)?;
+                read_launch(&maps, name)?
+            }
+        };
         let identity = if name == "empty.lua" && bytes.is_empty() {
             MapIdentity::LegacyEmpty
         } else {
@@ -825,5 +1022,190 @@ mod older_content_tests {
         );
         assert!(catalog.resolve_launch(&f.0, "older.lua").is_err());
         assert!(catalog.resolve_launch(&f.0, "../older.lua").is_err());
+    }
+}
+
+#[cfg(test)]
+mod custom_maps_tests {
+    use super::*;
+    use crate::executable::release::Release;
+
+    fn scripts_fixture() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("Maps/Multiplayer")).unwrap();
+        dir
+    }
+
+    fn add_builtin(root: &Path, name: &str, bytes: &[u8]) {
+        fs::write(root.join("Maps/Multiplayer").join(name), bytes).unwrap();
+        fs::write(root.join("Maps").join(name), bytes).unwrap();
+    }
+
+    #[test]
+    fn missing_custom_folder_is_gracefully_ignored() {
+        let scripts = scripts_fixture();
+        add_builtin(scripts.path(), "empty.lua", b"");
+        add_builtin(scripts.path(), "alpha.lua", b"-- builtin");
+        let user_data = tempfile::tempdir().unwrap();
+        let absent = custom_maps_dir(user_data.path());
+        assert!(!absent.exists());
+
+        let catalog =
+            Catalog::discover_with_custom(scripts.path(), Release::V1_4, Some(absent.as_path()))
+                .unwrap();
+        assert_eq!(catalog.names(), ["alpha.lua", "empty.lua"]);
+        assert_eq!(catalog.custom_names().count(), 0);
+        assert!(!absent.exists(), "custom maps scan must stay read-only");
+    }
+
+    #[test]
+    fn custom_maps_discover_sort_label_resolve_and_never_override_builtin() {
+        let scripts = scripts_fixture();
+        add_builtin(scripts.path(), "empty.lua", b"");
+        add_builtin(scripts.path(), "harbor.lua", b"-- builtin harbor");
+
+        let user_data = tempfile::tempdir().unwrap();
+        let custom = custom_maps_dir(user_data.path());
+        fs::create_dir(&custom).unwrap();
+        // Built-in collisions (exact and ASCII case-variant) must never override.
+        fs::write(custom.join("harbor.lua"), b"-- custom shadow").unwrap();
+        fs::write(custom.join("EMPTY.LUA"), b"-- custom empty shadow").unwrap();
+        // Valid custom maps in unsorted order.
+        fs::write(custom.join("zeta.lua"), b"-- zeta custom").unwrap();
+        fs::write(custom.join("Beta.lua"), b"-- beta custom").unwrap();
+        fs::write(custom.join("alpine.lua"), b"-- alpine custom").unwrap();
+
+        let catalog =
+            Catalog::discover_with_custom(scripts.path(), Release::V1_4, Some(custom.as_path()))
+                .unwrap();
+        assert_eq!(
+            catalog.names(),
+            [
+                "empty.lua",
+                "harbor.lua",
+                "alpine.lua",
+                "Beta.lua",
+                "zeta.lua",
+            ]
+        );
+        assert_eq!(catalog.origin(0), Some(MapOrigin::BuiltIn));
+        assert_eq!(catalog.origin(1), Some(MapOrigin::BuiltIn));
+        assert_eq!(catalog.origin(2), Some(MapOrigin::Custom));
+        assert_eq!(catalog.display_label(1).as_deref(), Some("harbor.lua"));
+        assert_eq!(
+            catalog.display_label(2).as_deref(),
+            Some("[Custom] alpine.lua")
+        );
+        assert_eq!(
+            catalog.display_label(3).as_deref(),
+            Some("[Custom] Beta.lua")
+        );
+        assert!(!catalog.is_custom("harbor.lua"));
+        assert!(catalog.is_custom("alpine.lua"));
+        assert_eq!(catalog.default_index(), Some(0));
+
+        // Built-in bytes stay intact; custom maps resolve their own bytes.
+        let builtin = catalog
+            .resolve_launch(scripts.path(), "harbor.lua")
+            .unwrap();
+        assert_eq!(builtin.bytes, b"-- builtin harbor");
+        let custom_resolved = catalog.resolve_launch(scripts.path(), "Beta.lua").unwrap();
+        assert_eq!(custom_resolved.bytes, b"-- beta custom");
+        assert_eq!(
+            custom_resolved.identity,
+            MapIdentity::Named {
+                basename: "Beta.lua".into(),
+                checksum: b"-- beta custom"
+                    .iter()
+                    .fold(0u32, |s, b| s.wrapping_add(u32::from(*b))),
+                source_len: b"-- beta custom".len() as u32,
+            }
+        );
+    }
+
+    #[test]
+    fn custom_maps_skip_invalid_files_subdirectories_oversized_and_symlinks() {
+        let scripts = scripts_fixture();
+        add_builtin(scripts.path(), "empty.lua", b"");
+
+        let user_data = tempfile::tempdir().unwrap();
+        let custom = custom_maps_dir(user_data.path());
+        fs::create_dir(&custom).unwrap();
+        fs::write(custom.join("valid.lua"), b"-- ok").unwrap();
+        fs::write(custom.join("readme.txt"), b"not lua").unwrap();
+        fs::write(custom.join("intromap.lua"), b"excluded").unwrap();
+        fs::write(custom.join("bad%.lua"), b"unsafe percent").unwrap();
+        fs::write(custom.join(".hidden.lua"), b"leading dot").unwrap();
+        fs::write(custom.join("CON.lua"), b"reserved").unwrap();
+        fs::create_dir(custom.join("nested.lua")).unwrap();
+        fs::write(custom.join("nested.lua/inside.lua"), b"never recursed").unwrap();
+        let oversized = custom.join("huge.lua");
+        fs::write(&oversized, b"").unwrap();
+        File::options()
+            .write(true)
+            .open(&oversized)
+            .unwrap()
+            .set_len(u64::from(MAX_SOURCE_LEN) + 1)
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(custom.join("valid.lua"), custom.join("linked.lua")).unwrap();
+        }
+
+        let catalog =
+            Catalog::discover_with_custom(scripts.path(), Release::V1_4, Some(custom.as_path()))
+                .unwrap();
+        assert_eq!(catalog.names(), ["empty.lua", "valid.lua"]);
+        assert_eq!(catalog.custom_names().collect::<Vec<_>>(), ["valid.lua"]);
+    }
+
+    #[test]
+    fn custom_maps_deduplicate_case_collisions_and_preserve_mp_mismatch_detection() {
+        let scripts = scripts_fixture();
+        add_builtin(scripts.path(), "empty.lua", b"");
+
+        let peer_a = tempfile::tempdir().unwrap();
+        let custom_a = custom_maps_dir(peer_a.path());
+        fs::create_dir(&custom_a).unwrap();
+        fs::write(custom_a.join("Arena.lua"), b"-- peer a map").unwrap();
+        fs::write(custom_a.join("arena.lua"), b"-- alt copy").unwrap();
+
+        let catalog_a =
+            Catalog::discover_with_custom(scripts.path(), Release::V1_4, Some(custom_a.as_path()))
+                .unwrap();
+        // On both case-sensitive and case-insensitive filesystems, only one entry appears.
+        let arena_matches: Vec<_> = catalog_a
+            .custom_names()
+            .filter(|n| n.eq_ignore_ascii_case("arena.lua"))
+            .collect();
+        assert_eq!(arena_matches.len(), 1);
+        let chosen = arena_matches[0];
+        let sum_a = local_checksum_with_custom(scripts.path(), Some(custom_a.as_path()), chosen)
+            .unwrap()
+            .expect("peer A has the custom map");
+
+        // Peer B without the custom map gets None from both standard and custom checksum checks.
+        assert_eq!(local_checksum(scripts.path(), chosen).unwrap(), None);
+        let peer_b = tempfile::tempdir().unwrap();
+        assert_eq!(
+            local_checksum_with_custom(
+                scripts.path(),
+                Some(custom_maps_dir(peer_b.path()).as_path()),
+                chosen
+            )
+            .unwrap(),
+            None
+        );
+
+        // Peer C with different contents for the same filename gets a different checksum.
+        let peer_c = tempfile::tempdir().unwrap();
+        let custom_c = custom_maps_dir(peer_c.path());
+        fs::create_dir(&custom_c).unwrap();
+        fs::write(custom_c.join(chosen), b"-- variant c").unwrap();
+        let sum_c = local_checksum_with_custom(scripts.path(), Some(custom_c.as_path()), chosen)
+            .unwrap()
+            .expect("peer C has its own copy");
+        assert_ne!(sum_a, sum_c);
     }
 }

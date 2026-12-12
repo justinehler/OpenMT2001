@@ -730,6 +730,7 @@ impl<'data> Session<'data> {
             dispatch,
             None,
             Some(&save),
+            None,
         )?;
         if session.catalog.selected_level().map(|level| level.id()) != Some(metadata[0]) {
             return Err("saved level differs from selected original level".into());

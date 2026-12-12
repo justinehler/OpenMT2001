@@ -15,20 +15,20 @@ use crate::{
 use openmt2001::render::{PreparedScene, Renderer};
 
 /// Logical 640x480 bounds of the main settings card.
-pub const PANEL_BOUNDS: [f32; 4] = [28., 16., 612., 464.];
+pub const PANEL_BOUNDS: [f32; 4] = [28., 12., 612., 464.];
 const ROW_LEFT: f32 = 40.;
 const ROW_RIGHT: f32 = 600.;
-const ROW_START_Y: f32 = 58.;
-const ROW_HEIGHT: f32 = 21.;
-const ROW_PITCH: f32 = 23.;
-const LEFT_ARROW_BOUNDS_X: [f32; 2] = [264., 286.];
-const VALUE_BOUNDS_X: [f32; 2] = [288., 458.];
+const ROW_START_Y: f32 = 50.;
+const ROW_HEIGHT: f32 = 19.;
+const ROW_PITCH: f32 = 21.;
+const LEFT_ARROW_BOUNDS_X: [f32; 2] = [280., 302.];
+const VALUE_BOUNDS_X: [f32; 2] = [304., 458.];
 const RIGHT_ARROW_BOUNDS_X: [f32; 2] = [460., 482.];
 const TAG_BOUNDS_X: [f32; 2] = [486., 596.];
 
-pub const RESET_ORIGINAL_BUTTON: [f32; 4] = [40., 386., 208., 412.];
-pub const PRESET_ENHANCED_BUTTON: [f32; 4] = [220., 386., 388., 412.];
-pub const CLOSE_BUTTON: [f32; 4] = [432., 386., 600., 412.];
+pub const RESET_ORIGINAL_BUTTON: [f32; 4] = [40., 390., 208., 414.];
+pub const PRESET_ENHANCED_BUTTON: [f32; 4] = [220., 390., 388., 414.];
+pub const CLOSE_BUTTON: [f32; 4] = [432., 390., 600., 414.];
 
 /// Ordered frame layout options; adding a new `FrameLayout` variant is a 1-line
 /// addition here and in `frame_layout_label`.
@@ -111,10 +111,12 @@ pub enum SettingRow {
     Fog,
     TextureOverrides,
     FpsOverlay,
+    TurboSpeed,
+    ModernCamera,
 }
 
 impl SettingRow {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::Preset,
         Self::WindowMode,
         Self::WindowSize,
@@ -129,6 +131,8 @@ impl SettingRow {
         Self::Fog,
         Self::TextureOverrides,
         Self::FpsOverlay,
+        Self::TurboSpeed,
+        Self::ModernCamera,
     ];
 
     pub fn index(self) -> usize {
@@ -155,15 +159,21 @@ impl SettingRow {
             Self::Fog => "Fog",
             Self::TextureOverrides => "Texture Overrides",
             Self::FpsOverlay => "FPS Overlay (F3)",
+            Self::TurboSpeed => "Turbo Speed (8x/16x)",
+            Self::ModernCamera => "Modern Camera (WASD/Mouse)",
         }
     }
 
     pub fn timing(self) -> ApplyTiming {
         match self {
             Self::Preset => ApplyTiming::Preset,
-            Self::WindowMode | Self::RenderScale | Self::PostAa | Self::Fog | Self::FpsOverlay => {
-                ApplyTiming::Live
-            }
+            Self::WindowMode
+            | Self::RenderScale
+            | Self::PostAa
+            | Self::Fog
+            | Self::FpsOverlay
+            | Self::TurboSpeed
+            | Self::ModernCamera => ApplyTiming::Live,
             Self::Anisotropy | Self::UiFilter | Self::DrawDistance => ApplyTiming::NextScene,
             Self::WindowSize
             | Self::FrameLayout
@@ -213,6 +223,8 @@ impl SettingRow {
             Self::Fog => bool_on_off(settings.fog).into(),
             Self::TextureOverrides => bool_on_off(settings.texture_overrides).into(),
             Self::FpsOverlay => bool_on_off(settings.show_fps_overlay).into(),
+            Self::TurboSpeed => bool_on_off(settings.turbo_speed).into(),
+            Self::ModernCamera => bool_on_off(settings.modern_camera).into(),
         }
     }
 
@@ -234,6 +246,8 @@ impl SettingRow {
             Self::Fog => current.fog != startup.fog,
             Self::TextureOverrides => current.texture_overrides != startup.texture_overrides,
             Self::FpsOverlay => current.show_fps_overlay != startup.show_fps_overlay,
+            Self::TurboSpeed => current.turbo_speed != startup.turbo_speed,
+            Self::ModernCamera => current.modern_camera != startup.modern_camera,
         }
     }
 }
@@ -283,6 +297,8 @@ pub struct LiveApply {
     pub draw_distance_scale: Option<f32>,
     pub fog: Option<bool>,
     pub show_fps_overlay: Option<bool>,
+    pub turbo_speed: Option<bool>,
+    pub modern_camera: Option<bool>,
     pub needs_restart: bool,
     pub needs_next_scene: bool,
 }
@@ -297,6 +313,8 @@ impl LiveApply {
             || self.draw_distance_scale.is_some()
             || self.fog.is_some()
             || self.show_fps_overlay.is_some()
+            || self.turbo_speed.is_some()
+            || self.modern_camera.is_some()
     }
 }
 
@@ -631,6 +649,14 @@ impl EngineSettingsUi {
             SettingRow::FpsOverlay => {
                 s.show_fps_overlay = !s.show_fps_overlay;
             }
+            SettingRow::TurboSpeed => {
+                s.turbo_speed = !s.turbo_speed;
+                s.preset = Preset::Custom;
+            }
+            SettingRow::ModernCamera => {
+                s.modern_camera = !s.modern_camera;
+                s.preset = Preset::Custom;
+            }
         }
         self.commit_change(&before, store, preset_changed)
     }
@@ -686,6 +712,10 @@ impl EngineSettingsUi {
             fog: (preset_reset || after.fog != before.fog).then_some(after.fog),
             show_fps_overlay: (after.show_fps_overlay != before.show_fps_overlay)
                 .then_some(after.show_fps_overlay),
+            turbo_speed: (preset_reset || after.turbo_speed != before.turbo_speed)
+                .then_some(after.turbo_speed),
+            modern_camera: (preset_reset || after.modern_camera != before.modern_camera)
+                .then_some(after.modern_camera),
             needs_restart: self.needs_restart(),
             needs_next_scene: self.needs_next_scene(),
         }
@@ -740,10 +770,10 @@ impl EngineSettingsUi {
         draw_border(&mut art, PANEL_BOUNDS, 0xff435f84);
         // Header bar gradient.
         art.rect(
-            [pl + 1., pt + 1., pr - 1., pt + 36.],
+            [pl + 1., pt + 1., pr - 1., pt + 33.],
             [0xff5c1594, 0xff5c1594, 0xff290a4d, 0xff290a4d],
         );
-        art.rect([pl + 1., pt + 36., pr - 1., pt + 37.], [0xff6d44a8; 4]);
+        art.rect([pl + 1., pt + 33., pr - 1., pt + 34.], [0xff6d44a8; 4]);
 
         let mut title = fonts.title.to_vec();
         let mut body = fonts.body.to_vec();
@@ -753,14 +783,14 @@ impl EngineSettingsUi {
             &mut title,
             fonts.title_tab,
             "Engine Settings",
-            [pl + 12., pt + 2., pl + 310., pt + 34.],
+            [pl + 12., pt + 2., pl + 310., pt + 32.],
             0xffffffff,
         )?;
         draw_ascii_style9(
             &mut small,
             fonts.small_tab,
             "F10: Panel   |   F3: FPS HUD",
-            [pr - 220., pt + 8., pr - 12., pt + 30.],
+            [pr - 220., pt + 7., pr - 12., pt + 27.],
             0xffd4c2f5,
         )?;
 
@@ -1086,12 +1116,13 @@ mod tests {
         assert!(ui.visible());
         assert_eq!(ui.selected, 0);
 
-        // Wrapping upward from 0 lands on the last row (FpsOverlay).
+        // Wrapping upward from 0 lands on the last row (ModernCamera).
         ui.handle_key(KeyAction::Up, &store);
         assert_eq!(ui.selected, SettingRow::ALL.len() - 1);
+        assert_eq!(SettingRow::ALL.len(), 16);
         assert_eq!(
             SettingRow::from_index(ui.selected),
-            Some(SettingRow::FpsOverlay)
+            Some(SettingRow::ModernCamera)
         );
         // Wrapping downward returns to 0.
         ui.handle_key(KeyAction::Down, &store);
@@ -1112,6 +1143,8 @@ mod tests {
             (SettingRow::Fog, 2),
             (SettingRow::TextureOverrides, 2),
             (SettingRow::FpsOverlay, 2),
+            (SettingRow::TurboSpeed, 2),
+            (SettingRow::ModernCamera, 2),
         ] {
             ui.settings = RenderSettings::original();
             ui.selected = row.index();
@@ -1273,10 +1306,82 @@ mod tests {
         assert!(!surfaces.is_empty());
         assert!(!surfaces[0].vertices.is_empty());
         assert!(surfaces[1..].iter().any(|s| !s.vertices.is_empty()));
-        // Last row bottom stays cleanly above action buttons.
+        // Header stays cleanly above row 0, rows never overlap, and last row stays above buttons.
+        let first_row = EngineSettingsUi::row_bounds(0);
+        assert!(PANEL_BOUNDS[1] + 34. < first_row[1]);
+        for index in 1..SettingRow::ALL.len() {
+            let prev = EngineSettingsUi::row_bounds(index - 1);
+            let curr = EngineSettingsUi::row_bounds(index);
+            assert!(prev[3] < curr[1], "row {index} overlaps previous row");
+        }
         let last_row = EngineSettingsUi::row_bounds(SettingRow::ALL.len() - 1);
         assert!(last_row[3] < RESET_ORIGINAL_BUTTON[1]);
         const { assert!(CLOSE_BUTTON[3] < 418.) };
+        const { assert!(456. < PANEL_BOUNDS[3]) };
+    }
+
+    #[test]
+    fn turbo_speed_and_modern_camera_toggles_persist_and_live_apply() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-ui-turbo-camera");
+        let path = scratch.0.join("config.json");
+        let store = shared_store(&path);
+        let mut ui = EngineSettingsUi::new(RenderSettings::original(), RenderSettings::original());
+        ui.open();
+
+        assert_eq!(SettingRow::TurboSpeed.timing(), ApplyTiming::Live);
+        assert_eq!(SettingRow::ModernCamera.timing(), ApplyTiming::Live);
+        assert_eq!(SettingRow::TurboSpeed.display_value(&ui.settings), "Off");
+        assert_eq!(SettingRow::ModernCamera.display_value(&ui.settings), "Off");
+
+        // Toggle Turbo Speed via mouse click on the F10 row right stepper.
+        let turbo_row = SettingRow::TurboSpeed.index();
+        ui.pointer(Some(center(EngineSettingsUi::row_right_arrow_bounds(
+            turbo_row,
+        ))));
+        ui.mouse_left(true, &store);
+        let turbo_on = ui.mouse_left(false, &store);
+        assert!(ui.settings.turbo_speed);
+        assert_eq!(SettingRow::TurboSpeed.display_value(&ui.settings), "On");
+        assert_eq!(turbo_on.turbo_speed, Some(true));
+        assert!(turbo_on.has_live_change());
+        assert!(!turbo_on.needs_restart);
+        assert!(!turbo_on.needs_next_scene);
+        assert!(storage::load(&scratch.0, &path).unwrap().turbo_speed);
+
+        // Toggle Modern Camera via keyboard confirmation in F10.
+        ui.selected = SettingRow::ModernCamera.index();
+        let cam_on = ui.handle_key(KeyAction::Confirm, &store);
+        assert!(ui.settings.modern_camera);
+        assert_eq!(SettingRow::ModernCamera.display_value(&ui.settings), "On");
+        assert_eq!(cam_on.modern_camera, Some(true));
+        assert!(cam_on.has_live_change());
+        assert!(!cam_on.needs_restart);
+        assert!(!cam_on.needs_next_scene);
+        let reloaded = storage::load(&scratch.0, &path).unwrap();
+        assert!(reloaded.turbo_speed);
+        assert!(reloaded.modern_camera);
+
+        // Toggle both back off and verify immediate persistence + live apply.
+        let cam_off = ui.cycle_row(SettingRow::ModernCamera, -1, &store);
+        assert_eq!(cam_off.modern_camera, Some(false));
+        assert!(!ui.settings.modern_camera);
+        let turbo_off = ui.cycle_row(SettingRow::TurboSpeed, -1, &store);
+        assert_eq!(turbo_off.turbo_speed, Some(false));
+        assert!(!ui.settings.turbo_speed);
+        let reloaded = storage::load(&scratch.0, &path).unwrap();
+        assert!(!reloaded.turbo_speed);
+        assert!(!reloaded.modern_camera);
+
+        // Re-enable both, then Reset: Original emits live-apply false for both and persists.
+        ui.cycle_row(SettingRow::TurboSpeed, 1, &store);
+        ui.cycle_row(SettingRow::ModernCamera, 1, &store);
+        assert!(ui.settings.turbo_speed && ui.settings.modern_camera);
+        let reset = ui.reset_to_original(&store);
+        assert!(!ui.settings.turbo_speed && !ui.settings.modern_camera);
+        assert_eq!(reset.turbo_speed, Some(false));
+        assert_eq!(reset.modern_camera, Some(false));
+        let reloaded = storage::load(&scratch.0, &path).unwrap();
+        assert!(!reloaded.turbo_speed && !reloaded.modern_camera);
     }
 
     #[test]
