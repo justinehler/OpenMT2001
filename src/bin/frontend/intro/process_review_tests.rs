@@ -20,7 +20,7 @@ fn audio_scene(inputs: &SceneInputs) -> Scene {
         )
         .unwrap();
     drop(session);
-    loaded.scene
+    loaded.into_full_scene()
 }
 fn audio_products(
     inputs: &SceneInputs,

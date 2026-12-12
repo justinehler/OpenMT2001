@@ -781,7 +781,7 @@ fn developed_2010_menu_load() {
             route,
         );
         let loaded = running.loaded.as_ref().unwrap();
-        assert!(!loaded.scene.inspection_buildings.is_empty());
+        assert!(!loaded.full_scene().inspection_buildings.is_empty());
         assert_eq!(loaded.music_era, Some(8));
         let custody = running.finish().unwrap();
         owner.borrow_mut().return_custody(custody).unwrap();
