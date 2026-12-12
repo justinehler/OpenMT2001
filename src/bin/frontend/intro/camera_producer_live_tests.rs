@@ -491,7 +491,7 @@ fn linked_hit(
     assets: &crate::selection::Assets,
 ) -> crate::selection::Hit {
     let (index, b) = loaded
-        .scene
+        .full_scene()
         .inspection_buildings
         .iter()
         .enumerate()
@@ -557,11 +557,12 @@ fn shared_ui_scene_locator_adjustment_hyperlink_tutorial_and_navigator_keep_save
             let hit = linked_hit(&loaded, &assets);
             // Poison every former Scene numeric operand. The actual UI identity
             // helper still produces a valid key; admitted live words remain finite.
-            let display = &mut loaded.scene.inspection_buildings[hit.building.unwrap()];
+            let display = &mut loaded.full_scene_mut().inspection_buildings[hit.building.unwrap()];
             display.translation = [f32::NAN; 3];
             display.camera_entrance = Some([f32::NAN; 3]);
             display.kind = u8::MAX;
-            let expected = camera_producer::identity_for_hit(&loaded.scene, &assets, hit).unwrap();
+            let expected =
+                camera_producer::identity_for_hit(loaded.full_scene(), &assets, hit).unwrap();
             assert!(expected.business_slot.is_some());
             let epoch = session.world.topology.epoch();
             let (publisher, reader) = crate::save_menu::camera_source::channel(epoch);
@@ -823,8 +824,9 @@ fn actual_worker_pending_selection_precedes_focus_due_frame_and_mode13_save() {
     let mut parked = Some(camera_producer::new_process_owner().unwrap());
     let mut run = start_source_worker(Arc::clone(&inputs), &mut parked, true);
     let hit = linked_hit(run.loaded.as_ref().unwrap(), &assets);
-    let key = camera_producer::identity_for_hit(&run.loaded.as_ref().unwrap().scene, &assets, hit)
-        .unwrap();
+    let key =
+        camera_producer::identity_for_hit(run.loaded.as_ref().unwrap().full_scene(), &assets, hit)
+            .unwrap();
     let epoch = run.loaded.as_ref().unwrap().camera_epoch.unwrap();
     let committed = std::rc::Rc::new(std::cell::Cell::new(false));
     let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -962,8 +964,9 @@ fn actual_worker_selection_stale_preflight_cancel_retire_and_new_world_preserve_
     let mut parked = Some(camera_producer::new_process_owner().unwrap());
     let mut run = start_source_worker(Arc::clone(&inputs), &mut parked, false);
     let hit = linked_hit(run.loaded.as_ref().unwrap(), &assets);
-    let key = camera_producer::identity_for_hit(&run.loaded.as_ref().unwrap().scene, &assets, hit)
-        .unwrap();
+    let key =
+        camera_producer::identity_for_hit(run.loaded.as_ref().unwrap().full_scene(), &assets, hit)
+            .unwrap();
     let epoch = run.loaded.as_ref().unwrap().camera_epoch.unwrap();
     let (reply, opened) = mpsc::channel();
     run.sender
@@ -2019,7 +2022,7 @@ fn actual_status_camera_suffix_survives_delayed_refresh_rejection_and_warm_commi
             let sender = run.sender.as_ref().unwrap().clone();
             let mut view = Inspection::camera_refresh_test_fixture(
                 &inputs,
-                run.loaded.as_ref().unwrap().scene.clone(),
+                run.loaded.as_ref().unwrap().full_scene().clone(),
                 &navigation,
             );
             view._fresh_session = Some(sender.clone());
@@ -2155,7 +2158,7 @@ fn actual_status_camera_suffix_survives_delayed_refresh_rejection_and_warm_commi
             // pending suffix and seen cursor for the subsequent successful commit.
             let mut next = Inspection::camera_refresh_test_fixture(
                 &inputs,
-                snapshot.scene.clone(),
+                snapshot.full_scene().clone(),
                 &navigation,
             );
             next._fresh_session = view._fresh_session.clone();

@@ -89,7 +89,7 @@ fn pick_block(
             && hit(origin, b.center, b.size, point)
     })
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Owner {
     colour: u32,
     remaining: i32,

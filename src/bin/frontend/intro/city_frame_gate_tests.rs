@@ -240,7 +240,7 @@ impl City {
         let (camera, _) = fresh_city_camera();
         let saved_viewpoint = loaded.saved_viewpoint.map(|(camera, _)| camera);
         let camera = saved_viewpoint.unwrap_or(camera);
-        let mut scene = loaded.scene;
+        let mut scene = loaded.scene.into_full();
         scene.world_size = world_size;
         scene
             .apply_water_options(graphics.water_effects, graphics.detail)

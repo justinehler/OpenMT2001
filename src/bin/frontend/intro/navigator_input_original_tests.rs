@@ -156,7 +156,7 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
             let publisher = loaded.camera_publisher.take().unwrap();
             let mut view = Inspection::camera_refresh_test_fixture(
                 &fixture_inputs,
-                loaded.scene,
+                loaded.scene.into_full(),
                 &intro.assets.navigation,
             );
             // The shared CPU fixture deliberately installs no decoder. End

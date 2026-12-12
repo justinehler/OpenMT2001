@@ -16,7 +16,7 @@ mod city_panel_order;
 #[path = "draw/inspection.rs"]
 mod inspection;
 #[path = "draw/loading.rs"]
-mod loading;
+pub(super) mod loading;
 #[path = "draw/planning.rs"]
 mod planning;
 #[path = "draw/selection.rs"]
