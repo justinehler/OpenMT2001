@@ -51,6 +51,22 @@ fn menu_light_click(
     )
 }
 
+/// Vertical scroll direction for menu and inspection wheel input. Horizontal
+/// or non-finite wheel deltas produce no step (`0.0_f32.signum()` is `+1.0`).
+fn scroll_step(delta: MouseScrollDelta) -> Option<i32> {
+    let y = match delta {
+        MouseScrollDelta::LineDelta(_, y) => f64::from(y),
+        MouseScrollDelta::PixelDelta(p) => p.y,
+    };
+    if y == 0. || !y.is_finite() {
+        None
+    } else if y > 0. {
+        Some(-1)
+    } else {
+        Some(1)
+    }
+}
+
 /// Menu coordinates in the presented 640x480 frame. Positions in the black
 /// bars or outside the window map outside 0..640 x 0..480, as they always have
 /// at 4:3, so held drags keep their existing behaviour.
@@ -930,12 +946,8 @@ impl App {
                     return;
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
-                    let y = match delta {
-                        winit::event::MouseScrollDelta::LineDelta(_, y) => *y as f64,
-                        winit::event::MouseScrollDelta::PixelDelta(p) => p.y,
-                    };
-                    if y != 0. {
-                        intro.inspection_scroll(if y > 0. { -1 } else { 1 });
+                    if let Some(step) = scroll_step(*delta) {
+                        intro.inspection_scroll(step);
                     }
                     return;
                 }
@@ -1063,14 +1075,11 @@ impl App {
                 .held_skip
                 .button(MouseButton::Right, state == ElementState::Pressed),
             WindowEvent::MouseWheel { delta, .. } => {
-                if let Some(intro) = &mut self.intro
+                if let Some(step) = scroll_step(delta)
+                    && let Some(intro) = &mut self.intro
                     && let Some(menu) = &mut intro.menu
                 {
-                    let y = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => y,
-                        MouseScrollDelta::PixelDelta(p) => p.y as f32 / 20.,
-                    };
-                    menu.scroll(-y.signum() as i32);
+                    menu.scroll(step);
                 }
             }
             WindowEvent::Resized(size) => {
@@ -2256,6 +2265,48 @@ mod argument_tests {
                 env!("CARGO_PKG_VERSION"),
                 openmt_frontend::build_info::COMMIT
             )
+        );
+    }
+
+    #[test]
+    fn horizontal_and_non_finite_wheel_deltas_produce_no_scroll_step() {
+        use winit::dpi::PhysicalPosition;
+        assert_eq!(scroll_step(MouseScrollDelta::LineDelta(3.0, 0.0)), None);
+        assert_eq!(scroll_step(MouseScrollDelta::LineDelta(-2.0, -0.0)), None);
+        assert_eq!(
+            scroll_step(MouseScrollDelta::LineDelta(0.0, f32::NAN)),
+            None
+        );
+        assert_eq!(
+            scroll_step(MouseScrollDelta::LineDelta(0.0, f32::INFINITY)),
+            None
+        );
+        assert_eq!(
+            scroll_step(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
+                15.0, 0.0
+            ))),
+            None
+        );
+        assert_eq!(
+            scroll_step(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
+                0.0,
+                f64::NEG_INFINITY
+            ))),
+            None
+        );
+        assert_eq!(scroll_step(MouseScrollDelta::LineDelta(0.0, 1.0)), Some(-1));
+        assert_eq!(scroll_step(MouseScrollDelta::LineDelta(0.0, -1.0)), Some(1));
+        assert_eq!(
+            scroll_step(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
+                0.0, 20.0
+            ))),
+            Some(-1)
+        );
+        assert_eq!(
+            scroll_step(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
+                0.0, -20.0
+            ))),
+            Some(1)
         );
     }
 }

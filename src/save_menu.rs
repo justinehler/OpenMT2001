@@ -93,8 +93,12 @@ pub fn matching_legacy_paths(
     };
     let mut paths = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|e| format!("List legacy V2 saves: {e}"))?;
-        if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+        // One entry the system will not describe never hides the others.
+        let Ok(entry) = entry else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_file() {
             continue;
         }
         let path = entry.path();
@@ -307,10 +311,13 @@ pub fn list_slots(profile_root: &Path) -> Result<Vec<Slot>, String> {
     for entry in fs::read_dir(&canonical)
         .map_err(|e| format!("List V2 saves: {}", crate::stall::name_file(&canonical, e)))?
     {
-        let entry = entry
-            .map_err(|e| format!("List V2 saves: {}", crate::stall::name_file(&canonical, e)))?;
+        // One entry the system will not describe never hides the others.
+        let Ok(entry) = entry else { continue };
         // Refuse links and subdirectories, including links into original inputs.
-        if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_file() {
             continue;
         }
         let path = entry.path();
