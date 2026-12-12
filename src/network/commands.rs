@@ -462,6 +462,12 @@ pub enum Gameplay {
         binding: SessionBinding,
         connection: Connection,
     },
+    /// Authority only: a reconnecting player or read-only spectator was admitted
+    /// during play and awaits a clean tick-boundary deterministic world snapshot.
+    SnapshotNeeded {
+        binding: SessionBinding,
+        connection: Connection,
+    },
 }
 
 /// Read-only target records borrowed from the actual Session, including when
@@ -707,6 +713,7 @@ pub struct Adapter {
     pub late_notice: super::synchronization::sample::Dialogs,
     binding: SessionBinding,
     host: bool,
+    spectator: bool,
     promotion: bool,
     local_peer: u8,
     authority: u8,
@@ -721,8 +728,15 @@ pub struct Adapter {
     received_messages: std::collections::VecDeque<crate::player_messages::Packet>,
     /// Peers whose connection ended; each is removed once.
     departed: [bool; SLOTS],
+    /// Tick when each disconnected peer was first observed for reconnect grace.
+    departed_tick: [Option<u32>; SLOTS],
+    /// How many ticks to hold a disconnected player's seat before eliminating it.
+    /// Zero preserves immediate elimination on departure.
+    reconnect_grace_ticks: u32,
     /// Departed peers whose players still await their status and removal.
     departures: std::collections::VecDeque<u8>,
+    /// Reconnecting players or spectators awaiting a clean-tick world snapshot.
+    pending_snapshots: std::collections::VecDeque<Connection>,
     #[cfg(feature = "lua4")]
     pending_departure: Option<PendingDeparture>,
     /// This peer's own requests the authority dropped, whose producers' local
@@ -770,6 +784,7 @@ impl Adapter {
             late_notice: Default::default(),
             binding,
             host,
+            spectator: false,
             promotion: false,
             local_peer,
             authority,
@@ -783,7 +798,47 @@ impl Adapter {
             pending_local: Default::default(),
             received_messages: Default::default(),
             departed: [false; SLOTS],
+            departed_tick: [None; SLOTS],
+            reconnect_grace_ticks: 0,
             departures: Default::default(),
+            pending_snapshots: Default::default(),
+            #[cfg(feature = "lua4")]
+            pending_departure: None,
+            dropped: Default::default(),
+        })
+    }
+    /// Construct a lockstep adapter for a reconnected player or read-only
+    /// spectator from the authority's `SnapshotHeader`.
+    pub fn from_snapshot(
+        binding: SessionBinding,
+        header: &super::snapshot_transfer::SnapshotHeader,
+    ) -> Result<Self> {
+        header.validate()?;
+        let spectator = super::is_spectator_slot(header.slot);
+        Ok(Self {
+            #[cfg(feature = "lua4")]
+            ready: Default::default(),
+            late_notice: Default::default(),
+            binding,
+            host: false,
+            spectator,
+            promotion: false,
+            local_peer: header.slot,
+            authority: header.authority,
+            owners: header.owners.clone(),
+            next_request: header.next_request,
+            requests: [None; SLOTS],
+            next_commit: header.next_commit,
+            next_enqueued: header.next_commit,
+            deadline: header.deadline,
+            inherited_deadline: None,
+            pending_local: Default::default(),
+            received_messages: Default::default(),
+            departed: [false; SLOTS],
+            departed_tick: [None; SLOTS],
+            reconnect_grace_ticks: 0,
+            departures: Default::default(),
+            pending_snapshots: Default::default(),
             #[cfg(feature = "lua4")]
             pending_departure: None,
             dropped: Default::default(),
@@ -795,8 +850,90 @@ impl Adapter {
     pub fn is_host(&self) -> bool {
         self.host
     }
+    pub fn is_spectator(&self) -> bool {
+        self.spectator
+    }
     pub fn authority_peer(&self) -> u8 {
         self.authority
+    }
+    pub fn next_commit(&self) -> u64 {
+        self.next_commit
+    }
+    pub fn next_enqueued(&self) -> u64 {
+        self.next_enqueued
+    }
+    /// Hold disconnected players' seats for `ticks` before eliminating them so
+    /// they can reconnect mid-match. Zero eliminates immediately (default).
+    pub fn set_reconnect_grace_ticks(&mut self, ticks: u32) {
+        self.reconnect_grace_ticks = ticks;
+    }
+    /// True while a reconnecting player or spectator is waiting for a snapshot
+    /// at the current clean tick boundary.
+    pub fn has_pending_snapshots(&self) -> bool {
+        !self.pending_snapshots.is_empty()
+    }
+    /// Next peer awaiting a clean-tick-boundary world snapshot.
+    pub fn next_snapshot_request(&self) -> Option<Connection> {
+        self.pending_snapshots.front().copied()
+    }
+    /// Deliver a deterministic world snapshot captured at clean tick boundary
+    /// `tick` to `connection`, queueing it on the ordered gameplay stream before
+    /// any subsequent commits or deadlines.
+    pub fn deliver_snapshot(
+        &mut self,
+        worker: &super::lobby::worker::Handle,
+        connection: Connection,
+        tick: u32,
+        lobby: super::lobby::Snapshot,
+        bytes: Vec<u8>,
+    ) -> std::result::Result<(), String> {
+        if !self.host {
+            return Err(Error::Peer.to_string());
+        }
+        worker.validate_binding(self.binding)?;
+        if bytes.len() > super::snapshot_transfer::MAX_SNAPSHOT_BYTES {
+            return Err(Error::Oversized.to_string());
+        }
+        let slot = connection.slot();
+        let next_request = if connection.is_spectator() {
+            0
+        } else {
+            let idx = usize::from(slot);
+            if idx >= SLOTS {
+                return Err(Error::Peer.to_string());
+            }
+            self.departed[idx] = false;
+            self.departed_tick[idx] = None;
+            self.departures.retain(|&peer| peer != slot);
+            self.requests[idx].map_or(0, |last| last.saturating_add(1))
+        };
+        let header = super::snapshot_transfer::SnapshotHeader {
+            slot,
+            authority: self.authority,
+            tick,
+            next_commit: self.next_commit,
+            deadline: self.deadline,
+            next_request,
+            total_bytes: bytes.len() as u32,
+            sha256: super::snapshot_transfer::sha256(&bytes),
+            lobby,
+            owners: self.owners.clone(),
+        };
+        header.validate().map_err(|e| e.to_string())?;
+        self.pending_snapshots
+            .retain(|&pending| pending != connection);
+        worker.send_snapshot(self.binding, connection, header, bytes)
+    }
+    /// Refuse a pending snapshot request (e.g., if the match just ended) and
+    /// drop the waiting link cleanly without disrupting active players.
+    pub fn reject_snapshot(
+        &mut self,
+        worker: &super::lobby::worker::Handle,
+        connection: Connection,
+    ) -> std::result::Result<(), String> {
+        self.pending_snapshots
+            .retain(|&pending| pending != connection);
+        worker.reject_connection(connection)
     }
     /// Consume the ordered handoff after all preceding client frames applied.
     pub fn take_promotion(&mut self) -> bool {
@@ -861,6 +998,9 @@ impl Adapter {
         controls.network_override = self.host;
     }
     fn authorize(&self, peer: u8, request: &Request) -> Result<()> {
+        if super::is_spectator_slot(peer) || usize::from(peer) >= SLOTS {
+            return Err(Error::Peer);
+        }
         if request.is_auction() {
             return self.authorize_auction(peer, request);
         }
@@ -937,6 +1077,9 @@ impl Adapter {
         if self.pending_departure.is_some() {
             return Err(Error::Phase);
         }
+        if !self.pending_snapshots.is_empty() {
+            return Err(Error::Phase);
+        }
         // 451720 adds authority Total+25 and any announcement delay once.
         // Flag-zero auction actions retain zero, the native immediate sentinel.
         let due = request.command_due(tick)?;
@@ -964,6 +1107,9 @@ impl Adapter {
     ) -> Result<Message> {
         if ingress.binding != self.binding {
             return Err(Error::World);
+        }
+        if super::is_spectator_slot(ingress.connection.slot()) {
+            return Err(Error::Peer);
         }
         owner.validate_connection(self.binding, ingress.connection, !self.host)?;
         match ingress.message {
@@ -1067,6 +1213,9 @@ impl Adapter {
         packet: &crate::player_messages::Packet,
     ) -> std::result::Result<(), String> {
         use crate::player_messages::Route;
+        if self.spectator {
+            return Err(Error::Peer.to_string());
+        }
         match route {
             Route::NetworkSend if !self.host => {
                 worker.send_gameplay(self.binding, None, Message::PlayerMessage(*packet))
@@ -1130,9 +1279,19 @@ impl Adapter {
         }
         worker.validate_binding(self.binding)?;
         let binding = self.binding;
-        self.remove_departed_try_with(players, queue, categories, tick, |message| {
-            worker.try_send_gameplay(binding, None, message)
-        })
+        let mut eliminated = Vec::new();
+        self.remove_departed_try_with(
+            players,
+            queue,
+            categories,
+            tick,
+            |message| worker.try_send_gameplay(binding, None, message),
+            &mut eliminated,
+        )?;
+        for peer in eliminated {
+            let _ = worker.mark_seat_eliminated(binding, peer);
+        }
+        Ok(())
     }
     #[cfg(all(test, feature = "lua4"))]
     fn remove_departed_with(
@@ -1143,15 +1302,33 @@ impl Adapter {
         tick: u32,
         mut publish: impl FnMut(Message) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
-        self.remove_departed_try_with(players, queue, categories, tick, |message| {
-            publish(message).map(|()| true)
-        })
+        let mut eliminated = Vec::new();
+        self.remove_departed_try_with(
+            players,
+            queue,
+            categories,
+            tick,
+            |message| publish(message).map(|()| true),
+            &mut eliminated,
+        )
     }
     /// Pause simulation while an unpublished pair holds its original due tick.
     /// Receive-time dispatch must still finish a retained late command first.
     #[cfg(feature = "lua4")]
     pub fn publication_blocked(&self) -> bool {
         self.pending_departure.is_some() && self.ready.is_empty()
+    }
+    fn has_due_departures(&self, tick: u32) -> bool {
+        if self.departures.is_empty() {
+            return false;
+        }
+        if self.reconnect_grace_ticks == 0 {
+            return true;
+        }
+        self.departures.iter().any(|&peer| {
+            self.departed_tick[usize::from(peer)]
+                .is_some_and(|since| tick.saturating_sub(since) >= self.reconnect_grace_ticks)
+        })
     }
     #[cfg(feature = "lua4")]
     fn remove_departed_try_with(
@@ -1161,16 +1338,37 @@ impl Adapter {
         categories: &mut [[u8; 0x17c]; 52],
         tick: u32,
         mut publish: impl FnMut(Message) -> std::result::Result<bool, String>,
+        eliminated: &mut Vec<u8>,
     ) -> std::result::Result<(), String> {
+        if self.reconnect_grace_ticks > 0 {
+            for &peer in &self.departures {
+                self.departed_tick[usize::from(peer)].get_or_insert(tick);
+            }
+        }
         while let Some(&peer) = self.departures.front() {
             if !self.ready.is_empty() {
                 return Ok(());
             }
             if self.pending_departure.is_some() {
-                if !self.publish_departure(queue, categories, tick, &mut publish)? {
+                if !self.publish_departure(queue, categories, tick, &mut publish, eliminated)? {
                     return Ok(());
                 }
                 continue;
+            }
+            if self.reconnect_grace_ticks > 0 {
+                if let Some(pos) = self.departures.iter().position(|&candidate| {
+                    self.departed_tick[usize::from(candidate)].is_some_and(|since| {
+                        tick.saturating_sub(since) >= self.reconnect_grace_ticks
+                    })
+                }) {
+                    if pos > 0 {
+                        let due_peer = self.departures.remove(pos).unwrap();
+                        self.departures.push_front(due_peer);
+                        continue;
+                    }
+                } else {
+                    return Ok(());
+                }
             }
             // Commands queued behind the inherited ceiling already hold lower
             // serials: they commit first, at the next maintenance (0x450430).
@@ -1188,6 +1386,7 @@ impl Adapter {
             });
             let Some(player) = player else {
                 self.departures.pop_front();
+                self.departed_tick[usize::from(peer)] = None;
                 continue;
             };
             // Reserve the entire pair before changing any counters. Its due
@@ -1224,7 +1423,7 @@ impl Adapter {
             self.next_request = next_request;
             self.next_commit = next_commit;
             self.requests[usize::from(self.local_peer)] = Some(next_request - 1);
-            if !self.publish_departure(queue, categories, tick, &mut publish)? {
+            if !self.publish_departure(queue, categories, tick, &mut publish, eliminated)? {
                 return Ok(());
             }
         }
@@ -1237,6 +1436,7 @@ impl Adapter {
         categories: &mut [[u8; 0x17c]; 52],
         tick: u32,
         mut publish: impl FnMut(Message) -> std::result::Result<bool, String>,
+        eliminated: &mut Vec<u8>,
     ) -> std::result::Result<bool, String> {
         while let Some(pending) = &self.pending_departure {
             let commit = pending.commits[pending.published].clone();
@@ -1260,7 +1460,10 @@ impl Adapter {
                 pending.enqueued = false;
                 if pending.published == pending.commits.len() {
                     self.pending_departure = None;
-                    self.departures.pop_front();
+                    if let Some(peer) = self.departures.pop_front() {
+                        self.departed_tick[usize::from(peer)] = None;
+                        eliminated.push(peer);
+                    }
                 }
             }
         }
@@ -1274,6 +1477,9 @@ impl Adapter {
         }
         #[cfg(feature = "lua4")]
         if self.pending_departure.is_some() {
+            return Err(Error::Phase);
+        }
+        if !self.pending_snapshots.is_empty() {
             return Err(Error::Phase);
         }
         // 481680 tests unsigned Total >= the published ceiling, independently
@@ -1460,6 +1666,9 @@ impl Adapter {
     }
     #[cfg(feature = "lua4")]
     fn authorize_local(&self, request: &Request, completion: bool) -> Result<()> {
+        if self.spectator {
+            return Err(Error::Peer);
+        }
         if !completion {
             return self.authorize(self.local_peer, request);
         }
@@ -1562,12 +1771,25 @@ impl Adapter {
         // or deadlines onto the same ordered stream. These commits already
         // have their due ticks; retrying does not stamp a received decision.
         let binding = self.binding;
-        if !self.publish_departure(queue, categories, tick, |message| {
-            worker.try_send_gameplay(binding, None, message)
-        })? {
+        let mut eliminated = Vec::new();
+        if !self.publish_departure(
+            queue,
+            categories,
+            tick,
+            |message| worker.try_send_gameplay(binding, None, message),
+            &mut eliminated,
+        )? {
             return Ok(());
         }
+        for peer in eliminated {
+            let _ = worker.mark_seat_eliminated(binding, peer);
+        }
         if !self.ready.is_empty() {
+            return Ok(());
+        }
+        // Hold this clean tick boundary while a reconnecting player or
+        // spectator awaits a deterministic world snapshot.
+        if self.host && !self.pending_snapshots.is_empty() {
             return Ok(());
         }
         // A promoted client may inherit a ceiling farther ahead than its own
@@ -1641,6 +1863,29 @@ impl Adapter {
                 } => {
                     self.lose(binding, connection).map_err(|e| e.to_string())?;
                     continue;
+                }
+                Gameplay::SnapshotNeeded {
+                    binding,
+                    connection,
+                } => {
+                    if binding != self.binding || !self.host {
+                        return Err(Error::World.to_string());
+                    }
+                    if !connection.is_spectator() {
+                        let slot = connection.slot();
+                        let idx = usize::from(slot);
+                        if idx < SLOTS {
+                            self.departed[idx] = false;
+                            self.departed_tick[idx] = None;
+                            self.departures.retain(|&peer| peer != slot);
+                        }
+                    }
+                    if !self.pending_snapshots.contains(&connection) {
+                        self.pending_snapshots.push_back(connection);
+                    }
+                    // Hold the clean tick boundary so the caller captures and
+                    // delivers the snapshot before any further commits/grants.
+                    return Ok(());
                 }
             };
             let rejection = self.rejection(&ingress);
@@ -1735,7 +1980,11 @@ impl Adapter {
         // This covers an authority that reaches its ceiling outside that test.
         // The Session must schedule any departure first, before a grant closes
         // the next window (notably at promotion's ceiling).
-        if self.is_host() && self.departures.is_empty() && tick >= self.deadline() {
+        if self.is_host()
+            && !self.has_due_departures(tick)
+            && self.pending_snapshots.is_empty()
+            && tick >= self.deadline()
+        {
             self.grant(worker, tick)?;
         }
         Ok(())

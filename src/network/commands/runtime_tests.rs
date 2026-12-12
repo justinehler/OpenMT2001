@@ -2313,6 +2313,9 @@ mod outcome_tests;
 #[path = "peer_loss_tests.rs"]
 mod peer_loss_tests;
 
+#[path = "reconnect_spectator_tests.rs"]
+mod reconnect_spectator_tests;
+
 #[test]
 fn lifecycle_loopback_submits_remote_human_and_host_ai_without_rebroadcast() {
     use std::{

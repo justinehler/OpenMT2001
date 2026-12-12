@@ -33,6 +33,13 @@ impl Retained for Command {
                 Self::Gameplay(_, _, message) | Self::GameplayPeer(_, _, message) => {
                     size_of::<network::Message>() + message_heap(message)
                 }
+                Self::Snapshot(_, payload) => {
+                    size_of::<(
+                        network::Connection,
+                        network::snapshot_transfer::SnapshotHeader,
+                        Vec<u8>,
+                    )>() + payload.2.capacity()
+                }
                 _ => 0,
             }
     }

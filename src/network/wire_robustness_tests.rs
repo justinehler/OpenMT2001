@@ -38,6 +38,41 @@ fn corpus() -> Vec<Frame> {
         9,
     )
     .unwrap();
+    let mut two_row_snapshot = snapshot.clone();
+    two_row_snapshot
+        .request(
+            1,
+            lobby::Request::Join {
+                name: b"Guest 1".to_vec(),
+                token: 1,
+                release: crate::executable::release::Release::V1_4,
+            },
+        )
+        .unwrap();
+    let player_snap_header = snapshot_transfer::SnapshotHeader {
+        slot: 1,
+        authority: 0,
+        tick: 120,
+        next_commit: 42,
+        deadline: 125,
+        next_request: 7,
+        total_bytes: 4096,
+        sha256: [0xAB; 32],
+        lobby: two_row_snapshot.clone(),
+        owners: vec![Some(0), Some(1)],
+    };
+    let spectator_snap_header = snapshot_transfer::SnapshotHeader {
+        slot: SLOTS as u8,
+        authority: 0,
+        tick: 200,
+        next_commit: 99,
+        deadline: 225,
+        next_request: 0,
+        total_bytes: 0,
+        sha256: snapshot_transfer::sha256(&[]),
+        lobby: two_row_snapshot,
+        owners: vec![Some(0), Some(1)],
+    };
     let messages = vec![
         Message::Hello,
         Message::Probe,
@@ -115,11 +150,49 @@ fn corpus() -> Vec<Frame> {
             data: vec![],
             last: true,
         }),
+        Message::ReconnectToken {
+            slot: 5,
+            token: [0x5A; 16],
+        },
+        Message::ReconnectRequest {
+            slot: 5,
+            token: [0x5A; 16],
+            name: b"ReconnectPlayer".to_vec(),
+        },
+        Message::ReconnectRejected {
+            reason: snapshot_transfer::RejectReason::InvalidToken,
+        },
+        Message::ReconnectRejected {
+            reason: snapshot_transfer::RejectReason::SpectatorsFull,
+        },
+        Message::SpectatorHello {
+            name: b"Watcher".to_vec(),
+            release: crate::executable::release::Release::V1_4,
+        },
+        Message::SpectatorWelcome {
+            slot: SLOTS as u8,
+            playing: true,
+        },
+        Message::ReconnectSnapshot(Box::new(player_snap_header)),
+        Message::ReconnectSnapshot(Box::new(spectator_snap_header)),
+        Message::SnapshotChunk(snapshot_transfer::Chunk {
+            index: 0,
+            data: vec![0xA5; snapshot_transfer::CHUNK],
+            last: false,
+        }),
+        Message::SnapshotChunk(snapshot_transfer::Chunk {
+            index: 1,
+            data: vec![],
+            last: true,
+        }),
     ];
     messages
         .into_iter()
         .map(|message| Frame {
-            session: if matches!(message, Message::Hello | Message::Probe) {
+            session: if matches!(
+                message,
+                Message::Hello | Message::Probe | Message::SpectatorHello { .. }
+            ) {
                 [0; 16]
             } else {
                 [7; 16]
@@ -219,7 +292,7 @@ fn wire_robustness_fixed_seed_mutations_cover_nested_decoders() {
                 }
             }
             _ => {
-                bytes[6..8].copy_from_slice(&((random.next() % 36) as u16).to_le_bytes());
+                bytes[6..8].copy_from_slice(&((random.next() % 44) as u16).to_le_bytes());
             }
         }
         check(&bytes);
@@ -244,6 +317,15 @@ fn wire_robustness_wrong_direction_cannot_consume_sequence_or_change_world() {
                 deadline: u32::MAX,
             },
             Message::ResumeRejected { ahead: true },
+            Message::ReconnectToken {
+                slot: 1,
+                token: [0x11; 16],
+            },
+            Message::SnapshotChunk(snapshot_transfer::Chunk {
+                index: 0,
+                data: vec![1, 2, 3],
+                last: true,
+            }),
         ] {
             let owner = Owner::new().unwrap();
             let attempt = owner.begin().unwrap();
@@ -323,7 +405,107 @@ fn wire_robustness_nested_lengths_counts_and_booleans_fail_closed() {
                     assert_eq!(codec::decode(&bytes), Err(Error::Content));
                 }
             }
+            Message::ReconnectRejected { .. } => {
+                for code in 6..=255 {
+                    bytes[HEADER] = code;
+                    assert_eq!(codec::decode(&bytes), Err(Error::Row));
+                }
+            }
+            Message::SpectatorWelcome { .. } => {
+                for bad_slot in [0, 1, 5, TOTAL_PEERS as u8, 255] {
+                    let mut mutated = bytes.clone();
+                    mutated[HEADER] = bad_slot;
+                    assert_eq!(codec::decode(&mutated), Err(Error::Peer));
+                }
+                for bad_bool in 2..=255 {
+                    bytes[HEADER + 1] = bad_bool;
+                    assert_eq!(codec::decode(&bytes), Err(Error::Row));
+                }
+            }
+            Message::SnapshotChunk(_) => {
+                for value in 2..=255 {
+                    bytes[HEADER + 4] = value;
+                    assert_eq!(codec::decode(&bytes), Err(Error::Row));
+                }
+                bytes[HEADER + 4] = 0;
+                bytes[HEADER + 5..HEADER + 7].copy_from_slice(&u16::MAX.to_le_bytes());
+                assert_eq!(codec::decode(&bytes), Err(Error::Truncated));
+            }
+            Message::ReconnectToken { .. } => {
+                let mut zero_token = bytes.clone();
+                zero_token[HEADER + 1..HEADER + 17].fill(0);
+                assert_eq!(codec::decode(&zero_token), Err(Error::Content));
+                let mut bad_slot = bytes.clone();
+                bad_slot[HEADER] = 0;
+                assert_eq!(codec::decode(&bad_slot), Err(Error::Peer));
+            }
             _ => (),
         }
     }
+}
+
+#[test]
+fn wire_robustness_spectator_cannot_inject_any_gameplay_or_lobby_message() {
+    let owner = Owner::new().unwrap();
+    let attempt = owner.begin().unwrap();
+    owner.opened(attempt, [7; 16]).unwrap();
+    owner.begin_start(attempt).unwrap();
+    let binding = owner.bind_world(attempt, 99).unwrap();
+    let spectator = owner
+        .lock()
+        .unwrap()
+        .adopt_spectator(attempt, SLOTS as u8)
+        .unwrap();
+    assert!(spectator.is_spectator());
+
+    let forbidden = [
+        Message::CommandRequest(commands::Request::transfer(
+            0,
+            Transfer {
+                category: 1,
+                owner: 1,
+                amount: 100,
+                due: 0,
+            },
+        )),
+        Message::PlayerMessage({
+            let mut packet = [0u8; 48];
+            packet[4..8].copy_from_slice(&0x22u32.to_le_bytes());
+            packet[0x14] = 0;
+            packet[0x15] = 0xff;
+            packet
+        }),
+        Message::Barrier {
+            sender: 0,
+            complete: 1,
+        },
+        Message::Chat(chat::Packet {
+            sender: 0,
+            recipients: 0,
+            text: b"hi".to_vec(),
+        }),
+    ];
+    for message in forbidden {
+        let wire = codec::encode(&Frame {
+            session: [7; 16],
+            sequence: 0,
+            message,
+        })
+        .unwrap();
+        assert_eq!(
+            owner.receive(spectator, Some(binding), &wire),
+            Err(Error::Peer)
+        );
+    }
+    // Rejections did not consume sequence 0: keepalive Ping still succeeds.
+    let ping = codec::encode(&Frame {
+        session: [7; 16],
+        sequence: 0,
+        message: Message::Ping,
+    })
+    .unwrap();
+    assert_eq!(
+        owner.receive(spectator, Some(binding), &ping),
+        Ok(Message::Ping)
+    );
 }
