@@ -8,14 +8,17 @@ pub(super) mod management;
 mod scene_mouse;
 
 impl Intro {
-    /// Engine controls consume events before menu and city routes (`F10` panel
-    /// anywhere in menus or live city, plus global `F3` FPS overlay toggle).
-    /// Physical process input is still sampled by App before this modal route.
+    /// Engine controls consume events before menu and city routes (`F10` or
+    /// `Cmd+,` / `Ctrl+,` panel anywhere in menus or live city, the visible
+    /// Engine Settings button on the menu and Options screens, plus global `F3`
+    /// FPS overlay toggle). Physical process input is still sampled by App
+    /// before this modal route.
     pub(crate) fn engine_settings_event(
         &mut self,
         presenter: &impl crate::frame_target::FramePresenter,
         event: &winit::event::WindowEvent,
         size: [u32; 2],
+        modifiers: winit::keyboard::ModifiersState,
     ) -> bool {
         let _scope = self.assets.inputs.capabilities.enter();
         if self.end_failure.is_some() {
@@ -44,19 +47,21 @@ impl Intro {
             WindowEvent::CursorMoved { position, .. } => {
                 let [x, y, width, height] = crate::present::ui_rect(size, self.frame_layout);
                 let scale = [width / 640., height / 480.];
-                self.engine_settings_ui
-                    .pointer((scale[0] > 0. && scale[1] > 0.).then(|| {
-                        [
-                            (position.x as f32 - x) / scale[0],
-                            (position.y as f32 - y) / scale[1],
-                        ]
-                    }));
+                let logical = (scale[0] > 0. && scale[1] > 0.).then(|| {
+                    [
+                        (position.x as f32 - x) / scale[0],
+                        (position.y as f32 - y) / scale[1],
+                    ]
+                });
+                self.engine_settings_ui.pointer(logical);
+                self.engine_button.pointer(logical);
                 // Keep the original pointer current, so the first click after
                 // closing uses its actual position. Its held actions were cancelled.
                 return false;
             }
             WindowEvent::CursorLeft { .. } => {
                 self.engine_settings_ui.pointer(None);
+                self.engine_button.pointer(None);
                 self.camera_physical.set_edge_pointer(None, [0, 0]);
                 return self.engine_settings_ui.visible();
             }
@@ -102,6 +107,32 @@ impl Intro {
             self.apply_engine_live(presenter, size, apply);
             return true;
         }
+        // Cmd+, (macOS) or Ctrl+, (elsewhere) opens engine settings, and closes
+        // them again. A Mac sends F10 to the system unless Fn is held.
+        if let WindowEvent::KeyboardInput {
+            event,
+            is_synthetic: false,
+            ..
+        } = event
+            && event.state == ElementState::Pressed
+            && !event.repeat
+            && crate::engine_settings_ui::is_comma_shortcut(
+                event.physical_key,
+                &event.logical_key,
+                modifiers,
+                cfg!(target_os = "macos"),
+            )
+        {
+            if self.engine_settings_ui.visible() {
+                self.engine_settings_ui
+                    .handle_key(KeyAction::Close, &self.engine_store);
+                return true;
+            }
+            if self.loading.is_none() {
+                self.open_engine_settings();
+                return true;
+            }
+        }
         // Open F10 engine settings anywhere in menus or live city.
         if let WindowEvent::KeyboardInput {
             event,
@@ -115,15 +146,29 @@ impl Intro {
             && !self.engine_settings_ui.visible()
             && self.loading.is_none()
         {
-            self.engine_settings_ui.open();
-            // Retire any held original action before the modal takes input.
-            if let Some(view) = &mut self.inspection {
-                view.settings_menu.cancel_input();
-            }
-            if let Some(menu) = &mut self.menu {
-                menu.cancel_input();
-            }
+            self.open_engine_settings();
             return true;
+        }
+        // The visible Engine Settings button (menu and Options screens only).
+        if !self.engine_settings_ui.visible()
+            && let WindowEvent::MouseInput {
+                button: MouseButton::Left,
+                state,
+                ..
+            } = event
+        {
+            let available = self.engine_button_available();
+            match self
+                .engine_button
+                .mouse_left(*state == ElementState::Pressed, available)
+            {
+                crate::engine_settings_button::Click::Ignored => (),
+                crate::engine_settings_button::Click::Taken => return true,
+                crate::engine_settings_button::Click::Open => {
+                    self.open_engine_settings();
+                    return true;
+                }
+            }
         }
         if !self.engine_settings_ui.visible() {
             return false;
@@ -198,6 +243,19 @@ impl Intro {
             self.apply_engine_live(presenter, size, live_apply);
         }
         consumed
+    }
+
+    /// Show the panel, first retiring any held original action so the modal
+    /// takes input cleanly.
+    fn open_engine_settings(&mut self) {
+        self.engine_settings_ui.open();
+        self.engine_button.cancel_press();
+        if let Some(view) = &mut self.inspection {
+            view.settings_menu.cancel_input();
+        }
+        if let Some(menu) = &mut self.menu {
+            menu.cancel_input();
+        }
     }
 
     fn apply_engine_live(

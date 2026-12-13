@@ -688,11 +688,13 @@ impl App {
         }
         if self.stage == 0 {
             self.splash_loading.take();
-        }
-        if self.stage == 0
-            && let Some(sink) = &self.movie_sink
-        {
-            sink.stop();
+            // Leaving the movie early or at its end: silence it and let go of
+            // its frames and sound.
+            if let Some(sink) = self.movie_sink.take() {
+                sink.stop();
+            }
+            self.assets.audio = Vec::new();
+            self.assets.movie = Vec::new();
         }
         self.stage = next;
         self.since = Instant::now();
@@ -1006,7 +1008,12 @@ impl App {
         }
         if let (Some(intro), Some(presenter)) = (&mut self.intro, &self.presenter) {
             let size = presenter.window.inner_size();
-            let handled = intro.engine_settings_event(presenter, &event, [size.width, size.height]);
+            let handled = intro.engine_settings_event(
+                presenter,
+                &event,
+                [size.width, size.height],
+                self.modifiers,
+            );
             let pending_mode = intro.take_pending_window_mode();
             let pending_fps_cap = intro.take_pending_fps_cap();
             let pending_audio = intro.take_pending_audio_mixer();
@@ -1185,6 +1192,9 @@ impl App {
                 } else {
                     self.held_skip
                         .button(MouseButton::Left, state == ElementState::Pressed);
+                    if state == ElementState::Pressed {
+                        self.advance(boot_input::Event::Click);
+                    }
                 }
                 if light_click {
                     self.menu_click_pending = true;
@@ -1820,7 +1830,8 @@ pub fn run(
     window_size = window_size.or(render_settings.window_size);
     eprintln!("{}", render_settings.startup_line());
     eprintln!(
-        "F10: engine settings (anywhere) | F3: FPS/frame-time overlay | F12 / Alt+F5: screenshot"
+        "{}: engine settings (anywhere) | F3: FPS/frame-time overlay | F12 / Alt+F5: screenshot",
+        crate::engine_settings_ui::SHORTCUT_LABEL
     );
     let texture_override_directory = render_settings
         .texture_overrides
@@ -1864,6 +1875,8 @@ pub fn run(
     let ffmpeg = openmt2001::ffmpeg_path::resolve(ffmpeg);
     let mut assets = Assets::load(&root, &language)
         .map_err(|error| source_load_failure(error, repair_source_on_failure))?;
+    // The saved Skip Startup Logos choice, or --render skip_splash=true.
+    let skip_splash = skip_splash || render_settings.skip_splash;
     let splash_loading = if skip_splash {
         None
     } else {

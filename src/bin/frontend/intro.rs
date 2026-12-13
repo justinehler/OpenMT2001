@@ -1974,6 +1974,8 @@ pub struct Intro {
     quicksave_notice: autosave_notice::QuickSaveOverlay,
     quicksave_banner: autosave_notice::QuickSaveBanner,
     engine_settings_ui: crate::engine_settings_ui::EngineSettingsUi,
+    /// Visible way into Engine Settings on the menu and Options screens only.
+    engine_button: crate::engine_settings_button::EngineSettingsButton,
     engine_store: crate::render_settings::storage::Store,
     audio_mixer: crate::audio_bus::AudioMixer,
     pending_window_mode: Option<crate::render_settings::WindowMode>,
@@ -2527,6 +2529,7 @@ impl Intro {
             quicksave_notice: Default::default(),
             quicksave_banner: Default::default(),
             engine_settings_ui,
+            engine_button: Default::default(),
             engine_store: engine_store.clone(),
             audio_mixer,
             pending_window_mode: None,
@@ -2645,7 +2648,38 @@ impl Intro {
     pub(crate) fn take_pending_audio_mixer(&mut self) -> Option<crate::audio_bus::AudioMixer> {
         self.pending_audio_mixer.take()
     }
+    /// Whether the main menu or an Options screen (from the menu or in a game)
+    /// is showing with nothing modal over it, so the Engine Settings button is
+    /// drawn and clickable. Live city frames, results and every other screen
+    /// are not on this list, which keeps them as the original draws them.
+    pub(crate) fn engine_button_available(&self) -> bool {
+        if self.engine_settings_ui.visible()
+            || self.loading.is_some()
+            || self.end_failure.is_some()
+            || self.attract_menu.is_some()
+        {
+            return false;
+        }
+        match (&self.inspection, &self.menu) {
+            (Some(view), _) => {
+                view.result.is_none()
+                    && !view.save_visible()
+                    && !view.secondary_confirmation_open()
+                    && (view.options_visible() || view.settings_visible())
+            }
+            (None, Some(menu)) => menu.offers_engine_settings(),
+            (None, None) => false,
+        }
+    }
     fn draw_engine_page(&mut self) -> Result<(), String> {
+        let available = self.engine_button_available();
+        self.engine_button.draw(
+            available,
+            &self.assets.settings_menu,
+            &self.renderer,
+            &self.frame_target.color_view,
+            &self.frame_target.depth_view,
+        )?;
         self.engine_settings_ui.draw(
             &self.assets.settings_menu,
             &self.renderer,
@@ -2814,6 +2848,9 @@ impl Intro {
             return Some(crate::cursor::control_kind(
                 self.engine_settings_ui.hovering_interactive(),
             ));
+        }
+        if self.engine_button.hovered(self.engine_button_available()) {
+            return Some(crate::cursor::control_kind(true));
         }
         if self.inspection.is_none() {
             // Keep the existing city indices; appended index3 is original cursor1.
@@ -3939,6 +3976,9 @@ mod camera_controls_tests;
 #[cfg(test)]
 #[path = "intro/cursor_input_tests.rs"]
 mod cursor_input_tests;
+#[cfg(test)]
+#[path = "intro/engine_button_tests.rs"]
+mod engine_button_tests;
 
 #[cfg(test)]
 #[path = "intro/chat_input_tests.rs"]

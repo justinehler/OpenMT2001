@@ -256,6 +256,66 @@ mod tests {
     }
 
     #[test]
+    fn skip_splash_defaults_off_and_round_trips_through_both_stores() {
+        assert!(!RenderSettings::original().skip_splash);
+        assert!(!RenderSettings::enhanced().skip_splash);
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-skip-splash");
+        let profile = scratch.0.join("profile");
+        fs::create_dir(&profile).unwrap();
+        let path = scratch.0.join("global/config.json");
+
+        // Shared config.json: off writes nothing special, on survives a reload
+        // and a preset change keeps it, because it is a host preference.
+        let shared = Store::for_launch(&profile, false, &[], || Ok(path.clone()));
+        let mut settings = shared.load();
+        assert!(!settings.skip_splash);
+        settings.skip_splash = true;
+        shared.save(&settings).unwrap();
+        let reloaded = shared.load();
+        assert!(reloaded.skip_splash);
+        assert_eq!(reloaded.preset, Preset::Original);
+        let enhanced = reloaded.with_preset_preserving_host_prefs(Preset::Enhanced);
+        assert!(enhanced.skip_splash);
+        shared.save(&enhanced).unwrap();
+        assert!(shared.load().skip_splash);
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("\"skip_splash\": \"true\""),
+            "the key is stored like every other engine setting"
+        );
+        let mut off = shared.load();
+        off.skip_splash = false;
+        shared.save(&off).unwrap();
+        assert!(!shared.load().skip_splash);
+
+        // Profile engine.ini (isolated launches) round-trips it too, and an
+        // otherwise untouched Original profile is not an empty file any more.
+        let isolated = Store::Profile(profile.clone());
+        let mut settings = RenderSettings::original();
+        settings.skip_splash = true;
+        isolated.save(&settings).unwrap();
+        assert_eq!(isolated.load(), settings);
+        assert!(isolated.load().skip_splash);
+        isolated.save(&RenderSettings::original()).unwrap();
+        assert!(!isolated.load().skip_splash);
+        assert!(!profile.join("engine.ini").exists());
+
+        // A bad value resets only this field and the CLI can still override.
+        let mut warnings = Vec::new();
+        let parsed = RenderSettings::parse_with_warning("skip_splash = maybe\nmsaa = 2", |w| {
+            warnings.push(w)
+        });
+        assert_eq!(warnings.len(), 1);
+        assert!(!parsed.skip_splash);
+        assert_eq!(parsed.msaa, 2);
+        let mut cli = RenderSettings::original();
+        cli.apply_cli(None, &["skip_splash=true".into()]);
+        assert!(cli.skip_splash);
+        assert_eq!(cli.preset, Preset::Original);
+    }
+
+    #[test]
     fn precedence_legacy_json_preset_and_temporary_cli() {
         let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-precedence");
         let root = &scratch.0;

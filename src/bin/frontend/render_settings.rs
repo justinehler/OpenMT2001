@@ -12,7 +12,8 @@
 //! `turbo_speed = true|false`, `modern_camera = true|false`, `show_fps_overlay = true|false`,
 //! `master_volume = 0..=100`, `music_volume = 0..=100`, `sfx_volume = 0..=100`,
 //! `audio_muted = true|false`, `camera_speed = 50..=200`, `edge_scroll = true|false`,
-//! `fps_cap = vsync|60|120|unlimited`.
+//! `fps_cap = vsync|60|120|unlimited`, `skip_splash = true|false` (start at the 3D intro, past the
+//! startup logos).
 //! The last preset in a file selects its base; other keys override that base.
 use std::{fmt, fs, path::Path};
 
@@ -131,6 +132,9 @@ pub struct RenderSettings {
     pub edge_scroll: bool,
     /// Frame pacing & surface presentation policy (`Vsync` by default).
     pub fps_cap: FpsCap,
+    /// Start at the 3D intro, past the publisher movie and logo screens (OFF by
+    /// default, which keeps the original start-up sequence).
+    pub skip_splash: bool,
 }
 impl Default for RenderSettings {
     fn default() -> Self {
@@ -163,6 +167,7 @@ impl RenderSettings {
             camera_speed: 100,
             edge_scroll: true,
             fps_cap: FpsCap::Vsync,
+            skip_splash: false,
         }
     }
     pub fn enhanced() -> Self {
@@ -282,6 +287,7 @@ impl RenderSettings {
         next.music_volume = self.music_volume;
         next.sfx_volume = self.sfx_volume;
         next.audio_muted = self.audio_muted;
+        next.skip_splash = self.skip_splash;
         next
     }
     /// CLI precedence: file, then the selected preset, then overrides in order.
@@ -417,6 +423,16 @@ impl RenderSettings {
                     return Err(format!("invalid sfx_volume={value:?}"));
                 }
             },
+            "skip_splash" => match value.parse::<bool>().ok() {
+                Some(skip) => {
+                    self.skip_splash = skip;
+                    return Ok(());
+                }
+                None => {
+                    self.skip_splash = original.skip_splash;
+                    return Err(format!("invalid skip_splash={value:?}"));
+                }
+            },
             "audio_muted" => match value.parse::<bool>().ok() {
                 Some(muted) => {
                     self.audio_muted = muted;
@@ -432,7 +448,7 @@ impl RenderSettings {
         self.preset = Preset::Custom;
         Ok(())
     }
-    fn values(&self) -> [(&'static str, String); 22] {
+    fn values(&self) -> [(&'static str, String); 23] {
         [
             ("render_scale", self.render_scale.to_string()),
             ("msaa", self.msaa.to_string()),
@@ -456,6 +472,7 @@ impl RenderSettings {
             ("camera_speed", self.camera_speed.to_string()),
             ("edge_scroll", self.edge_scroll.to_string()),
             ("fps_cap", self.fps_cap.to_string()),
+            ("skip_splash", self.skip_splash.to_string()),
         ]
     }
     pub fn startup_line(&self) -> String {
