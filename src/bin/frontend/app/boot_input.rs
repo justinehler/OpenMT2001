@@ -1,41 +1,58 @@
-//! Boot-stage admission shared by decoded-media completion and keyboard input.
+//! Boot-stage admission shared by decoded-media completion, keyboard and
+//! mouse input.
 use winit::{event::MouseButton, keyboard::NamedKey};
+
+/// The last boot stage: the 3D intro and the menu. Stages 0..3 are the
+/// publisher movie (0), the studio logo (1) and the legal notice (2).
+const INTRO_STAGE: usize = 3;
 
 pub(super) enum Event {
     Key(NamedKey),
+    /// A left-button press.
+    Click,
     Completed,
 }
 
+/// The keys that skip: the same three that skip the 3D intro.
+fn is_skip_key(key: NamedKey) -> bool {
+    matches!(key, NamedKey::Escape | NamedKey::Space | NamedKey::Enter)
+}
+
+/// Escape, Space, Enter or a click go straight past the movie and both logo
+/// screens to the 3D intro, from any of them, with no lockout. The original
+/// plays these three in one blocking call; this is a deliberate engine
+/// convenience, and the saved Skip Startup Logos setting does the same at
+/// launch.
 pub(super) fn next(stage: usize, event: Event) -> usize {
     match event {
-        Event::Completed => stage.saturating_add(1).min(3),
-        Event::Key(key) => {
-            let _ = key;
-            stage
-        }
+        Event::Completed => stage.saturating_add(1).min(INTRO_STAGE),
+        Event::Key(key) if stage < INTRO_STAGE && is_skip_key(key) => INTRO_STAGE,
+        Event::Click if stage < INTRO_STAGE => INTRO_STAGE,
+        Event::Key(_) | Event::Click => stage,
     }
 }
 
 /// Where a pressed (non-repeating) named key goes in the boot sequence.
 /// There is deliberately no variant that leaves the program: a key can only
-/// skip or be ignored. The original polls its keyboard and mouse only once its
-/// main loop runs (0x4ba580), so nothing before the 3D intro reacts to a tap.
+/// skip or be ignored.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum KeyRoute {
-    /// Boot movie and notices: the keyboard cannot complete them.
+    /// Movie and notices: Escape, Space and Enter skip them to the 3D intro.
     Advance,
     /// The intro exists: it decides (Escape/Space/Enter open the menu).
     IntroSkip,
-    /// The intro is still loading: a tap does nothing. Only a key or button
-    /// still held when the intro appears skips it (see `HeldSkipInputs`).
+    /// Nothing to do: any other key, or a tap while the intro still loads.
+    /// Only a key or button still held when the intro appears skips it (see
+    /// `HeldSkipInputs`).
     Ignore,
 }
 
-pub(super) fn route_key(stage: usize, intro_ready: bool, _key: NamedKey) -> KeyRoute {
+pub(super) fn route_key(stage: usize, intro_ready: bool, key: NamedKey) -> KeyRoute {
     match (stage, intro_ready) {
-        (3, true) => KeyRoute::IntroSkip,
-        (3, false) => KeyRoute::Ignore,
-        _ => KeyRoute::Advance,
+        (INTRO_STAGE, true) => KeyRoute::IntroSkip,
+        (INTRO_STAGE, false) => KeyRoute::Ignore,
+        _ if is_skip_key(key) => KeyRoute::Advance,
+        _ => KeyRoute::Ignore,
     }
 }
 
@@ -82,25 +99,67 @@ mod tests {
     use super::*;
 
     const SKIP_KEYS: [NamedKey; 3] = [NamedKey::Escape, NamedKey::Space, NamedKey::Enter];
+    const OTHER_KEYS: [NamedKey; 4] = [
+        NamedKey::ArrowDown,
+        NamedKey::Tab,
+        NamedKey::Backspace,
+        NamedKey::F1,
+    ];
 
     #[test]
-    fn every_boot_stage_ignores_a_key_tap_and_nothing_leaves_the_program() {
-        // Publisher movie (0), studio splash (1), legal notice (2): the
-        // original runs these in one blocking call with no input handling.
-        for stage in 0..3 {
+    fn escape_space_enter_and_click_skip_every_splash_stage_to_the_intro() {
+        // Publisher movie (0), studio logo (1), legal notice (2): each ends at
+        // once, straight at the 3D intro, with no stage left to wait through.
+        for stage in 0..INTRO_STAGE {
             for key in SKIP_KEYS {
                 assert_eq!(route_key(stage, false, key), KeyRoute::Advance);
-                assert_eq!(next(stage, Event::Key(key)), stage, "stage {stage}");
+                assert_eq!(
+                    next(stage, Event::Key(key)),
+                    INTRO_STAGE,
+                    "{key:?} at {stage}"
+                );
+            }
+            assert_eq!(next(stage, Event::Click), INTRO_STAGE, "click at {stage}");
+        }
+    }
+
+    #[test]
+    fn other_keys_do_not_skip_and_nothing_leaves_the_program() {
+        for stage in 0..INTRO_STAGE {
+            for key in OTHER_KEYS {
+                assert_eq!(route_key(stage, false, key), KeyRoute::Ignore);
+                assert_eq!(next(stage, Event::Key(key)), stage, "{key:?} at {stage}");
             }
         }
-        // 3D intro loading (3, not ready): the original does not poll yet.
-        for key in SKIP_KEYS.into_iter().chain([NamedKey::ArrowDown]) {
-            assert_eq!(route_key(3, false, key), KeyRoute::Ignore);
-            assert_eq!(next(3, Event::Key(key)), 3);
+        // 3D intro loading (3, not ready): a tap is forgotten, as in the original.
+        for key in SKIP_KEYS.into_iter().chain(OTHER_KEYS) {
+            assert_eq!(route_key(INTRO_STAGE, false, key), KeyRoute::Ignore);
+            assert_eq!(next(INTRO_STAGE, Event::Key(key)), INTRO_STAGE);
         }
+        assert_eq!(next(INTRO_STAGE, Event::Click), INTRO_STAGE);
         // 3D intro playing (3, ready): Escape, Space and Enter skip it.
         for key in SKIP_KEYS {
-            assert_eq!(route_key(3, true, key), KeyRoute::IntroSkip);
+            assert_eq!(route_key(INTRO_STAGE, true, key), KeyRoute::IntroSkip);
+        }
+    }
+
+    #[test]
+    fn a_skip_has_no_lockout_and_media_completion_still_advances_one_stage() {
+        // Every skip works on the very first event, at every stage, and again
+        // right after the previous stage ended by itself.
+        let mut stage = 0;
+        stage = next(stage, Event::Completed);
+        assert_eq!(stage, 1);
+        assert_eq!(next(stage, Event::Key(NamedKey::Space)), INTRO_STAGE);
+        stage = next(stage, Event::Completed);
+        assert_eq!(stage, 2);
+        assert_eq!(next(stage, Event::Click), INTRO_STAGE);
+        stage = next(stage, Event::Completed);
+        assert_eq!(stage, INTRO_STAGE);
+        assert_eq!(next(stage, Event::Completed), INTRO_STAGE);
+        // Pressing again at the intro stage never walks backwards.
+        for key in SKIP_KEYS {
+            assert_eq!(next(INTRO_STAGE, Event::Key(key)), INTRO_STAGE);
         }
     }
 
@@ -145,29 +204,5 @@ mod tests {
             !held.any(),
             "a release the window never saw is not remembered"
         );
-    }
-
-    #[test]
-    fn boot_movie_waits_for_playback_completion_despite_keyboard_input() {
-        let mut stage = 0;
-        for key in [
-            NamedKey::Escape,
-            NamedKey::Space,
-            NamedKey::Enter,
-            NamedKey::ArrowDown,
-        ] {
-            stage = next(stage, Event::Key(key));
-            assert_eq!(
-                stage, 0,
-                "keyboard input cannot complete the synchronous movie"
-            );
-        }
-        stage = next(stage, Event::Completed);
-        assert_eq!(stage, 1);
-        for expected in [2, 3, 3] {
-            assert_eq!(next(stage, Event::Key(NamedKey::Enter)), stage);
-            stage = next(stage, Event::Completed);
-            assert_eq!(stage, expected);
-        }
     }
 }

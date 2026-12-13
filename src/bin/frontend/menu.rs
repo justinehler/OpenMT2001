@@ -640,6 +640,28 @@ impl Menu {
         self.profile.store.current = Some(0);
         self.profile.visible = false;
     }
+    /// Whether the main page or an Options screen is showing with nothing
+    /// modal over it, so the Engine Settings button belongs on screen. Every
+    /// other menu screen (profile, load, single player, multiplayer, skirmish,
+    /// the quit prompt) leaves its own layout alone.
+    pub(crate) fn offers_engine_settings(&self) -> bool {
+        if self.desktop_exit_requested
+            || self.desktop_quit.active()
+            || self.pending.is_some()
+            || self.is_editing()
+            || self.multiplayer.visible
+        {
+            return false;
+        }
+        if self.settings.page.is_some() {
+            return true;
+        }
+        !(self.skirmish.visible()
+            || self.single.visible
+            || self.load.visible
+            || self.profile.visible
+            || self.single_mode)
+    }
     pub fn desktop_quit_active(&self) -> bool {
         self.desktop_quit.active()
     }
@@ -3079,3 +3101,58 @@ mod held_family_tests;
 #[cfg(test)]
 #[path = "menu_catalog_tests.rs"]
 mod catalog_tests;
+
+#[cfg(test)]
+mod engine_settings_offer_tests {
+    use super::*;
+
+    #[test]
+    fn the_engine_settings_button_is_offered_on_the_main_page_and_options_only() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("menu-engine-offer");
+        let mut menu = Menu::routing_test_fixture(&scratch.0);
+        menu.profile.visible = false;
+        menu.load.visible = false;
+        menu.single.visible = false;
+        menu.multiplayer.visible = false;
+        assert!(menu.offers_engine_settings(), "main menu page");
+
+        // Options screens, from the menu: the main page and every sub-page.
+        menu.settings.open();
+        for page in [
+            crate::settings_menu::Page::Main,
+            crate::settings_menu::Page::Sound,
+            crate::settings_menu::Page::Graphics,
+            crate::settings_menu::Page::Gameplay,
+            crate::settings_menu::Page::Board,
+        ] {
+            menu.settings.page = Some(page);
+            assert!(menu.offers_engine_settings(), "{page:?}");
+        }
+        // ...unless something is mid-activation.
+        menu.pending = Some(0);
+        assert!(!menu.offers_engine_settings());
+        menu.pending = None;
+        menu.settings.page = None;
+
+        // Every other menu screen keeps its own layout.
+        menu.profile.visible = true;
+        assert!(!menu.offers_engine_settings(), "profile");
+        menu.profile.visible = false;
+        menu.load.visible = true;
+        assert!(!menu.offers_engine_settings(), "load game");
+        menu.load.visible = false;
+        menu.single.visible = true;
+        assert!(!menu.offers_engine_settings(), "single player");
+        menu.single.visible = false;
+        menu.multiplayer.visible = true;
+        assert!(!menu.offers_engine_settings(), "multiplayer");
+        menu.multiplayer.visible = false;
+        menu.single_mode = true;
+        assert!(!menu.offers_engine_settings(), "mode picker");
+        menu.single_mode = false;
+        menu.desktop_exit_requested = true;
+        assert!(!menu.offers_engine_settings(), "quitting");
+        menu.desktop_exit_requested = false;
+        assert!(menu.offers_engine_settings());
+    }
+}
