@@ -1088,3 +1088,67 @@ fn authority_sends_dropped_before_closing_a_silent_client_but_client_does_not() 
         host_failed
     });
 }
+
+#[test]
+fn trailing_gameplay_frame_behind_final_snapshot_chunk_waits_for_world_binding() {
+    let (host, ha, hp, client, ca, cp) = pair();
+    host.begin_start(ha).unwrap();
+    let hb = host.bind_world(ha, 1).unwrap();
+    host.send_reliable(
+        hp,
+        Message::SnapshotChunk(super::super::snapshot_transfer::Chunk {
+            index: 0,
+            last: true,
+            data: vec![1, 2, 3],
+        }),
+    )
+    .unwrap();
+    host.send_reliable(hp, Message::CommandDeadline { after: 0, tick: 50 })
+        .unwrap();
+    host.pump(ha, Some(hb)).unwrap();
+
+    let mut saw_chunk = false;
+    until(|| {
+        for event in client.pump(ca, None).unwrap() {
+            match event {
+                Event::Message {
+                    connection,
+                    message,
+                } if connection == cp
+                    && matches!(
+                        *message,
+                        Message::SnapshotChunk(super::super::snapshot_transfer::Chunk {
+                            last: true,
+                            ..
+                        })
+                    ) =>
+                {
+                    saw_chunk = true;
+                }
+                Event::Failed { error, .. } => {
+                    panic!("trailing gameplay frame failed before bind_world: {error:?}");
+                }
+                _ => (),
+            }
+        }
+        saw_chunk
+    });
+
+    client.begin_start(ca).unwrap();
+    let cb = client.bind_world(ca, 2).unwrap();
+    let mut saw_deadline = false;
+    until(|| {
+        for event in client.pump(ca, Some(cb)).unwrap() {
+            if let Event::Message {
+                connection,
+                message,
+            } = event
+                && connection == cp
+                && matches!(*message, Message::CommandDeadline { after: 0, tick: 50 })
+            {
+                saw_deadline = true;
+            }
+        }
+        saw_deadline
+    });
+}

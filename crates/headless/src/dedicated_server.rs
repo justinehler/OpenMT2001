@@ -52,6 +52,7 @@ explicit original file paths (alternative to --data-dir):
 config overrides (take precedence over server.toml):
   --bind <IP:PORT>                TCP bind address (default 0.0.0.0:2310)
   --session-name <NAME>           Advertised lobby name (1..=31 printable chars)
+  --password <PW>                 Join password (salted SHA-256 handshake; empty = open)
   --map <FILE>                    Map filename under scripts/MAPS/ (e.g. goodspread.lua)
   --objective <LEVEL>             Multiplayer level (net0..net6 or 300000..300006)
   --target <N>                    Objective target value (0 = default)
@@ -213,6 +214,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<CliAction, S
 
     let mut bind_override: Option<SocketAddr> = None;
     let mut session_name_override: Option<String> = None;
+    let mut password_override: Option<String> = None;
     let mut map_override: Option<String> = None;
     let mut objective_override: Option<String> = None;
     let mut target_override: Option<Option<u32>> = None;
@@ -260,6 +262,9 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<CliAction, S
             }
             "--session-name" => {
                 session_name_override = Some(next_val(&mut iter, "--session-name")?);
+            }
+            "--password" => {
+                password_override = Some(next_val(&mut iter, "--password")?);
             }
             "--map" => map_override = Some(next_val(&mut iter, "--map")?),
             "--objective" => objective_override = Some(next_val(&mut iter, "--objective")?),
@@ -339,6 +344,9 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<CliAction, S
     }
     if let Some(name) = session_name_override {
         config.session_name = name;
+    }
+    if let Some(password) = password_override {
+        config.password = password;
     }
     if let Some(map) = map_override {
         config.map = map;
@@ -849,6 +857,7 @@ impl MatchBackend for HeadlessMatchBackend {
             .world_controller_reset4c2b80()
             .map_err(|e| e.to_string())?;
         let (dispatch, _timing) = custody.prepare_start(true)?;
+        process.source_fresh_world().map_err(|e| e.to_string())?;
 
         let had_remote_humans = staged
             .peers
@@ -934,6 +943,9 @@ impl MatchBackend for HeadlessMatchBackend {
             binding,
             worker,
         });
+        for task in &mut session.hooks.timers {
+            task[12..16].copy_from_slice(&0f32.to_le_bytes());
+        }
 
         let assets = fresh_city::CommandAssets {
             image: &image,
@@ -945,8 +957,19 @@ impl MatchBackend for HeadlessMatchBackend {
         let mut host = live_host::Host::new([0., 20., 0.]);
         host.process_runtime = Some(process);
         host.auction_renderer = Some(auction_renderer);
+        host.policy.scheduler.network_enabled = true;
+        host.policy.scheduler.deadline = 25;
+        if let Err(error) = host.begin_presentation(&session) {
+            drop(host);
+            drop(session);
+            let _ = presenter.join();
+            return Err(error);
+        }
+        host.set_running(true);
 
         let mut last_auction_pass: Option<[u8; 0x78]> = None;
+        let mut last_tick = session.world.clock.timing[0];
+        let mut samples_seen = 0u64;
         let outcome = loop {
             let tick = session.world.clock.timing[0];
             if let Some(link) = &session.connected {
@@ -977,6 +1000,21 @@ impl MatchBackend for HeadlessMatchBackend {
             let frame_started = Instant::now();
             host.frame(&mut session, &assets, self.frame_ms);
             host.synchronize_time = false;
+            host.service_pending_snapshots(&mut session, &assets);
+            if let Some(link) = &session.connected {
+                let comparisons = &link.synchronization.samples.comparisons;
+                for comparison in comparisons.since(samples_seen) {
+                    if comparison.local && !comparison.differences.is_empty() {
+                        eprintln!(
+                            "[sync] desync at tick {} from slot {} ({} difference(s))",
+                            comparison.tick,
+                            comparison.sender,
+                            comparison.differences.len()
+                        );
+                    }
+                }
+                samples_seen = comparisons.count;
+            }
 
             if let Some(error) = host.failure.take() {
                 break Err(error);
@@ -984,8 +1022,11 @@ impl MatchBackend for HeadlessMatchBackend {
 
             // Auto-pass server auction turns and answer non-result dialogs so
             // the dedicated server host slot never blocks human players.
-            let status = host.status(&session);
-            if let Some(auction) = &status.auction
+            let (auction, prompts) = host.poll_headless_interaction(&session);
+            if let Some(error) = host.failure.take() {
+                break Err(error);
+            }
+            if let Some(auction) = &auction
                 && auction.visible
                 && auction.controls.buttons_enabled & 8 != 0
             {
@@ -1002,7 +1043,7 @@ impl MatchBackend for HeadlessMatchBackend {
             }
 
             let mut result_context = None;
-            for prompt in status.prompts {
+            for prompt in prompts {
                 if let Some(dialog) = prompt.dialog {
                     if dialog.callback == 0x48b490 {
                         result_context = Some(dialog.context);
@@ -1015,7 +1056,18 @@ impl MatchBackend for HeadlessMatchBackend {
                         button,
                     };
                     let _ = host.human_dialog_reply(&mut session, &assets, reply);
+                } else if prompt.dismissal_id != 0 {
+                    let _ = session.dispatch_session_event(
+                        "InterfacePromptDismiss",
+                        prompt.dismissal_id as i32,
+                        &assets,
+                        false,
+                    );
                 }
+            }
+
+            if let Some(error) = host.failure.take() {
+                break Err(error);
             }
 
             if let Some(context) = result_context {
@@ -1042,6 +1094,7 @@ impl MatchBackend for HeadlessMatchBackend {
                         }
                     }
                     let _ = host.pump_connected_synchronization(&mut session, &assets);
+                    host.service_pending_snapshots(&mut session, &assets);
                     thread::sleep(Duration::from_millis(10));
                 }
                 let reply = openmt2001::human_dialog::Reply {
@@ -1063,9 +1116,16 @@ impl MatchBackend for HeadlessMatchBackend {
                 break Ok(MatchOutcome::Completed { reason, final_tick });
             }
 
-            let pace = Duration::from_millis(u64::from(self.pace_ms));
-            if let Some(rest) = pace.checked_sub(frame_started.elapsed()) {
-                thread::sleep(rest);
+            let tick_after = session.world.clock.timing[0];
+            if tick_after == last_tick && self.pace_ms == 0 {
+                // Waiting at the startup barrier or for a peer; yield instead of spinning.
+                thread::sleep(Duration::from_micros(500));
+            } else {
+                last_tick = tick_after;
+                let pace = Duration::from_millis(u64::from(self.pace_ms));
+                if let Some(rest) = pace.checked_sub(frame_started.elapsed()) {
+                    thread::sleep(rest);
+                }
             }
         };
 
@@ -1191,6 +1251,8 @@ mod tests {
             "127.0.0.1:2500".into(),
             "--session-name".into(),
             "LAN Match".into(),
+            "--password".into(),
+            "tycoon-pass".into(),
             "--map".into(),
             "empty.lua".into(),
             "--objective".into(),
@@ -1212,6 +1274,8 @@ mod tests {
         };
         assert_eq!(opts.config.bind, "127.0.0.1:2500".parse().unwrap());
         assert_eq!(opts.config.session_name, "LAN Match");
+        assert_eq!(opts.config.password, "tycoon-pass");
+        assert!(opts.config.password_required());
         assert_eq!(opts.config.map, "empty.lua");
         assert_eq!(opts.config.objective, "net2");
         assert_eq!(opts.config.ai_players, 1);

@@ -55,8 +55,19 @@ mod save_output;
 const USAGE: &str = "\
 usage: game headless (--scenario TOKEN | --save FILE) [options]
        headless (--scenario TOKEN | --save FILE) [options]
+       headless server [options]
+       headless validate-map <PATH_OR_DIR> [options]
+       headless bench [options]
        game headless --host PORT --scenario NET [connected options] [options]
        game headless --join ADDRESS:PORT [options]
+
+subcommands (headless binary):
+  server [options]            run a headless dedicated multiplayer server
+                              (`headless server --help` for server options)
+  validate-map <PATH> [opts]  validate custom Skirmish .lua map(s)
+                              (`headless validate-map --help` for options)
+  bench [options]             run a repeatable deterministic simulation benchmark
+                              (`headless bench --help` for options)
 
 start (exactly one):
   --scenario TOKEN      fresh city, e.g. SCENARIO3, sandbox
@@ -85,6 +96,10 @@ start (exactly one):
 
 connected options (--host only):
   --players N           humans, host included, to wait for (default 2)
+  --password PW         (any connected peer) optional server password for the
+                        salted SHA-256 join handshake
+  --spectate            (--join only) connect as a read-only spectator and
+                        sync from a live world snapshot
   --shared-dir DIR      (any connected peer) also write each hourly line's
                         shared tag bytes to DIR/<tick>-<tag>.bin
   --pace-ms N           (any connected peer) spend at least N wall ms per
@@ -211,10 +226,13 @@ pub enum Start {
         character: usize,
         players: usize,
         ai: usize,
+        password: Option<String>,
     },
     Join {
         address: std::net::SocketAddr,
         character: usize,
+        password: Option<String>,
+        spectate: bool,
     },
 }
 impl Start {
@@ -397,6 +415,8 @@ impl Options {
         let mut days = None;
         let (mut host, mut join) = (None, None);
         let (mut players, mut ai, mut map, mut target) = (None, None, None, None);
+        let mut password = None;
+        let mut spectate = false;
         let mut seeded = false;
         let mut skirmish = None;
         let mut options = Self {
@@ -490,6 +510,8 @@ impl Options {
                     )
                 }
                 "--players" => players = Some(number(&value()?)? as usize),
+                "--password" => password = Some(value()?),
+                "--spectate" => spectate = true,
                 "--ai" => ai = Some(number(&value()?)? as usize),
                 "--map" => map = Some(value()?),
                 "--shared-dir" => options.shared_dir = Some(PathBuf::from(value()?)),
@@ -565,6 +587,12 @@ impl Options {
                 other => return Err(format!("unknown option {other}\n{USAGE}")),
             }
         }
+        if spectate && join.is_none() {
+            return Err("--spectate needs --join".into());
+        }
+        if password.is_some() && host.is_none() && join.is_none() {
+            return Err("--password needs --host or --join".into());
+        }
         if let Some(level) = skirmish {
             if scenario.is_some() || save.is_some() || host.is_some() || join.is_some() {
                 return Err(
@@ -620,9 +648,15 @@ impl Options {
                     character,
                     players,
                     ai,
+                    password,
                 }
             }
-            (None, None, None, Some(address)) if !host_only => Start::Join { address, character },
+            (None, None, None, Some(address)) if !host_only => Start::Join {
+                address,
+                character,
+                password,
+                spectate,
+            },
             (_, _, None, None) => {
                 return Err(format!("give exactly one of --scenario or --save\n{USAGE}"));
             }
@@ -1468,10 +1502,10 @@ fn run_city(
         openmt2001::durable_write::create_directories(dir)
             .map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    if session.connected.is_some() {
+    if let Some(link) = &session.connected {
         // The session worker opens the first tick-ceiling window this way.
         host.policy.scheduler.network_enabled = true;
-        host.policy.scheduler.deadline = 25;
+        host.policy.scheduler.deadline = link.commands.deadline();
     }
     let setup = (|| {
         host.begin_presentation(&session)?;
@@ -2497,6 +2531,7 @@ mod tests {
                 character: 4,
                 players: 2,
                 ai: 2,
+                password: None,
             }
         );
         assert_eq!(host.ticks, 2 * TICKS_PER_DAY);
@@ -2506,6 +2541,8 @@ mod tests {
             Start::Join {
                 address: "127.0.0.1:2310".parse().unwrap(),
                 character: 4,
+                password: None,
+                spectate: false,
             }
         );
         // One day by default; any budget must end on a sample tick.
@@ -2540,6 +2577,101 @@ mod tests {
             with(&["--scenario", "x", "--days", "1"]).unwrap().ticks,
             TICKS_PER_DAY
         );
+    }
+
+    #[test]
+    fn parses_password_and_spectate_connected_options() {
+        let join =
+            parse_with_install(&["--join", "127.0.0.1:2310", "--password", "secret"]).unwrap();
+        assert_eq!(
+            join.start,
+            Start::Join {
+                address: "127.0.0.1:2310".parse().unwrap(),
+                character: 4,
+                password: Some("secret".into()),
+                spectate: false,
+            }
+        );
+        let spectate = parse_with_install(&[
+            "--join",
+            "127.0.0.1:2310",
+            "--password",
+            "secret",
+            "--spectate",
+        ])
+        .unwrap();
+        assert_eq!(
+            spectate.start,
+            Start::Join {
+                address: "127.0.0.1:2310".parse().unwrap(),
+                character: 4,
+                password: Some("secret".into()),
+                spectate: true,
+            }
+        );
+        let host = parse_with_install(&[
+            "--host",
+            "2310",
+            "--scenario",
+            "net0",
+            "--password",
+            "host-pw",
+        ])
+        .unwrap();
+        assert_eq!(
+            host.start,
+            Start::Host {
+                port: 2310,
+                level: "net0".into(),
+                map: "empty.lua".into(),
+                target: None,
+                difficulty: 1,
+                character: 4,
+                players: 2,
+                ai: 0,
+                password: Some("host-pw".into()),
+            }
+        );
+        assert_eq!(
+            parse(&["--join", "127.0.0.1:2310", "--password"]).unwrap_err(),
+            "--password requires a value"
+        );
+        for args in [
+            &["--scenario", "SCENARIO3", "--password", "pw"][..],
+            &["--save", "a.sav", "--password", "pw"][..],
+            &["--skirmish", "net1", "--password", "pw"][..],
+        ] {
+            let err = parse_with_install(args).unwrap_err();
+            assert_eq!(err.lines().count(), 1, "{args:?}: {err}");
+            assert!(err.contains("--password"), "{args:?}: {err}");
+        }
+        for args in [
+            &["--host", "2310", "--scenario", "net0", "--spectate"][..],
+            &["--scenario", "SCENARIO3", "--spectate"][..],
+            &["--skirmish", "net1", "--spectate"][..],
+        ] {
+            let err = parse_with_install(args).unwrap_err();
+            assert_eq!(err.lines().count(), 1, "{args:?}: {err}");
+            assert!(err.contains("--spectate"), "{args:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn usage_documents_headless_subcommands_and_password() {
+        let usage = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+        for text in [
+            "headless server [options]",
+            "headless validate-map <PATH_OR_DIR> [options]",
+            "headless bench [options]",
+            "subcommands (headless binary):",
+            "server [options]",
+            "validate-map <PATH> [opts]",
+            "bench [options]",
+            "--password PW",
+            "--spectate",
+        ] {
+            assert!(usage.contains(text), "usage does not say: {text}");
+        }
     }
 
     #[test]
