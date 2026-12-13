@@ -146,7 +146,7 @@ Substitute `openmt2001.exe` (Windows) or `OpenMT2001.app/Contents/MacOS/openmt20
 - `--no-3d`: Use non-3D fallback audio.
 - `--seed VALUE`: Deterministic `u32` (decimal or `0x` hex) RNG seed for offline fresh games.
 - `--window-size WIDTHxHEIGHT` / `--window-mode windowed|borderless`: One-run window size and mode overrides.
-- `--preset original|enhanced` and repeatable `--render key=value`: One-run rendering overrides applied after `--preset`. Keys include `frame_layout=stretch|pillarbox|aspect|widescreen|integer`, `render_scale=native|fixed|0.5..=2.0`, `msaa=1|2|4|8`, `post_aa=off|fxaa`, `anisotropy=1|2|4|8|16`, `present_filter=linear|nearest|sharp-bilinear`, `ui_filter=original|mmpx2x`, `draw_distance_scale=1.0..=2.0`, `texture_overrides=true|false`, and `fog=true|false`.
+- `--preset original|enhanced` and repeatable `--render key=value`: One-run rendering overrides applied after `--preset`. Keys include `frame_layout=stretch|pillarbox|aspect|widescreen|integer`, `render_scale=native|fixed|0.5..=2.0`, `msaa=1|2|4|8`, `post_aa=off|fxaa`, `anisotropy=1|2|4|8|16`, `present_filter=linear|nearest|sharp-bilinear`, `ui_filter=original|mmpx2x`, `smooth_animations=true|false`, `draw_distance_scale=1.0..=2.0`, `texture_overrides=true|false`, and `fog=true|false`.
 - `--strict-v14`: Disable engine compatibility fixes (see [COMPATIBILITY.md](../COMPATIBILITY.md)).
 - `--exit-after SECONDS`: Auto-exit after N seconds (useful for smoke tests).
 - `--source-options STRING`: Pass native debug/test switches to the source parser.

@@ -78,8 +78,9 @@ impl Inspection {
         assets: &crate::selection::Assets,
         hovered: Option<crate::selection::Hit>,
         resident_hover: Option<crate::tooltip::world::Target>,
-        tick: u32,
+        tick: impl Into<f64>,
     ) -> Result<Option<crate::ui::Surface>, String> {
+        let tick = tick.into();
         let selected = self.committed_resident();
         let hovered_resident = match resident_hover {
             Some(crate::tooltip::world::Target::Descriptor {

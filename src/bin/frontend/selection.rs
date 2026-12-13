@@ -126,7 +126,9 @@ pub fn person_pick(
 pub struct MarkerState {
     selected: Option<Hit>,
     hovered: Option<Hit>,
-    pulse_phase: u32,
+    /// `picking::pulse_phase` bits, so a held (paused) phase compares equal and
+    /// a moving sub-tick phase invalidates the retained geometry.
+    pulse_phase: u64,
     residents: bool,
 }
 
@@ -134,7 +136,8 @@ pub struct ResidentMarkers<'a> {
     pub people: Option<&'a crate::people_scene::Layer>,
     pub hits: [Option<openmt2001::render_scene::DescriptorId>; 2],
     pub view: crate::people_scene::MarkerView,
-    pub tick: u32,
+    /// Whole logic tick, or its sub-tick value under Smooth Animations.
+    pub tick: f64,
 }
 
 /// Original 4b880c updates each category's dynamic +0xb8 bit1 from 4e0a10.
@@ -364,16 +367,17 @@ impl Assets {
         state: &mut Option<MarkerState>,
         hits: [Option<Hit>; 2],
         scene: &openmt2001::render_scene::Scene,
-        world_tick: u32,
+        world_tick: impl Into<f64>,
         invalidated: bool,
     ) -> Result<Option<crate::ui::Surface>, String> {
+        let world_tick = world_tick.into();
         let [selected, hovered] = hits;
         let next = MarkerState {
             residents: false,
             selected,
             hovered,
             pulse_phase: if selected.is_some() {
-                world_tick & 31
+                openmt2001::picking::pulse_phase(world_tick).to_bits()
             } else {
                 0
             },
@@ -452,8 +456,9 @@ impl Assets {
         selected: Option<Hit>,
         hovered: Option<Hit>,
         scene: &openmt2001::render_scene::Scene,
-        world_tick: u32,
+        world_tick: impl Into<f64>,
     ) -> Result<crate::ui::Surface, String> {
+        let world_tick = world_tick.into();
         let mut surface = self.marker.clone();
         surface.vertices.clear();
         surface.alpha.clear();
@@ -485,7 +490,7 @@ impl Assets {
                     [block.center[0], 0., block.center[1]],
                 )
             };
-            let markers = openmt2001::picking::block_markers(
+            let markers = openmt2001::picking::block_markers_at(
                 &bounds,
                 translation,
                 if selected { 0xff00fe00 } else { 0x9f5f5ffe },
@@ -1606,6 +1611,60 @@ mod tests {
         let hover_only = refresh(15, [None, hovered], false).unwrap();
         assert_eq!(hover_only.vertices, second.vertices[split..]);
         assert!(refresh(16, [None, hovered], false).is_none());
+    }
+
+    #[test]
+    fn smooth_marker_phase_moves_between_ticks_and_holds_when_the_clock_holds() {
+        let scene = synthetic_scene();
+        let blocks = [0., 200.]
+            .into_iter()
+            .enumerate()
+            .map(|(id, x)| Block {
+                id,
+                name: format!("Block {id}"),
+                text_id: 0,
+                kind: 0,
+                center: [x, 0.],
+                size: [82.; 2],
+                pavement_color: 0,
+                flags: 0,
+                street_sides: 0,
+            })
+            .collect();
+        let mut assets = Assets::descriptor_test_assets(blocks, [0; 116]);
+        assets.marker.vertices = vec![
+            [0., 0., 0., 1., 1., 1., 0., 0.],
+            [1., 0., 0., 1., 1., 1., 1., 0.],
+            [0., 1., 0., 1., 1., 1., 0., 1.],
+        ];
+        assets.marker.alpha = vec![255; 3];
+        let selected = Some(Hit {
+            category: 0,
+            building: None,
+        });
+        let mut state = None;
+        let mut refresh = |tick: f64| {
+            assets
+                .refresh_marker_surface(&mut state, [selected, None], &scene, tick, false)
+                .unwrap()
+        };
+        let whole = refresh(20.).unwrap();
+        // A held (paused) sub-tick phase keeps the retained geometry: no rebuild.
+        for _ in 0..50 {
+            assert!(refresh(20.).is_none());
+        }
+        // Each new sub-tick fraction rebuilds, and lands between its neighbours.
+        let quarter = refresh(20.25).unwrap();
+        let half = refresh(20.5).unwrap();
+        assert!(refresh(20.5).is_none());
+        let next = refresh(21.).unwrap();
+        let x = |surface: &crate::ui::Surface| surface.vertices[1][0];
+        let (a, q, h, b) = (x(&whole), x(&quarter), x(&half), x(&next));
+        assert!(a != b);
+        assert!((q - a).abs() < (h - a).abs() && (h - a).abs() < (b - a).abs());
+        assert!(((h - a) - (b - a) / 2.).abs() < 1e-4);
+        // Whole ticks keep the original repeating 32-tick phase.
+        assert!(refresh(21. + 32.).is_none());
     }
 
     #[test]

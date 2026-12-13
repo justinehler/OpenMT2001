@@ -210,6 +210,38 @@ pub struct Layer {
     suncolors: openmt2001::lighting::SunColors,
     surfaces: Vec<OwnedDraw>,
     range: Range<usize>,
+    /// Logic tick (`world.clock.timing[0]`) this snapshot was taken at.
+    tick: u32,
+    /// Previous snapshot's poses, kept only while Smooth Animations is on.
+    motion: Option<Motion>,
+}
+
+/// One transport object's descriptor position and producer matrix.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pose {
+    position: [f32; 3],
+    matrix: [f32; 12],
+}
+impl Pose {
+    fn of(auxiliary: &[u8; 284]) -> Self {
+        let f = |at: usize| f32::from_le_bytes(auxiliary[at..at + 4].try_into().unwrap());
+        Self {
+            position: std::array::from_fn(|axis| f(4 + axis * 4)),
+            matrix: std::array::from_fn(|cell| f(0xbc + cell * 4)),
+        }
+    }
+    fn translation(&self) -> [f32; 3] {
+        [self.matrix[9], self.matrix[10], self.matrix[11]]
+    }
+}
+/// Visual-only blend between the previous and current snapshot (see
+/// `smooth_motion`). The snapshot itself is never modified.
+struct Motion {
+    /// Previous pose per auxiliary, aligned with `Layer::auxiliaries`; `None`
+    /// snaps.
+    prior: Vec<Option<Pose>>,
+    /// Fraction from the previous to the current snapshot, `0..=1`.
+    blend: f32,
 }
 
 impl Layer {
@@ -225,6 +257,7 @@ impl Layer {
             resources,
             auxiliaries,
             session.transport.environment.rope.positions.clone(),
+            session.world.clock.timing[0],
         )
     }
 
@@ -234,6 +267,7 @@ impl Layer {
         resources: &Resources,
         auxiliaries: Vec<[u8; 284]>,
         rope_positions: Vec<[f32; 3]>,
+        tick: u32,
     ) -> Result<Self, String> {
         let suncolors = openmt2001::lighting::SunColors::parse(suncols)?;
         suncolors.sample(hour, 0)?;
@@ -245,7 +279,119 @@ impl Layer {
             suncolors,
             surfaces: resources.surfaces.clone(),
             range: 0..0,
+            tick,
+            motion: None,
         })
+    }
+
+    /// Keep `previous`'s poses so frames between two 25 Hz snapshots can blend
+    /// from them to this snapshot (Smooth Animations). The producer records
+    /// carry no entity id, so objects are paired by model and order of
+    /// appearance, and a pair that turned or moved further than one object can
+    /// in the elapsed ticks (or any crane part, whose rope is not blended)
+    /// snaps instead of gliding. Replaces any earlier motion.
+    pub fn retain_motion(&mut self, previous: &Self) {
+        let span = self.tick.wrapping_sub(previous.tick) as i32;
+        if span <= 0 || span as u32 > crate::smooth_motion::MAX_CONTINUOUS_SPAN {
+            self.motion = None;
+            return;
+        }
+        let mut earlier: BTreeMap<u32, Vec<&[u8; 284]>> = BTreeMap::new();
+        for auxiliary in &previous.auxiliaries {
+            earlier
+                .entry(reference(auxiliary))
+                .or_default()
+                .push(auxiliary);
+        }
+        let mut seen: BTreeMap<u32, usize> = BTreeMap::new();
+        let prior: Vec<Option<Pose>> = self
+            .auxiliaries
+            .iter()
+            .map(|auxiliary| {
+                let reference = reference(auxiliary);
+                let ordinal = seen.entry(reference).or_default();
+                let old = earlier.get(&reference)?.get(*ordinal)?;
+                *ordinal += 1;
+                let drawable = |record: &[u8; 284]| record[0xb8] & 1 != 0 && record[0xb8] & 8 == 0;
+                if is_crane_model(reference) || !drawable(old) || !drawable(auxiliary) {
+                    return None;
+                }
+                let (old, new) = (Pose::of(old), Pose::of(auxiliary));
+                let turn = old
+                    .matrix
+                    .iter()
+                    .zip(&new.matrix)
+                    .take(9)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0., f32::max);
+                (old.matrix.iter().all(|v| v.is_finite())
+                    && turn <= crate::smooth_motion::TRANSPORT_TURN_PER_TICK * span as f32
+                    && crate::smooth_motion::is_continuous_step(
+                        old.translation(),
+                        new.translation(),
+                        span as u32,
+                        crate::smooth_motion::TRANSPORT_STEP_PER_TICK,
+                    ))
+                .then_some(old)
+            })
+            .collect();
+        // With nothing to blend, keep no motion so no frame is rebuilt for it.
+        self.motion = prior
+            .iter()
+            .any(Option::is_some)
+            .then_some(Motion { prior, blend: 1. });
+    }
+
+    /// Logic tick this snapshot was taken at.
+    pub fn tick(&self) -> u32 {
+        self.tick
+    }
+
+    /// Drop retained motion (Smooth Animations turned off). Returns whether the
+    /// draws showed a blend that must now be rebuilt as the exact snapshot.
+    pub fn clear_motion(&mut self) -> bool {
+        self.motion.take().is_some_and(|motion| motion.blend < 1.)
+    }
+
+    /// Fraction of the way from the retained previous poses to this snapshot.
+    /// Returns whether a blend is active and its value changed, i.e. whether the
+    /// transport draws must be rebuilt. `1.0` is the exact snapshot.
+    pub fn set_blend(&mut self, alpha: f32) -> bool {
+        let Some(motion) = &mut self.motion else {
+            return false;
+        };
+        let alpha = alpha.clamp(0., 1.);
+        let changed = motion.blend.to_bits() != alpha.to_bits();
+        motion.blend = alpha;
+        changed
+    }
+
+    /// The auxiliary to submit for object `index`: the snapshot itself, or its
+    /// blend with the previous snapshot while one is active.
+    fn pose(&self, index: usize) -> std::borrow::Cow<'_, [u8; 284]> {
+        let snapshot = &self.auxiliaries[index];
+        let Some(Motion { prior, blend }) = &self.motion else {
+            return std::borrow::Cow::Borrowed(snapshot);
+        };
+        let Some(Some(old)) = prior.get(index) else {
+            return std::borrow::Cow::Borrowed(snapshot);
+        };
+        if *blend >= 1. {
+            return std::borrow::Cow::Borrowed(snapshot);
+        }
+        let new = Pose::of(snapshot);
+        let mut auxiliary = *snapshot;
+        let mut put = |at: usize, from: f32, to: f32| {
+            let value = crate::smooth_motion::lerp(from, to, *blend);
+            auxiliary[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        };
+        for axis in 0..3 {
+            put(4 + axis * 4, old.position[axis], new.position[axis]);
+        }
+        for cell in 0..12 {
+            put(0xbc + cell * 4, old.matrix[cell], new.matrix[cell]);
+        }
+        std::borrow::Cow::Owned(auxiliary)
     }
 
     pub fn replace_attachment(&mut self, previous: &Self) -> Result<(), String> {
@@ -298,7 +444,9 @@ impl Layer {
             return Ok(self.range.clone());
         };
         let color = |value: u32| [16, 8, 0].map(|shift| ((value >> shift) & 255) as f32 / 255.);
-        for auxiliary in &self.auxiliaries {
+        for index in 0..self.auxiliaries.len() {
+            let pose = self.pose(index);
+            let auxiliary: &[u8; 284] = &pose;
             let reference = reference(auxiliary);
             let model = self
                 .models
@@ -442,6 +590,158 @@ mod tests {
         assert_eq!(model.flags, flags);
         assert_eq!(model.parts[0].vertices.len(), 3);
         model
+    }
+
+    const TRAIN: u32 = 0x6887e0;
+
+    fn layer_of(tick: u32, auxiliaries: Vec<[u8; 284]>) -> Layer {
+        let mut tga = vec![0; 18 + 384 * 177 * 4];
+        tga[2] = 2;
+        tga[12..14].copy_from_slice(&384_u16.to_le_bytes());
+        tga[14..16].copy_from_slice(&177_u16.to_le_bytes());
+        tga[16..18].copy_from_slice(&[32, 8]);
+        let markers = 18 + (177 - 97) * 384 * 4;
+        tga[markers] = 64;
+        tga[markers + 4] = 192;
+        Layer {
+            auxiliaries,
+            models: Arc::new(BTreeMap::new()),
+            rope_sources: Arc::new(Vec::new()),
+            rope_positions: Vec::new(),
+            suncolors: openmt2001::lighting::SunColors::parse(&tga).unwrap(),
+            surfaces: Vec::new(),
+            range: 0..0,
+            tick,
+            motion: None,
+        }
+    }
+
+    fn translation(layer: &Layer, index: usize) -> [f32; 3] {
+        Pose::of(&layer.pose(index)).translation()
+    }
+
+    fn trains(previous: Vec<[u8; 284]>, current: Vec<[u8; 284]>, span: u32) -> Layer {
+        let before = layer_of(500, previous);
+        let mut after = layer_of(500 + span, current);
+        after.retain_motion(&before);
+        after
+    }
+
+    #[test]
+    fn smooth_train_interpolates_matrix_translation_and_descriptor_position() {
+        let mut train = trains(
+            vec![descriptor(TRAIN, [100., 0., 50.])],
+            vec![descriptor(TRAIN, [104., 0., 50.])],
+            1,
+        );
+        assert!(train.set_blend(0.25));
+        assert_eq!(translation(&train, 0), [101., 0., 50.]);
+        let drawn = train.pose(0);
+        let position: [f32; 3] = std::array::from_fn(|axis| {
+            f32::from_le_bytes(drawn[4 + axis * 4..8 + axis * 4].try_into().unwrap())
+        });
+        assert_eq!(position, [101., 0., 50.]);
+        // The rotation rows (identity here) stay a valid rotation.
+        assert_eq!(
+            &Pose::of(&drawn).matrix[..9],
+            &[1., 0., 0., 0., 1., 0., 0., 0., 1.]
+        );
+        assert!(train.set_blend(1.));
+        assert_eq!(*train.pose(0), train.auxiliaries[0]);
+        assert!(!train.set_blend(1.));
+    }
+
+    #[test]
+    fn smooth_pairs_same_model_objects_by_order_and_snaps_everything_else() {
+        let a = descriptor(TRAIN, [0., 0., 0.]);
+        let b = descriptor(TRAIN, [500., 0., 0.]);
+        let a2 = descriptor(TRAIN, [3., 0., 0.]);
+        let b2 = descriptor(TRAIN, [503., 0., 0.]);
+        let mut layer = trains(vec![a, b], vec![a2, b2], 1);
+        layer.set_blend(0.5);
+        assert_eq!(translation(&layer, 0), [1.5, 0., 0.]);
+        assert_eq!(translation(&layer, 1), [501.5, 0., 0.]);
+
+        // A pair that moved further than a train can in one tick (swapped order,
+        // a respawn) snaps instead of streaking across the map.
+        let mut layer = trains(vec![a, b], vec![b2, a2], 1);
+        layer.set_blend(0.5);
+        assert_eq!(translation(&layer, 0), [503., 0., 0.]);
+        assert_eq!(translation(&layer, 1), [3., 0., 0.]);
+        // The same hop is plausible after enough ticks have passed.
+        let mut layer = trains(
+            vec![descriptor(TRAIN, [0.; 3])],
+            vec![descriptor(TRAIN, [40., 0., 0.])],
+            4,
+        );
+        layer.set_blend(0.5);
+        assert_eq!(translation(&layer, 0), [20., 0., 0.]);
+
+        // New objects, other models and hidden objects snap.
+        let mut layer = trains(
+            vec![descriptor(TRAIN, [0.; 3])],
+            vec![
+                descriptor(TRAIN, [1., 0., 0.]),
+                descriptor(TRAIN, [1., 0., 0.]),
+            ],
+            1,
+        );
+        layer.set_blend(0.5);
+        assert_eq!(translation(&layer, 0), [0.5, 0., 0.]);
+        assert_eq!(translation(&layer, 1), [1., 0., 0.]);
+        let mut layer = trains(
+            vec![descriptor(TRAIN, [0.; 3])],
+            vec![descriptor(0x688800, [1., 0., 0.])],
+            1,
+        );
+        layer.set_blend(0.5);
+        assert_eq!(translation(&layer, 0), [1., 0., 0.]);
+        let mut hidden = descriptor(TRAIN, [1., 0., 0.]);
+        hidden[0xb8] = 0;
+        let mut layer = trains(vec![descriptor(TRAIN, [0.; 3])], vec![hidden], 1);
+        layer.set_blend(0.5);
+        assert_eq!(translation(&layer, 0), [1., 0., 0.]);
+    }
+
+    #[test]
+    fn smooth_snaps_sharp_turns_and_crane_parts_and_is_exact_without_motion() {
+        let turned = |reference| {
+            let mut after = descriptor(reference, [1., 0., 0.]);
+            // Rotate the first matrix row by 90 degrees.
+            after[0xbc..0xbc + 4].copy_from_slice(&0_f32.to_le_bytes());
+            after[0xbc + 8..0xbc + 12].copy_from_slice(&1_f32.to_le_bytes());
+            after
+        };
+        let mut layer = trains(vec![descriptor(TRAIN, [0.; 3])], vec![turned(TRAIN)], 1);
+        layer.set_blend(0.5);
+        assert_eq!(*layer.pose(0), layer.auxiliaries[0]);
+        // Crane parts are never blended: their rope is drawn from separate state.
+        let mut crane = trains(
+            vec![descriptor(transport::CRANE_ARM, [0.; 3])],
+            vec![descriptor(transport::CRANE_ARM, [1., 0., 0.])],
+            1,
+        );
+        crane.set_blend(0.5);
+        assert_eq!(translation(&crane, 0), [1., 0., 0.]);
+        // Rewinds, repeated ticks and huge gaps keep no motion at all.
+        for (from, to) in [(500, 500), (500, 499), (500, 600)] {
+            let before = layer_of(from, vec![descriptor(TRAIN, [0.; 3])]);
+            let mut after = layer_of(to, vec![descriptor(TRAIN, [1., 0., 0.])]);
+            after.retain_motion(&before);
+            assert!(after.motion.is_none(), "{from}->{to}");
+            assert!(!after.set_blend(0.5));
+        }
+        let mut plain = layer_of(1, vec![descriptor(TRAIN, [3., 0., 0.])]);
+        assert!(!plain.set_blend(0.5));
+        assert!(matches!(plain.pose(0), std::borrow::Cow::Borrowed(_)));
+        let mut live = trains(
+            vec![descriptor(TRAIN, [0.; 3])],
+            vec![descriptor(TRAIN, [1., 0., 0.])],
+            1,
+        );
+        live.set_blend(0.5);
+        assert!(live.clear_motion());
+        assert!(!live.clear_motion());
     }
 
     fn sample() -> openmt2001::flyby::CameraSample {
@@ -784,6 +1084,7 @@ mod tests {
                 &resources,
                 auxiliaries,
                 transport.environment.rope.positions.clone(),
+                0,
             )
             .unwrap();
             let mut scene = city.clone();

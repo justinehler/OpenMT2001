@@ -1695,6 +1695,10 @@ pub(crate) struct Inspection {
     people: Option<crate::people_scene::Layer>,
     people_pending: Option<mpsc::Receiver<Result<crate::people_scene::Layer, String>>>,
     people_tick: Option<u32>,
+    /// Opt-in Smooth Animations clocks (visual only): `motion_clock` follows
+    /// arriving actor snapshots, `pulse_clock` follows the logic tick.
+    motion_clock: crate::smooth_motion::Smooth,
+    pulse_clock: crate::smooth_motion::Smooth,
     marker_updates: draw::world_sessions::MarkerUpdates,
     vehicles: Option<crate::vehicle_scene::Layer>,
     vehicles_pending: Option<mpsc::Receiver<Result<crate::vehicle_scene::Layer, String>>>,
@@ -1966,6 +1970,7 @@ pub struct Intro {
     post_aa: crate::render_settings::PostAa,
     fog_enabled: bool,
     turbo_speed_enabled: bool,
+    smooth_animations: bool,
     world_size: [f32; 2],
     content_notice: content_notice::Overlay,
     autosave_notice: autosave_notice::Overlay,
@@ -2518,6 +2523,7 @@ impl Intro {
             post_aa: settings.post_aa,
             fog_enabled: settings.fog,
             turbo_speed_enabled: settings.turbo_speed,
+            smooth_animations: settings.smooth_animations,
             world_size: crate::frame_target::world_logical_size(
                 [window.width, window.height],
                 settings.frame_layout,

@@ -5,7 +5,7 @@ use crate::ui::{self, Surface};
 use openmt2001::{
     archive::ArchiveIndex,
     board::Block,
-    navigator_map::{ownership_colour, ownership_quad, rectangle},
+    navigator_map::{ownership_colour_pulse, ownership_quad, rectangle},
     render::{PreparedScene, Renderer},
 };
 pub struct Navigator {
@@ -318,7 +318,7 @@ impl Navigator {
         renderer: &Renderer,
         owners: &[Option<Owner>],
     ) -> Result<PreparedScene, String> {
-        let arrow = self.arrow_surface([0., 0.], 0., 0);
+        let arrow = self.arrow_surface([0., 0.], 0., 0.);
         let ownership = self.ownership_surface(owners, 0);
         let mut draws: Vec<_> = self.surfaces.iter().map(Surface::draw).collect();
         draws.push(ownership.draw());
@@ -326,6 +326,17 @@ impl Navigator {
         renderer.prepare(&draws, overlay_matrix(), None)
     }
     fn ownership_surface(&self, owners: &[Option<Owner>], tick: u32) -> Surface {
+        self.ownership_surface_at(owners, tick, f64::from(tick))
+    }
+    /// `pulse_tick` drives only the brightness pulse; the on/off blink of an
+    /// expiring owner keeps the whole `tick`.
+    fn ownership_surface_at(
+        &self,
+        owners: &[Option<Owner>],
+        tick: u32,
+        pulse_tick: f64,
+    ) -> Surface {
+        let pulse = openmt2001::picking::pulse_phase(pulse_tick) as f32;
         let mut surface = self.ownership.clone();
         for block in &self.blocks {
             if let Some(owner) = owners.get(block.id).copied().flatten() {
@@ -333,17 +344,23 @@ impl Navigator {
                     ownership_quad(origin(self.bounds), block.center, block.size)
                         .map(|p| [p[0], p[1]]),
                     [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
-                    [ownership_colour(block.id, owner.colour, owner.remaining, owner.current, tick);
-                        4],
+                    [ownership_colour_pulse(
+                        block.id,
+                        owner.colour,
+                        owner.remaining,
+                        owner.current,
+                        tick,
+                        pulse,
+                    ); 4],
                 );
             }
         }
         surface
     }
-    fn arrow_surface(&self, eye: [f32; 2], angle: f32, tick: u32) -> Surface {
+    fn arrow_surface(&self, eye: [f32; 2], angle: f32, tick: f64) -> Surface {
         let mut arrow = self.arrow.clone();
         arrow.quad(
-            arrow_quad(origin(self.bounds), eye, angle, tick).map(|p| [p[0], p[1]]),
+            arrow_quad_at(origin(self.bounds), eye, angle, tick).map(|p| [p[0], p[1]]),
             [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
             [0xffffffff; 4],
         );
@@ -357,7 +374,7 @@ impl Navigator {
         eye: [f32; 2],
         angle: f32,
     ) -> Result<(), String> {
-        let arrow = self.arrow_surface(eye, angle, 0);
+        let arrow = self.arrow_surface(eye, angle, 0.);
         renderer.update_surface(
             scene,
             self.surfaces.len() + 1,
@@ -368,16 +385,18 @@ impl Navigator {
     }
     /// Both original43d691 ownership colors and43db43 arrow size use822d40.
     /// Update only these two retained surfaces; preserve base city geometry.
+    /// `pulse_tick` is the whole `tick` as a float unless Smooth Animations
+    /// supplies a sub-tick value, which moves only the two pulses.
     pub fn update_ownership_arrow(
         &self,
         renderer: &Renderer,
         scene: &mut PreparedScene,
         eye: [f32; 2],
         angle: f32,
-        tick: u32,
+        (tick, pulse_tick): (u32, f64),
         owners: &[Option<Owner>],
     ) -> Result<(), String> {
-        let ownership = self.ownership_surface(owners, tick);
+        let ownership = self.ownership_surface_at(owners, tick, pulse_tick);
         renderer.update_surface(
             scene,
             self.surfaces.len(),
@@ -385,7 +404,7 @@ impl Navigator {
             overlay_matrix(),
             None,
         )?;
-        let arrow = self.arrow_surface(eye, angle, tick);
+        let arrow = self.arrow_surface(eye, angle, pulse_tick);
         renderer.update_surface(
             scene,
             self.surfaces.len() + 1,
@@ -450,8 +469,13 @@ fn hit(origin: [f32; 2], center: [f32; 2], size: [f32; 2], point: [i32; 2]) -> b
 }
 
 /// Original43db40. Tick is simulation time; paused inspection passes zero.
+#[cfg(test)]
 fn arrow_quad(origin: [f32; 2], eye: [f32; 2], angle: f32, tick: u32) -> [[f32; 3]; 4] {
-    let pulse = (f64::from((tick & 31) as i32 - 15).abs() * f64::from(1f32 / 15.)).powi(2) * 4.;
+    arrow_quad_at(origin, eye, angle, f64::from(tick))
+}
+/// `arrow_quad` for a possibly fractional tick; whole ticks are the original steps.
+fn arrow_quad_at(origin: [f32; 2], eye: [f32; 2], angle: f32, tick: f64) -> [[f32; 3]; 4] {
+    let pulse = (openmt2001::picking::pulse_phase(tick) * f64::from(1f32 / 15.)).powi(2) * 4.;
     let a = -f64::from(angle);
     let mut x =
         (f64::from(eye[0]) * f64::from(0.1f32) + f64::from(origin[0]) + a.cos() * pulse) as f32;
@@ -710,7 +734,7 @@ mod tests {
                         &mut overlay,
                         [-220., -30.1],
                         -1.5,
-                        tick,
+                        (tick, f64::from(tick)),
                         &synthetic,
                     )
                     .unwrap();
@@ -752,7 +776,7 @@ mod tests {
             );
             let count = u32::from(w(at + 28) != 0 && w(at + 32) != 0);
             assert_eq!(count, w(at + 52), "gate {case}");
-            let colour = super::ownership_colour(
+            let colour = openmt2001::navigator_map::ownership_colour(
                 w(at + 24) as usize,
                 w(at + 36),
                 w(at + 40) as i32,
@@ -920,3 +944,32 @@ mod tests {
 #[cfg(test)]
 #[path = "navigator/hover_tests.rs"]
 pub(crate) mod hover_tests;
+
+#[cfg(test)]
+mod smooth_tests {
+    use super::{arrow_quad, arrow_quad_at};
+
+    #[test]
+    fn whole_ticks_are_the_original_arrow_and_sub_ticks_slide_between_them() {
+        let (origin, eye, angle) = ([320., 240.], [-220., -30.1], -1.5);
+        for tick in 0..70u32 {
+            let whole = arrow_quad(origin, eye, angle, tick);
+            let wide = arrow_quad_at(origin, eye, angle, f64::from(tick));
+            for (a, b) in whole.iter().flatten().zip(wide.iter().flatten()) {
+                assert_eq!(a.to_bits(), b.to_bits(), "tick {tick}");
+            }
+        }
+        // The arrow bobs along its heading; each sub-tick sample lies between
+        // the neighbouring whole-tick positions and the motion never reverses.
+        let along = |tick: f64| arrow_quad_at(origin, eye, angle, tick)[0];
+        let mut last = along(2.)[1];
+        for step in 1..=100 {
+            let tick = 2. + f64::from(step) * 0.01;
+            let now = along(tick)[1];
+            let (a, b) = (along(2.)[1], along(3.)[1]);
+            assert!(now >= a.min(b) - 1e-3 && now <= a.max(b) + 1e-3, "{tick}");
+            assert!((now - last).abs() < 0.2, "arrow jumped at {tick}");
+            last = now;
+        }
+    }
+}

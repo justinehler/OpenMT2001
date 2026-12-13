@@ -470,6 +470,42 @@ mod tests {
     }
 
     #[test]
+    fn smooth_animations_round_trips_in_config_json_under_both_presets() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-smooth-animations");
+        let path = scratch.0.join("config.json");
+        assert!(!load(&scratch.0, &path).unwrap().smooth_animations);
+
+        // Original keeps it off and writes that out explicitly.
+        save(&path, &RenderSettings::original()).unwrap();
+        let reloaded = load(&scratch.0, &path).unwrap();
+        assert!(!reloaded.smooth_animations);
+        assert_eq!(reloaded.preset, Preset::Original);
+
+        // Enhanced turns it on.
+        save(&path, &RenderSettings::enhanced()).unwrap();
+        let reloaded = load(&scratch.0, &path).unwrap();
+        assert!(reloaded.smooth_animations);
+        assert_eq!(reloaded, RenderSettings::enhanced());
+
+        // A preset-only file written before the setting existed still resolves
+        // to the preset's value.
+        let mut config = Config::load(&path).unwrap();
+        let mut fields = engine(&config).unwrap();
+        fields.remove("smooth_animations");
+        config
+            .extensions
+            .insert("engine".into(), Value::Object(fields));
+        config.save(&path).unwrap();
+        assert!(load(&scratch.0, &path).unwrap().smooth_animations);
+
+        // Enhanced with it switched off keeps the choice.
+        let mut custom = RenderSettings::enhanced();
+        custom.smooth_animations = false;
+        save(&path, &custom).unwrap();
+        assert!(!load(&scratch.0, &path).unwrap().smooth_animations);
+    }
+
+    #[test]
     fn show_fps_overlay_defaults_off_and_round_trips_in_config_json() {
         let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-fps-overlay");
         let path = scratch.0.join("config.json");

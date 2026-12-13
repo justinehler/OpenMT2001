@@ -310,6 +310,9 @@ impl Intro {
         if let Some(enabled) = apply.turbo_speed {
             self.set_turbo_speed_enabled(enabled);
         }
+        if let Some(enabled) = apply.smooth_animations {
+            self.smooth_animations = enabled;
+        }
         if let Some(enabled) = apply.modern_camera {
             self.set_modern_camera(enabled);
         }

@@ -24,7 +24,7 @@ const ROW_LEFT: f32 = 40.;
 const ROW_RIGHT: f32 = 600.;
 const ROW_START_Y: f32 = 82.;
 const ROW_HEIGHT: f32 = 23.;
-const ROW_PITCH: f32 = 27.;
+const ROW_PITCH: f32 = 25.;
 const LEFT_ARROW_BOUNDS_X: [f32; 2] = [280., 302.];
 const VALUE_BOUNDS_X: [f32; 2] = [304., 458.];
 const RIGHT_ARROW_BOUNDS_X: [f32; 2] = [460., 482.];
@@ -114,7 +114,7 @@ impl SettingsTab {
     }
 }
 
-const DISPLAY_ROWS: [SettingRow; 11] = [
+const DISPLAY_ROWS: [SettingRow; 12] = [
     SettingRow::Preset,
     SettingRow::WindowMode,
     SettingRow::WindowSize,
@@ -126,6 +126,7 @@ const DISPLAY_ROWS: [SettingRow; 11] = [
     SettingRow::Anisotropy,
     SettingRow::PresentFilter,
     SettingRow::UiFilter,
+    SettingRow::SmoothAnimations,
 ];
 
 const CONTROLS_ROWS: [SettingRow; 9] = [
@@ -243,6 +244,7 @@ pub enum SettingRow {
     Anisotropy,
     PresentFilter,
     UiFilter,
+    SmoothAnimations,
     DrawDistance,
     Fog,
     TextureOverrides,
@@ -259,7 +261,7 @@ pub enum SettingRow {
 }
 
 impl SettingRow {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Preset,
         Self::WindowMode,
         Self::WindowSize,
@@ -271,6 +273,7 @@ impl SettingRow {
         Self::Anisotropy,
         Self::PresentFilter,
         Self::UiFilter,
+        Self::SmoothAnimations,
         Self::DrawDistance,
         Self::Fog,
         Self::TextureOverrides,
@@ -298,7 +301,8 @@ impl SettingRow {
             | Self::PostAa
             | Self::Anisotropy
             | Self::PresentFilter
-            | Self::UiFilter => SettingsTab::Display,
+            | Self::UiFilter
+            | Self::SmoothAnimations => SettingsTab::Display,
             Self::DrawDistance
             | Self::Fog
             | Self::TextureOverrides
@@ -335,6 +339,7 @@ impl SettingRow {
             Self::Anisotropy => "Anisotropy",
             Self::PresentFilter => "Present Filter",
             Self::UiFilter => "UI Filter",
+            Self::SmoothAnimations => "Smooth Animations",
             Self::DrawDistance => "View Distance",
             Self::Fog => "Fog",
             Self::TextureOverrides => "Texture Overrides",
@@ -358,6 +363,7 @@ impl SettingRow {
             | Self::FpsCap
             | Self::RenderScale
             | Self::PostAa
+            | Self::SmoothAnimations
             | Self::Fog
             | Self::FpsOverlay
             | Self::TurboSpeed
@@ -420,6 +426,7 @@ impl SettingRow {
                 UiFilter::Original => "Original".into(),
                 UiFilter::Mmpx2x => "MMPX 2x".into(),
             },
+            Self::SmoothAnimations => bool_on_off(settings.smooth_animations).into(),
             Self::DrawDistance => format_scale_factor(settings.draw_distance_scale),
             Self::Fog => bool_on_off(settings.fog).into(),
             Self::TextureOverrides => bool_on_off(settings.texture_overrides).into(),
@@ -459,6 +466,7 @@ impl SettingRow {
             Self::Anisotropy => current.anisotropy != startup.anisotropy,
             Self::PresentFilter => current.present_filter != startup.present_filter,
             Self::UiFilter => current.ui_filter != startup.ui_filter,
+            Self::SmoothAnimations => current.smooth_animations != startup.smooth_animations,
             Self::DrawDistance => {
                 (current.draw_distance_scale - startup.draw_distance_scale).abs() > 1e-4
             }
@@ -524,6 +532,7 @@ pub struct LiveApply {
     pub post_aa: Option<PostAa>,
     pub anisotropy: Option<u8>,
     pub ui_filter: Option<UiFilter>,
+    pub smooth_animations: Option<bool>,
     pub draw_distance_scale: Option<f32>,
     pub fog: Option<bool>,
     pub show_fps_overlay: Option<bool>,
@@ -554,6 +563,7 @@ impl LiveApply {
             || self.post_aa.is_some()
             || self.anisotropy.is_some()
             || self.ui_filter.is_some()
+            || self.smooth_animations.is_some()
             || self.draw_distance_scale.is_some()
             || self.fog.is_some()
             || self.show_fps_overlay.is_some()
@@ -911,6 +921,10 @@ impl EngineSettingsUi {
                 s.ui_filter = cycle_slice(s.ui_filter, UI_FILTER_CHOICES, direction);
                 s.preset = Preset::Custom;
             }
+            SettingRow::SmoothAnimations => {
+                s.smooth_animations = !s.smooth_animations;
+                s.preset = Preset::Custom;
+            }
             SettingRow::DrawDistance => {
                 s.draw_distance_scale =
                     cycle_f32(s.draw_distance_scale, DRAW_DISTANCE_CHOICES, direction);
@@ -1009,6 +1023,9 @@ impl EngineSettingsUi {
                 .then_some(after.anisotropy),
             ui_filter: (preset_reset || after.ui_filter != before.ui_filter)
                 .then_some(after.ui_filter),
+            smooth_animations: (preset_reset
+                || after.smooth_animations != before.smooth_animations)
+                .then_some(after.smooth_animations),
             draw_distance_scale: (preset_reset
                 || (after.draw_distance_scale - before.draw_distance_scale).abs() > 1e-4)
                 .then_some(after.draw_distance_scale),
@@ -1552,10 +1569,10 @@ mod tests {
         assert_eq!(ui.active_tab(), SettingsTab::Display);
         assert_eq!(ui.selected, 0);
 
-        // Wrapping upward on Display tab lands on its last row (UiFilter).
+        // Wrapping upward on Display tab lands on its last row (Smooth Animations).
         ui.handle_key(KeyAction::Up, &store);
         assert_eq!(ui.selected, SettingsTab::Display.rows().len() - 1);
-        assert_eq!(ui.selected_row(), Some(SettingRow::UiFilter));
+        assert_eq!(ui.selected_row(), Some(SettingRow::SmoothAnimations));
         ui.handle_key(KeyAction::Down, &store);
         assert_eq!(ui.selected, 0);
 
@@ -1571,10 +1588,10 @@ mod tests {
         ui.handle_key(KeyAction::PrevTab, &store);
         assert_eq!(ui.active_tab(), SettingsTab::Audio);
 
-        // Verify every row appears on exactly one tab and covers all 24 settings.
+        // Verify every row appears on exactly one tab and covers all 25 settings.
         let total_tab_rows: usize = SettingsTab::ALL.iter().map(|t| t.rows().len()).sum();
         assert_eq!(total_tab_rows, SettingRow::ALL.len());
-        assert_eq!(SettingRow::ALL.len(), 24);
+        assert_eq!(SettingRow::ALL.len(), 25);
 
         // Verify exact cycle lengths for every non-preset row across all 3 tabs.
         for (row, expected_count) in [
@@ -1588,6 +1605,7 @@ mod tests {
             (SettingRow::Anisotropy, 5),
             (SettingRow::PresentFilter, 3),
             (SettingRow::UiFilter, 2),
+            (SettingRow::SmoothAnimations, 2),
             (SettingRow::DrawDistance, 4),
             (SettingRow::Fog, 2),
             (SettingRow::TextureOverrides, 2),
@@ -1884,6 +1902,59 @@ mod tests {
         assert_eq!(reset.modern_camera, Some(false));
         let reloaded = storage::load(&scratch.0, &path).unwrap();
         assert!(!reloaded.turbo_speed && !reloaded.modern_camera);
+    }
+
+    #[test]
+    fn smooth_animations_row_lives_on_display_tab_toggles_persists_and_live_applies() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-ui-smooth");
+        let path = scratch.0.join("config.json");
+        let store = shared_store(&path);
+        let mut ui = EngineSettingsUi::new(RenderSettings::original(), RenderSettings::original());
+        ui.open();
+
+        assert_eq!(SettingRow::SmoothAnimations.label(), "Smooth Animations");
+        assert_eq!(SettingRow::SmoothAnimations.tab(), SettingsTab::Display);
+        assert!(
+            SettingsTab::Display
+                .rows()
+                .contains(&SettingRow::SmoothAnimations)
+        );
+        assert_eq!(SettingRow::SmoothAnimations.timing(), ApplyTiming::Live);
+        assert_eq!(
+            SettingRow::SmoothAnimations.display_value(&ui.settings),
+            "Off"
+        );
+
+        // Click the row's right stepper on the Display tab.
+        ui.set_tab(SettingsTab::Display);
+        let row = SettingRow::SmoothAnimations.tab_index();
+        ui.pointer(Some(center(EngineSettingsUi::row_right_arrow_bounds(row))));
+        ui.mouse_left(true, &store);
+        let on = ui.mouse_left(false, &store);
+        assert!(ui.settings.smooth_animations);
+        assert_eq!(ui.settings.preset, Preset::Custom);
+        assert_eq!(
+            SettingRow::SmoothAnimations.display_value(&ui.settings),
+            "On"
+        );
+        assert_eq!(on.smooth_animations, Some(true));
+        assert!(on.has_live_change());
+        assert!(!on.needs_restart && !on.needs_next_scene);
+        assert!(storage::load(&scratch.0, &path).unwrap().smooth_animations);
+
+        // Keyboard confirm toggles it back off and persists.
+        ui.select_row(SettingRow::SmoothAnimations);
+        let off = ui.handle_key(KeyAction::Confirm, &store);
+        assert_eq!(off.smooth_animations, Some(false));
+        assert!(!storage::load(&scratch.0, &path).unwrap().smooth_animations);
+
+        // Presets carry the default: Enhanced is on, Original is off.
+        let enhanced = ui.apply_enhanced_preset(&store);
+        assert_eq!(enhanced.smooth_animations, Some(true));
+        assert!(storage::load(&scratch.0, &path).unwrap().smooth_animations);
+        let reset = ui.reset_to_original(&store);
+        assert_eq!(reset.smooth_animations, Some(false));
+        assert!(!storage::load(&scratch.0, &path).unwrap().smooth_animations);
     }
 
     #[test]

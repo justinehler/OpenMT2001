@@ -417,6 +417,8 @@ impl Intro {
                         people,
                         people_pending: None,
                         people_tick: loaded.logic_tick,
+                        motion_clock: Default::default(),
+                        pulse_clock: Default::default(),
                         marker_updates: Default::default(),
                         vehicles,
                         vehicles_pending: None,

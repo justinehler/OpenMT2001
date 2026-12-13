@@ -515,6 +515,36 @@ pub fn block_markers(
     selected: bool,
     frame: u32,
 ) -> Result<[Marker; 8], String> {
+    block_markers_at(bounds, translation, color, selected, f64::from(frame))
+}
+
+/// Triangle wave of the original 32-frame marker, arrow and ownership pulse,
+/// `|(frame & 31) - 15|` (`0..=16`). An integer frame returns exactly the
+/// original integer value; a fractional frame blends linearly between the two
+/// neighbouring integer frames, so a display-rate sub-tick clock moves the pulse
+/// continuously and a whole-tick clock reproduces the original steps bit for bit.
+pub fn pulse_phase(frame: f64) -> f64 {
+    if !frame.is_finite() {
+        return 0.;
+    }
+    let whole = frame.floor();
+    let step = |at: f64| f64::from(((at.rem_euclid(32.)) as i32 - 15).unsigned_abs());
+    let low = step(whole);
+    let fraction = frame - whole;
+    if fraction == 0. {
+        return low;
+    }
+    low + (step(whole + 1.) - low) * fraction
+}
+
+/// `block_markers` driven by a possibly fractional frame (see `pulse_phase`).
+pub fn block_markers_at(
+    bounds: &[[f32; 3]; 8],
+    translation: [f32; 3],
+    color: u32,
+    selected: bool,
+    frame: f64,
+) -> Result<[Marker; 8], String> {
     if bounds
         .iter()
         .flatten()
@@ -523,12 +553,8 @@ pub fn block_markers(
     {
         return Err("unsupported marker coordinates".into());
     }
-    let phase = ((frame & 31) as i32 - 15).unsigned_abs();
-    let expansion = if selected {
-        f64::from(phase + 256) / 256.
-    } else {
-        1.
-    };
+    let phase = pulse_phase(frame);
+    let expansion = if selected { (phase + 256.) / 256. } else { 1. };
     let mut minimum = 100_000_000f32;
     for (corner, axis) in [(1, 0), (2, 1), (4, 2)] {
         let extent = (f64::from(bounds[corner][axis]) - f64::from(bounds[0][axis])).abs();
@@ -541,7 +567,7 @@ pub fn block_markers(
         scale = 3.;
     }
     let color = if selected {
-        let factor = 0.5 + f64::from(phase) / 32.;
+        let factor = 0.5 + phase / 32.;
         [0, 8, 16]
             .into_iter()
             .fold(color & 0xff00_0000, |result, shift| {
@@ -582,6 +608,68 @@ mod tests {
         let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
         let image = crate::pe::PeImage::parse(&bytes).unwrap();
         *image.game_data().unwrap().get(PICKING_BOX_FACES).unwrap()
+    }
+
+    #[test]
+    fn pulse_phase_is_the_original_triangle_on_whole_frames_and_linear_between() {
+        for frame in 0..200u32 {
+            let original = f64::from(((frame & 31) as i32 - 15).unsigned_abs());
+            assert_eq!(
+                super::pulse_phase(f64::from(frame)).to_bits(),
+                original.to_bits()
+            );
+        }
+        // Halfway between neighbouring whole frames is their average, including
+        // across the wrap (31 -> 32 is the original 16 -> 15).
+        assert_eq!(super::pulse_phase(20.5), 5.5);
+        assert_eq!(super::pulse_phase(12.5), 2.5);
+        assert_eq!(super::pulse_phase(15.25), 0.25);
+        assert_eq!(super::pulse_phase(31.5), 15.5);
+        // Continuous: no step between adjacent samples exceeds the slope of 1.
+        let mut previous = super::pulse_phase(0.);
+        for step in 1..=3200 {
+            let phase = super::pulse_phase(f64::from(step) * 0.01);
+            assert!((phase - previous).abs() <= 0.0100001, "step {step}");
+            previous = phase;
+        }
+        assert_eq!(super::pulse_phase(f64::NAN), 0.);
+        assert_eq!(super::pulse_phase(f64::INFINITY), 0.);
+    }
+
+    #[test]
+    fn fractional_marker_frames_match_whole_frames_and_blend_between_them() {
+        let bounds = super::category_bounds([]).unwrap();
+        let at = |selected, frame: f64| {
+            super::block_markers_at(&bounds, [3., 0., -2.], 0xff00fe00, selected, frame).unwrap()
+        };
+        for selected in [true, false] {
+            for frame in 0..70u32 {
+                let whole =
+                    super::block_markers(&bounds, [3., 0., -2.], 0xff00fe00, selected, frame)
+                        .unwrap();
+                let wide = at(selected, f64::from(frame));
+                for (a, b) in whole.iter().zip(&wide) {
+                    assert_eq!(a.position.map(f32::to_bits), b.position.map(f32::to_bits));
+                    assert_eq!(a.scale.map(f32::to_bits), b.scale.map(f32::to_bits));
+                    assert_eq!(a.color, b.color);
+                }
+            }
+        }
+        // Selected corners expand with the pulse; a fractional frame sits
+        // strictly between its neighbours, hover corners never pulse.
+        let (low, mid, high) = (at(true, 20.), at(true, 20.5), at(true, 21.));
+        for corner in 0..8 {
+            for axis in 0..3 {
+                let (a, m, b) = (
+                    low[corner].position[axis],
+                    mid[corner].position[axis],
+                    high[corner].position[axis],
+                );
+                assert!(m >= a.min(b) - 1e-6 && m <= a.max(b) + 1e-6);
+            }
+        }
+        assert_ne!(low[1].position, mid[1].position);
+        assert_eq!(at(false, 20.)[1].position, at(false, 20.5)[1].position);
     }
 
     #[test]

@@ -144,6 +144,8 @@ fn inspection(assets: &Assets) -> Inspection {
         people: None,
         people_pending: None,
         people_tick: None,
+        motion_clock: Default::default(),
+        pulse_clock: Default::default(),
         marker_updates: Default::default(),
         vehicles: None,
         vehicles_pending: None,
