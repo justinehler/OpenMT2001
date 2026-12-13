@@ -105,6 +105,7 @@ impl Intro {
                         })
                     }));
             let mut tutorial_control = None;
+            let current_logic_tick = view.logic_tick();
             if let Some(planning) = &mut view.planning {
                 planning.activity(admitted)?;
                 let occupied = view
@@ -172,9 +173,14 @@ impl Intro {
                             match result {
                                 Ok(None) => planning.close = true,
                                 Ok(Some(quote)) if quote.submitted => {
-                                    // The native pending-world entry begins at scale zero.
-                                    // Show its growth before the idle one-second refresh.
+                                    // The native pending-world entry begins at scale zero
+                                    // once the scheduled build command executes on a logic tick.
+                                    // Keep fast-snapshot polling armed across any pre-tick
+                                    // refresh until admission publishes a structural change.
                                     view.construction_active = true;
+                                    view.build_submitted_tick = Some(current_logic_tick);
+                                    view.last_status_query =
+                                        Instant::now() - std::time::Duration::from_secs(1);
                                     planning.restore_property_mode = true;
                                     planning.close = true;
                                 }

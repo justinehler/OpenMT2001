@@ -354,13 +354,18 @@ struct Model {
     parts: Vec<(openmt2001::people::PreparedPart, usize)>,
     uvs: Vec<[f32; 2]>,
 }
+type FramePartsCache = std::collections::HashMap<(usize, bool, i16), std::sync::Arc<[Part]>>;
+
 /// Original immutable texture pages, material assignments and family normals.
-/// Their lifetime is one retained session; actor poses and frames are never cached here.
+/// Their lifetime is one retained session; actor poses are never cached here,
+/// while static decoded `(row, lod, frame)` mesh triangles are cached on demand
+/// so 25 Hz resident queries avoid rebuilding and reallocating every frame mesh.
 pub struct Resources {
     surfaces: Vec<openmt2001::render_scene::OwnedDraw>,
     models: Vec<Model>,
     owner_colors: Option<[u32; 10]>,
     box_faces: PickingBoxFaces,
+    frame_parts: std::sync::Mutex<FramePartsCache>,
 }
 impl Resources {
     pub fn new(
@@ -470,6 +475,7 @@ impl Resources {
             models,
             owner_colors,
             box_faces,
+            frame_parts: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
 }
@@ -477,7 +483,7 @@ impl Resources {
 /// on their worker. Camera movement only changes the submitted GPU batches.
 pub struct Layer {
     residents: Vec<Resident>,
-    models: std::collections::BTreeMap<(usize, bool, i16), Vec<Part>>,
+    models: std::collections::BTreeMap<(usize, bool, i16), std::sync::Arc<[Part]>>,
     suncolors: openmt2001::lighting::SunColors,
     initial_time: (u32, u32),
     surfaces: Vec<openmt2001::render_scene::OwnedDraw>,
@@ -638,6 +644,11 @@ impl Layer {
             })
             .collect::<Result<_, String>>()?;
         let mut models = std::collections::BTreeMap::new();
+        let mut frame_cache = resources
+            .frame_parts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let empty_parts: std::sync::Arc<[Part]> = std::sync::Arc::from(Vec::new());
         for row in 0..40 {
             let frames: std::collections::BTreeSet<i16> = residents
                 .iter()
@@ -652,6 +663,9 @@ impl Layer {
                     i16::from_le_bytes(resident.auxiliary[0x2c..0x2e].try_into().unwrap())
                 })
                 .collect();
+            if frames.is_empty() {
+                continue;
+            }
             for lod in [false, true] {
                 if row >= 32 && lod {
                     continue;
@@ -663,17 +677,30 @@ impl Layer {
                 }];
                 if model.parts.is_empty() {
                     for &frame in &frames {
-                        models.insert((row, lod, frame), Vec::new());
+                        models.insert((row, lod, frame), std::sync::Arc::clone(&empty_parts));
                     }
                     continue;
                 }
-                let source = if row < 32 {
-                    session.people.geometry_source(row, lod)
-                } else {
-                    session.people.bag_source(row - 32)
-                }
-                .ok_or("missing people geometry")?;
+                let mut source = None;
                 for &frame in &frames {
+                    let key = (row, lod, frame);
+                    if let Some(cached) = frame_cache.get(&key) {
+                        models.insert(key, std::sync::Arc::clone(cached));
+                        continue;
+                    }
+                    let source = match source {
+                        Some(s) => s,
+                        None => {
+                            let s = if row < 32 {
+                                session.people.geometry_source(row, lod)
+                            } else {
+                                session.people.bag_source(row - 32)
+                            }
+                            .ok_or("missing people geometry")?;
+                            source = Some(s);
+                            s
+                        }
+                    };
                     let positions = source.positions(
                         usize::try_from(frame).map_err(|_| "negative resident animation frame")?,
                     ).map_err(|error| {
@@ -691,12 +718,13 @@ impl Layer {
                             session.people.path(row, lod), session.people.path(row & !3, lod),
                             session.world.clock.timing)
                     })?;
-                    let mut parts = Vec::new();
+                    let mut parts = Vec::with_capacity(model.parts.len());
                     for (part, page) in &model.parts {
+                        let vertex_count = part.triangles.len() * 3;
                         let mut output = Part {
                             page: *page,
-                            vertices: Vec::new(),
-                            normals: Vec::new(),
+                            vertices: Vec::with_capacity(vertex_count),
+                            normals: Vec::with_capacity(vertex_count),
                         };
                         for triangle in &part.triangles {
                             for &vertex in triangle {
@@ -712,10 +740,13 @@ impl Layer {
                         }
                         parts.push(output);
                     }
-                    models.insert((row, lod, frame), parts);
+                    let parts: std::sync::Arc<[Part]> = std::sync::Arc::from(parts);
+                    frame_cache.insert(key, std::sync::Arc::clone(&parts));
+                    models.insert(key, parts);
                 }
             }
         }
+        drop(frame_cache);
         Ok(Self {
             residents,
             models,
@@ -757,6 +788,7 @@ impl Layer {
                 .models
                 .get(&(request.model_row, request.lod, request.frame))
                 .ok_or("resident frame absent from snapshot geometry")?
+                .iter()
             {
                 let draw = &mut draws[part.page];
                 let start = draw.vertices.len();
@@ -798,6 +830,7 @@ impl Layer {
                 .models
                 .get(&(32 + family, false, request.frame))
                 .ok_or("shopping bag frame absent from snapshot geometry")?
+                .iter()
             {
                 let draw = &mut draws[part.page];
                 for vertex in &part.vertices {
@@ -823,12 +856,12 @@ impl Layer {
         for resident in &self.residents {
             let frame = i16::from_le_bytes(resident.auxiliary[0x2c..0x2e].try_into().unwrap());
             if let Some((family, _)) = resident.bag {
-                for part in &self.models[&(32 + family, false, frame)] {
+                for part in self.models[&(32 + family, false, frame)].iter() {
                     capacity[part.page] += part.vertices.len();
                 }
             }
             for lod in [false, true] {
-                for part in &self.models[&(resident.row, lod, frame)] {
+                for part in self.models[&(resident.row, lod, frame)].iter() {
                     capacity[part.page] += part.vertices.len();
                 }
             }
@@ -1471,7 +1504,11 @@ mod tests {
                 row: 2,
                 bag: Some((2, 0xff123456)),
             }],
-            models: [((2, true, 9), part(0)), ((34, false, 9), part(1))].into(),
+            models: [
+                ((2, true, 9), std::sync::Arc::from(part(0))),
+                ((34, false, 9), std::sync::Arc::from(part(1))),
+            ]
+            .into(),
             suncolors,
             initial_time: (0, 0),
             surfaces: vec![],

@@ -2,7 +2,30 @@
 use super::*;
 use openmt2001::stall::SenderExt;
 
+/// Combine the per-frame 25 Hz `LogicTick` sample (`environment_tick`) with the
+/// slower 4 Hz `Status` poll (`status_ticks`) using wrapping-safe ordering so
+/// 25 Hz animated markers, arrows, and blink clocks advance smoothly.
+fn newest_logic_tick(environment_tick: u32, status_ticks: Option<u32>) -> u32 {
+    let status = status_ticks.unwrap_or(0);
+    if (environment_tick.wrapping_sub(status) as i32) >= 0 {
+        environment_tick
+    } else {
+        status
+    }
+}
+
 impl Inspection {
+    /// Freshest observed 25 Hz logic tick (`world.clock.timing[0]` / 0x822d40),
+    /// combining the per-frame `LogicTick` sample (`environment_tick`) with the
+    /// slower `Status` poll so 25 Hz markers, arrows, and blink clocks never
+    /// stall at the 4 Hz `Status` polling cadence.
+    pub(in crate::intro) fn logic_tick(&self) -> u32 {
+        newest_logic_tick(
+            self.environment_tick,
+            self.live_status.as_ref().map(|s| s.ticks),
+        )
+    }
+
     /// The loaded city's pause override precedes every cursor requester (0x4391e0).
     pub(super) fn cursor_paused(&self) -> bool {
         self.live_status
@@ -2242,5 +2265,23 @@ impl Inspection {
     pub(super) fn panel_pointer_feedback(&mut self, menu: &crate::menu::Menu) {
         self.market_share_pointer_feedback(menu);
         self.comparison_feedback(menu.comparison_assets());
+    }
+}
+
+#[cfg(test)]
+mod logic_tick_tests {
+    use super::newest_logic_tick;
+
+    #[test]
+    fn prefers_fresher_25hz_environment_tick_over_stale_status_poll() {
+        // Status poll frozen at tick 100 while LogicTick advances at 25 Hz.
+        assert_eq!(newest_logic_tick(106, Some(100)), 106);
+        // Before LogicTick catches up right after a Status poll, keep the newer Status tick.
+        assert_eq!(newest_logic_tick(100, Some(102)), 102);
+        // Missing Status still yields environment_tick.
+        assert_eq!(newest_logic_tick(42, None), 42);
+        // Wrapping-safe ordering across u32::MAX.
+        assert_eq!(newest_logic_tick(3, Some(u32::MAX - 2)), 3);
+        assert_eq!(newest_logic_tick(u32::MAX - 2, Some(3)), 3);
     }
 }

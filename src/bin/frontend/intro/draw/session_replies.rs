@@ -245,6 +245,9 @@ impl Intro {
                     Ok(requests) => {
                         view.prompt_reply = None;
                         view.prompts.finish_dismiss(requests);
+                        // Immediately refresh live status so cleared script pause
+                        // and resumed simulation state do not lag up to 250 ms.
+                        view.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
                     }
                     Err(mpsc::TryRecvError::Empty) => {}
                     Err(mpsc::TryRecvError::Disconnected) => {
@@ -375,8 +378,13 @@ impl Intro {
                         {
                             comparison.apply_live(snapshot);
                         }
-                        view.pulse_state = Some(status.pulse_lights.clone());
-                        view.smoke_state = Some(status.chimney_smoke.clone());
+                        if view.pulse_state.as_ref() != Some(&status.pulse_lights)
+                            || view.smoke_state.as_ref() != Some(&status.chimney_smoke)
+                        {
+                            view.pulse_state = Some(status.pulse_lights.clone());
+                            view.smoke_state = Some(status.chimney_smoke.clone());
+                            view.effects_revision = view.effects_revision.wrapping_add(1);
+                        }
                         view.time_panel
                             .update(&self.assets.time_panel, &self.renderer, &status)?;
                         view.cash_arrow.update(
@@ -567,17 +575,18 @@ impl Intro {
                     .map_err(|e| e.to_string())?;
                 view.environment_pending = Some(result);
             }
+            let snapshot_due = view.snapshot_needed
+                || (view.last_snapshot.elapsed()
+                    >= city_snapshot_interval(view.construction_active)
+                    && view.live_status.is_some()
+                    && view.logic_tick() != view.snapshot_tick);
             refresh = self.loading.is_none()
                 && self.refresh_retry.error.is_none()
                 && view.auction.scene.is_none()
                 && view.adjustment.is_none()
                 && view.planning.is_none()
                 && view.planning_pending.is_none()
-                && view.last_snapshot.elapsed() >= city_snapshot_interval(view.construction_active)
-                && view
-                    .live_status
-                    .as_ref()
-                    .is_some_and(|s| s.ticks != view.snapshot_tick);
+                && snapshot_due;
         }
         if tutorial_completed {
             refresh = false;

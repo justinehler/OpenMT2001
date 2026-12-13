@@ -255,3 +255,107 @@ fn batched_overlay_frames_equal_one_submit_per_pass_and_use_fewer_submits() {
         "{batched_submits} batched submits vs {immediate_submits} immediate"
     );
 }
+
+#[test]
+fn coalesced_overlay_passes_share_render_pass_and_preserve_depth_barriers() {
+    let renderer = renderer();
+    let run = |batching: bool, with_ui_depth: bool| -> (Vec<u8>, u32) {
+        let mut r = renderer_clone(&renderer);
+        r.set_batching(batching);
+        r.set_aspect_ui(true);
+        let extent = wgpu::Extent3d {
+            width: SIDE,
+            height: SIDE,
+            depth_or_array_layers: 1,
+        };
+        let make = |format, usage| {
+            r.device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let color = make(
+            COLOR_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let depth = make(DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let (color_view, depth_view) = (
+            color.create_view(&Default::default()),
+            depth.create_view(&Default::default()),
+        );
+        let bg = quad(0., 0., 64., 64., 0.9, [0.1, 0.1, 0.2]);
+        let full = quad(0., 0., 64., 16., 0.5, [0.9, 0.2, 0.2]);
+        let q1 = quad(4., 4., 44., 44., 0.2, [0.2, 0.9, 0.2]);
+        let q2 = quad(20., 20., 60., 60., 0.8, [0.2, 0.3, 0.9]);
+        let q3 = quad(12., 36., 52., 58., 0.5, [0.9, 0.9, 0.1]);
+
+        let base = r
+            .prepare(&[draw(&bg, SurfaceMode::StaticOpaque)], camera(), None)
+            .unwrap();
+        r.draw_prepared(&color_view, &depth_view, &base);
+
+        if with_ui_depth {
+            // Two consecutive UiDepth overlays: the second has a FARTHER depth (0.8 > 0.2)
+            // and must still overwrite the first because each UiDepth overlay pass clears
+            // the depth buffer. They must NOT coalesce into one render pass.
+            let d1 = r
+                .prepare(&[draw(&q1, SurfaceMode::UiDepth)], camera(), None)
+                .unwrap();
+            let d2 = r
+                .prepare(&[draw(&q2, SurfaceMode::UiDepth)], camera(), None)
+                .unwrap();
+            r.draw_overlay(&color_view, &depth_view, &d1);
+            r.draw_overlay(&color_view, &depth_view, &d2);
+            r.flush_batch();
+        } else {
+            // Four consecutive SurfaceMode::Overlay draws, mixing full-window and
+            // aspect-fitted UI viewports, must coalesce into a single render pass.
+            let s0 = r
+                .prepare(&[draw(&full, SurfaceMode::Overlay)], camera(), None)
+                .unwrap();
+            let s1 = r
+                .prepare(&[draw(&q1, SurfaceMode::Overlay)], camera(), None)
+                .unwrap();
+            let s2 = r
+                .prepare(&[draw(&q2, SurfaceMode::Overlay)], camera(), None)
+                .unwrap();
+            let s3 = r
+                .prepare(&[draw(&q3, SurfaceMode::Overlay)], camera(), None)
+                .unwrap();
+            r.draw_full_window_overlay(&color_view, &depth_view, &s0);
+            r.draw_overlay(&color_view, &depth_view, &s1);
+            r.draw_overlay(&color_view, &depth_view, &s2);
+            r.draw_overlay(&color_view, &depth_view, &s3);
+            r.flush_batch();
+        }
+        (read(&r, &color), r.last_batch_render_passes.get())
+    };
+
+    let (unbatched_overlays, _) = run(false, false);
+    let (batched_overlays, overlay_passes) = run(true, false);
+    assert_eq!(
+        batched_overlays, unbatched_overlays,
+        "coalesced Overlay passes must be bit-identical to unbatched draws"
+    );
+    assert_eq!(
+        overlay_passes, 1,
+        "consecutive SurfaceMode::Overlay draws should coalesce into 1 render pass"
+    );
+
+    let (unbatched_depth, _) = run(false, true);
+    let (batched_depth, depth_passes) = run(true, true);
+    assert_eq!(
+        batched_depth, unbatched_depth,
+        "consecutive UiDepth passes must preserve per-pass depth clear"
+    );
+    assert_eq!(
+        depth_passes, 2,
+        "consecutive UiDepth draws must stay in separate render passes"
+    );
+}

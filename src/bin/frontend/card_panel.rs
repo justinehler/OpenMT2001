@@ -307,6 +307,45 @@ impl Assets {
             None,
         )
     }
+    pub fn panel_cache_key(
+        &self,
+        panel: Panel,
+        input: &Input,
+        pointer: Option<[f32; 2]>,
+    ) -> (Panel, [u8; 4]) {
+        let states = std::array::from_fn(|i| {
+            if !panel.buttons[i] {
+                return u8::MAX;
+            }
+            let hover = pointer.is_some_and(|p| hit(self.buttons[i], p));
+            if hover && input.pressed == Some(i as u32) {
+                2
+            } else if hover {
+                1
+            } else {
+                0
+            }
+        });
+        (panel, states)
+    }
+    pub fn entry_texture(
+        &self,
+        entry: Entry,
+        visual: EntryVisual,
+        input: &Input,
+        pointer: Option<[f32; 2]>,
+    ) -> usize {
+        let hover = pointer.is_some_and(|p| hit(self.entry, p));
+        visual.textures[if !entry.enabled {
+            2
+        } else if input.entry_pressed && hover {
+            1
+        } else if hover {
+            3
+        } else {
+            0
+        }]
+    }
     pub fn entry_scene(
         &self,
         renderer: &Renderer,
@@ -315,16 +354,7 @@ impl Assets {
         input: &Input,
         pointer: Option<[f32; 2]>,
     ) -> Result<PreparedScene, String> {
-        let hover = pointer.is_some_and(|p| hit(self.entry, p));
-        let texture = visual.textures[if !entry.enabled {
-            2
-        } else if input.entry_pressed && hover {
-            1
-        } else if hover {
-            3
-        } else {
-            0
-        }];
+        let texture = self.entry_texture(entry, visual, input, pointer);
         let surface = self.texture(texture, self.entry)?;
         renderer.prepare(&[surface.draw()], PROJECTION, None)
     }

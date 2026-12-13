@@ -382,6 +382,7 @@ impl Intro {
                         pulse_state: None,
                         smoke_draw,
                         smoke_state: None,
+                        effects_revision: 0,
                         status_pending: None,
         pending_input_admission: None,
                         environment_pending: None,
@@ -391,7 +392,10 @@ impl Intro {
                         last_snapshot: Instant::now(),
                         construction_active: loaded.construction_active,
                         construction: loaded.construction,
-                        snapshot_tick: 0,
+                        snapshot_tick: loaded.logic_tick.unwrap_or(0),
+                        snapshot_needed: false,
+                        build_submitted_tick: None,
+                        hud_cache: Default::default(),
                         card_input: crate::card_panel::Input::default(),
                         card_selection: None,
                         prompts: crate::prompt::SharedState::default(),
@@ -412,12 +416,13 @@ impl Intro {
                         trees,
                         people,
                         people_pending: None,
-                        last_people_query: Instant::now(),
+                        people_tick: loaded.logic_tick,
                         marker_updates: Default::default(),
                         vehicles,
                         vehicles_pending: None,
                         transport,
                         transport_pending: None,
+                        transport_tick: loaded.logic_tick,
                         _fresh_session: retained_session,
                         adjustment: None,
                         retiring_adjustments: Vec::new(),
@@ -656,10 +661,21 @@ impl Intro {
                                 view.settings_menu = std::mem::take(&mut previous.settings_menu);
                                 view.pulse_state = previous.pulse_state.take();
                                 view.smoke_state = previous.smoke_state.take();
+                                view.effects_revision = previous.effects_revision.wrapping_add(1);
                                 view.status_pending = previous.status_pending.take();
                                 view.last_status_query = previous.last_status_query;
-                                view.snapshot_tick =
-                                    view.live_status.as_ref().map_or(0, |s| s.ticks);
+                                view.snapshot_tick = view.logic_tick();
+                                view.hud_cache = std::mem::take(&mut previous.hud_cache);
+                                view.hud_cache.invalidate_city_effects();
+                                let snap_tick = view.environment_tick;
+                                view.build_submitted_tick =
+                                    previous.build_submitted_tick.filter(|&submitted| {
+                                        !view.construction_active
+                                            && (snap_tick.wrapping_sub(submitted) as i32) <= 0
+                                    });
+                                if view.build_submitted_tick.is_some() {
+                                    view.construction_active = true;
+                                }
                                 view.retain_operations_report(previous);
                                 view.card_input = std::mem::take(&mut previous.card_input);
                                 view.card_selection = previous.card_selection;
@@ -1149,18 +1165,25 @@ impl Intro {
         }
         previous.people = loaded.people;
         previous.people_pending = None;
-        previous.last_people_query = Instant::now();
+        previous.people_tick = loaded.logic_tick;
         previous.vehicles = loaded.vehicles;
         previous.vehicles_pending = None;
         previous.transport = loaded.transport;
         previous.transport_pending = None;
+        previous.transport_tick = loaded.logic_tick;
         previous.environment_pending = None;
-        previous.construction_active = loaded.construction_active;
+        let snap_tick = loaded.logic_tick.unwrap_or(0);
+        previous.build_submitted_tick = previous.build_submitted_tick.filter(|&submitted| {
+            !loaded.construction_active && (snap_tick.wrapping_sub(submitted) as i32) <= 0
+        });
+        previous.construction_active =
+            loaded.construction_active || previous.build_submitted_tick.is_some();
         previous.construction = loaded.construction;
-        previous.environment_tick = loaded.logic_tick.unwrap_or(0);
+        previous.environment_tick = snap_tick;
         previous.environment_time = loaded.environment_time;
         previous.last_snapshot = Instant::now();
-        previous.snapshot_tick = previous.live_status.as_ref().map_or(0, |s| s.ticks);
+        previous.snapshot_tick = previous.logic_tick();
+        previous.hud_cache.invalidate_city_effects();
         previous.block_information = loaded.block_information;
         let mut next_comparison = loaded.comparison.map(crate::comparison::View::new);
         if let (Some(comparison), Some(old)) = (&mut next_comparison, &previous.comparison) {

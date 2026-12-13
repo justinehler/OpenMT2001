@@ -666,6 +666,20 @@ impl Surface {
             secondary: None,
         }
     }
+
+    pub fn same_contents(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && self.alpha == other.alpha
+            && self.vertices.len() == other.vertices.len()
+            && self.pixels == other.pixels
+            && bytemuck::cast_slice::<[f32; 8], u8>(&self.vertices)
+                == bytemuck::cast_slice::<[f32; 8], u8>(&other.vertices)
+    }
+}
+
+pub fn same_surfaces(a: &[Surface], b: &[Surface]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.same_contents(y))
 }
 
 pub fn button(
@@ -2166,6 +2180,37 @@ mod text_widget_style4_tests {
         text_widget_style4(&mut pages, &tab, &[2], bar, 0xffffffff).unwrap();
         // Width 3 rounds up to x 109; plain centring would start at 108.5.
         assert_eq!(extent(&pages)[0], 108.5);
+    }
+
+    #[test]
+    fn same_surfaces_detects_vertex_alpha_and_pixel_changes() {
+        let mut a = Surface::solid();
+        a.quad(
+            [[0., 0.], [10., 0.], [10., 10.], [0., 10.]],
+            [[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
+            [0xffffffff; 4],
+        );
+        let b = a.clone();
+        assert!(same_surfaces(
+            std::slice::from_ref(&a),
+            std::slice::from_ref(&b)
+        ));
+        assert!(!same_surfaces(
+            std::slice::from_ref(&a),
+            &[b.clone(), a.clone()]
+        ));
+
+        let mut moved = b.clone();
+        moved.vertices[0][0] += 1.0;
+        assert!(!same_surfaces(std::slice::from_ref(&a), &[moved]));
+
+        let mut recoloured = b.clone();
+        recoloured.pixels[0] = 0x10;
+        assert!(!same_surfaces(std::slice::from_ref(&a), &[recoloured]));
+
+        let mut faded = b;
+        faded.alpha[0] = 128;
+        assert!(!same_surfaces(&[a], &[faded]));
     }
 }
 

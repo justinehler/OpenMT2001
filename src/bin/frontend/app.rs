@@ -762,10 +762,23 @@ impl ApplicationHandler for App {
                 fit_window(&window, wanted);
                 window.set_visible(true);
             }
+            #[cfg(target_os = "macos")]
+            {
+                // After native setup prompts (CFUserNotification / rfd) or the
+                // child progress window, AppKit can leave the parent app
+                // inactive or hide/order-back the newly created game window.
+                // Explicitly unminimize, show, and activate the window now that
+                // it exists.
+                window.set_minimized(false);
+                window.set_visible(true);
+                window.focus_window();
+            }
             pollster::block_on(Presenter::with_settings(window, &self.render_settings))
         })();
         match result {
             Ok(p) => {
+                #[cfg(target_os = "macos")]
+                p.window.focus_window();
                 self.window_focus = Some(p.window.has_focus());
                 self.scale_factor =
                     window_ux::valid_scale_factor(p.window.scale_factor()).unwrap_or(1.0);
@@ -1951,7 +1964,7 @@ pub fn run(
         }),
     };
     app.audio_bus.output_pending();
-    let result = EventLoop::new()?.run_app(&mut app);
+    let result = build_event_loop()?.run_app(&mut app);
     if let Some(profile) = app
         .presenter
         .as_ref()
@@ -1980,6 +1993,26 @@ impl App {
         let stopped = crate::stop_report::Stopped::new(&error, rescue);
         let report = crate::stop_report::write_report(&stopped.to_string());
         stopped.with_report(report).into()
+    }
+}
+
+fn build_event_loop() -> Result<EventLoop<()>, winit::error::EventLoopError> {
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        // Native setup prompts (CFUserNotification / rfd) initialize
+        // NSApplication before the game event loop starts. Explicitly request
+        // a Regular foreground app policy and activate ignoring other apps so
+        // the game window opens focused in the foreground.
+        let mut builder = EventLoop::builder();
+        builder
+            .with_activation_policy(ActivationPolicy::Regular)
+            .with_activate_ignoring_other_apps(true);
+        builder.build()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        EventLoop::new()
     }
 }
 

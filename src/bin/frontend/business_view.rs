@@ -457,26 +457,53 @@ impl Assets {
         let surfaces = self.surfaces(state, name)?;
         renderer.prepare(
             &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
-            [
-                2. / 640.,
-                0.,
-                0.,
-                0.,
-                0.,
-                -2. / 480.,
-                0.,
-                0.,
-                0.,
-                0.,
-                1.,
-                0.,
-                -1.,
-                1.,
-                0.,
-                1.,
-            ],
+            Self::PROJECTION,
             None,
         )
+    }
+    const PROJECTION: [f32; 16] = [
+        2. / 640.,
+        0.,
+        0.,
+        0.,
+        0.,
+        -2. / 480.,
+        0.,
+        0.,
+        0.,
+        0.,
+        1.,
+        0.,
+        -1.,
+        1.,
+        0.,
+        1.,
+    ];
+    pub fn prepare_cached<'a>(
+        &self,
+        cache: &'a mut Option<(u64, Vec<Surface>, PreparedScene)>,
+        renderer: &Renderer,
+        state: &View,
+        name: u32,
+    ) -> Result<&'a PreparedScene, String> {
+        let generation = renderer.settings_generation();
+        let surfaces = self.surfaces(state, name)?;
+        let cache_matches = cache
+            .as_ref()
+            .is_some_and(|(cached_gen, _, _)| *cached_gen == generation);
+        if cache_matches {
+            let (_, cached_surfaces, scene) = cache.as_mut().expect("checked above");
+            if !ui::same_surfaces(cached_surfaces, &surfaces) {
+                let draws: Vec<_> = surfaces.iter().map(Surface::draw).collect();
+                renderer.refresh_prepared(scene, &draws, Self::PROJECTION, None)?;
+                *cached_surfaces = surfaces;
+            }
+        } else {
+            let draws: Vec<_> = surfaces.iter().map(Surface::draw).collect();
+            let scene = renderer.prepare(&draws, Self::PROJECTION, None)?;
+            *cache = Some((generation, surfaces, scene));
+        }
+        Ok(&cache.as_ref().expect("cached above").2)
     }
     fn surfaces(&self, state: &View, name: u32) -> Result<Vec<Surface>, String> {
         let mut surfaces = self.base.clone();
