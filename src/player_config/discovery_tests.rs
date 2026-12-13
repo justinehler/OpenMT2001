@@ -221,13 +221,13 @@ fn source_failures_keep_diagnoses_and_explain_detected_version_support() {
     let pieces = temp.path().join("pieces");
     fs::create_dir_all(pieces.join("Standard")).unwrap();
     let error = super::super::disc::detect(&pieces).err().unwrap().message;
-    assert!(error.contains("installer or patch pieces"), "{error}");
-    assert!(error.contains("not the whole game"), "{error}");
+    assert!(error.contains("installer or patch files"), "{error}");
+    assert!(error.contains("not the full game"), "{error}");
     let paths = tree(&temp.path().join("source"));
     let source =
         super::super::setup_report::SourceSpec::inspect(&paths.assets, &paths, true).unwrap();
     let report = super::super::setup_report::SetupReport::inspect(source, &paths).unwrap();
-    assert!(report.details().contains("unverified"));
+    assert!(report.details().contains("Unrecognized version"));
     assert!(report.details().contains("1.0, 1.2, 1.3, 1.4"));
     fs::write(&paths.executable, []).unwrap();
     let error = paths.validate().unwrap_err();

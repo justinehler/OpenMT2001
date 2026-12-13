@@ -9,7 +9,7 @@ use std::{
 
 fn damaged(path: &Path, reason: impl std::fmt::Display) -> String {
     format!(
-        "OpenMT2001 cannot use '{}': {reason}. Re-copy this file from your complete original game, or choose another installed game folder or disc in setup. Your original files have not been changed.",
+        "OpenMT2001 cannot use '{}': {reason}. Re-copy this file from your original game, or choose another game folder or disc in setup.",
         path.display()
     )
 }
@@ -93,7 +93,7 @@ pub(super) fn validate(paths: &GamePaths) -> Result<(), String> {
 pub fn validate_profile_textures(bytes: &[u8]) -> Result<crate::texture::TextureSet<'_>, String> {
     let textures = crate::texture::TextureSet::parse(bytes).map_err(|e| e.to_string())?;
     if textures.textures.get(287).is_none() {
-        return Err("OpenMT2001 cannot use profile asset 'GenericTextures640/textures.gtd': required controls are missing. Re-copy the complete archive from your original game, or choose another source in setup.".into());
+        return Err("OpenMT2001 cannot use profile asset 'GenericTextures640/textures.gtd': required UI controls are missing. Re-copy the archive from your original game, or pick another source in setup.".into());
     }
     Ok(textures)
 }

@@ -1,38 +1,43 @@
 # Multiplayer
 
-Multiplayer in OpenMT2001 is **experimental**. It uses OpenMT2001's own TCP protocol, so it cannot connect to the original 2001 game. Connections are neither authenticated nor encrypted: play only on a trusted private network (a home LAN or a private VPN).
+Multiplayer in OpenMT2001 is **experimental**. It uses OpenMT2001's own TCP protocol, so it cannot connect to the original 2001 game. Traffic is not encrypted — stick to a trusted home LAN or a private VPN (such as WireGuard or Tailscale).
+
+For an always-on headless server, see [DEDICATED-SERVER.md](DEDICATED-SERVER.md).
 
 ## Requirements
 
-- **Same OpenMT2001 build.** Every player must run the same build (check the build number in the window title bar or run `openmt2001 --version`).
-- **Same original game version and files.** Every player must use the same original game version (for example, all on 1.4, or all on 1.3) and matching game files and maps. If versions differ, joining is refused with a notice naming both versions; if the underlying game data differs, startup stops with a notice.
-- **Up to 6 players** (humans and computer players combined).
+- **Matching OpenMT2001 build:** Everyone must run the same build (check with `openmt2001 --version`).
+- **Matching original game files:** Everyone needs the same release (for example, all v1.4) and identical map files. Version mismatches are refused on join; content mismatches are caught before the city starts.
+- **Up to 6 players** total (humans and AI combined).
 
 ## Hosting a game
 
-1. Open **Multiplayer** from the main menu, then choose **Host**.
-2. Pick a session name, scenario, map and difficulty, then open the lobby.
-3. Wait for the other players to join and mark themselves ready, add any computer players you want, and choose **Start**.
+1. Open **Multiplayer** from the main menu and click **Host**.
+2. Set a session name, scenario, map, and difficulty (and an optional password in the password box before hosting) to open the lobby.
+3. Add AI opponents if you want, wait for human players to join and ready up, then click **Start**.
 
-By default the host listens on **TCP port 2310** and answers local-network discovery on **UDP port 2311**.
+Hosts listen on **TCP 2310** by default and answer LAN discovery pings on **UDP 2311**.
 
-- **Command-line shortcuts:** start with `-host` (and optionally `-sessionname <name>` and `-port <1..65535>`). See [ALPHA.md](ALPHA.md#useful-command-line-options) for all launch options.
-- **Hosting across the internet:** if the host is behind a home router or firewall, forward **TCP port 2310** (or whichever port you picked with `-port`) to the host computer, or connect over a private VPN. In games with 3 or more humans, host migration also uses a standby port opened by each joining player; peers that need to reconnect directly during migration must be able to reach each other's standby port.
+- **CLI shortcut:** Launch with `-host` (plus optional `-sessionname <name>`, `-port <1..65535>`, and `--password <pw>`). See [ALPHA.md](ALPHA.md#useful-command-line-options).
+- **Playing over the internet:** Forward **TCP 2310** (or your `-port`) on the host's router, or use a private VPN. In games with 3+ humans, each joining player also opens a standby port for host migration — peers need to be able to reach each other if the host drops.
 
-## Joining a game
+## Joining, spectating, and reconnecting
 
-- **On a local network (LAN):** open **Multiplayer** from the main menu. Open sessions on the same LAN appear in the session list automatically (each row shows the host's game version). Select a session and choose **Join**.
-- **By direct IP address:** type the host's IP address (or `IP:port` if the host is not on port 2310) into the address box and probe it, or start the game with `-join <IP>` (and `-port <port>` if needed). If the address cannot be reached, OpenMT2001 returns to the session list with a notice explaining why (no answer within the wait, nothing listening on that port, no network route, or not a game of this version).
+- **LAN:** Open **Multiplayer**; games on the local subnet show up automatically with their game version. Pick one and click **Join**.
+- **Direct IP:** Type `<IP>` or `<IP>:<port>` into the address box and press Enter to probe it, or launch with `-join <IP>` (and `-port <port>` if needed). If the host is unreachable, OpenMT2001 explains why (timed out, port refused, no route, or not an OpenMT2001 host).
+- **Passwords:** If a host or dedicated server requires a password, enter it in the masked password box (or pass `--password <pw>`). Passwords are verified with a per-connection salted SHA-256 handshake — plaintext never crosses the wire.
+- **Spectate:** Click **Spectate** in the multiplayer browser (or launch with `--spectate [IP]`) to watch a lobby or live match in read-only mode. A `SPECTATING` pill appears at the top of the screen while spectating.
+- **Reconnect:** If you drop out of an active match unexpectedly, click **Reconnect** in the multiplayer browser to jump back into your slot without re-entering a lobby.
 
 ## Host migration and disconnects
 
-- **Clean host quit or crash:** when the host leaves or closes during play, the remaining human players automatically migrate to the next human in lobby admission order. In a 3-or-more-human game, surviving clients reconnect to the new host, reconcile any committed commands from the old host, and continue playing together. In a 2-human game, the remaining human becomes host and plays on.
-- **Unresponsive player (60-second timeout):** if a peer stops answering (frozen process, suspended computer, or lost network) for 60 seconds, the active side drops that link and shows a banner saying who stopped answering and that the game continues without them.
-- **Split-authority protection:** when the host drops a silent client, it sends a `Dropped` notice before closing the link. A dropped client — or a frozen host or client whose own clock stalled near the 60-second limit before its links ended — treats the session as lost and returns to the menu with a **Connection lost** notice instead of promoting itself or continuing to a solo win.
+- **Host quits or crashes:** Remaining human players migrate automatically to the next human in lobby admission order. In 3+ human games, surviving clients reconnect to the new host, reconcile committed commands, and keep playing. In a 2-human game, the remaining player becomes host.
+- **Unresponsive peers (60s timeout):** If a player goes silent (frozen, suspended, or disconnected), a waiting banner appears after 5 seconds and the peer is dropped after 60 seconds so the match can continue without them.
+- **Split-authority protection:** Dropped clients — and peers whose own clock stalled past the 60-second limit — return to the main menu with a **Connection lost** notice rather than continuing alone into a fake win.
 
 ## Current limits
 
-- **Trusted private networks only.** There is no login, authentication or encryption.
-- **Same map copy required when game files are read-only.** Supplied game directories are treated as read-only, so players need a matching local copy of the selected map.
-- **Network game controls:** 4x speed and manual pause are disabled during network games.
-- **Experimental gameplay coverage:** core multiplayer setup, chat, city commands, property transfers, deadlines and host migration work, but not every original command family is supported yet; an unsupported command causes the client to leave the session cleanly. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md#multiplayer).
+- **Trusted networks only:** Passwords gate lobby entry, but gameplay traffic isn't encrypted.
+- **Matching local maps:** Supplied game folders are read-only, so everyone needs the same local copy of the selected map.
+- **Network controls:** 4x speed, Turbo Speed, manual pause, and quick-save/load are disabled in multiplayer.
+- **Experimental coverage:** Core city building, businesses, property offers, cards, auctions, chat, and host migration work, though not every original command family is implemented yet. An unsupported command leaves the session cleanly. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md#multiplayer).

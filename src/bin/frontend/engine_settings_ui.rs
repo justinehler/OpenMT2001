@@ -340,7 +340,7 @@ impl SettingRow {
             Self::PresentFilter => "Present Filter",
             Self::UiFilter => "UI Filter",
             Self::SmoothAnimations => "Smooth Animations",
-            Self::DrawDistance => "Draw Distance Scale",
+            Self::DrawDistance => "View Distance",
             Self::Fog => "Fog",
             Self::TextureOverrides => "Texture Overrides",
             Self::FpsOverlay => "FPS Overlay (F3)",
@@ -352,7 +352,7 @@ impl SettingRow {
             Self::MasterVolume => "Master Level",
             Self::MusicVolume => "Music Level",
             Self::SfxVolume => "SFX Level",
-            Self::AudioMuted => "Mute All Audio (F8)",
+            Self::AudioMuted => "Mute Audio (F8)",
         }
     }
 
@@ -1275,7 +1275,7 @@ impl EngineSettingsUi {
                 draw_ascii_style9(
                     &mut small,
                     fonts.small_tab,
-                    "Modern Camera: Alt+M live toggle  |  Speed & Edge Scroll apply in Modern mode",
+                    "Alt+M toggles Modern Camera live  |  Speed & Edge Scroll apply in Modern mode",
                     [
                         tip_bounds[0] + 8.,
                         tip_bounds[1] + 5.,
@@ -1290,9 +1290,9 @@ impl EngineSettingsUi {
                 art.rect(tip_bounds, [0x441c2c47; 4]);
                 draw_border(&mut art, tip_bounds, 0xff334966);
                 let tip = if self.settings.audio_muted {
-                    "Audio is currently MUTED  |  Press F8 or Alt+Shift+M to restore sound"
+                    "Audio is muted  |  Press F8 or Alt+Shift+M to unmute"
                 } else {
-                    "Quick Mute: F8 or Alt+Shift+M  |  Mixer levels apply immediately without restart"
+                    "Quick mute: F8 or Alt+Shift+M  |  Volume changes apply live"
                 };
                 draw_ascii_style9(
                     &mut small,
@@ -1344,28 +1344,22 @@ impl EngineSettingsUi {
 
         // Footer status + key legend.
         let (status_line, status_color) = if let Some(error) = &self.save_error {
-            (
-                format!("Save failed: {error} (retry on edit/close)"),
-                0xffff7b72,
-            )
+            (format!("Couldn't save settings: {error}"), 0xffff7b72)
         } else if self.needs_restart() {
             (
-                "Saved to config. Restart required for (*) changes.".into(),
+                "Saved. Restart the game for (*) changes to take effect.".into(),
                 0xfffbbf24,
             )
         } else if self.needs_next_scene() {
             (
-                "Saved to config. (+) changes apply on next scene.".into(),
+                "Saved. (+) changes take effect on the next scene.".into(),
                 0xff7dd3fc,
             )
         } else if self.saved_notice {
-            (
-                "Saved to config. Live changes applied immediately.".into(),
-                0xff6ee7b7,
-            )
+            ("Saved. Live changes applied.".into(), 0xff6ee7b7)
         } else {
             (
-                "Live settings apply now; (*) restart, (+) next scene.".into(),
+                "Live settings apply right away.  (*) Restart  (+) Next scene".into(),
                 0xffcbd5e1,
             )
         };
@@ -1379,7 +1373,7 @@ impl EngineSettingsUi {
         draw_ascii_style9(
             &mut small,
             fonts.small_tab,
-            "Tab: Switch Tab   Up/Down: Select   Left/Right/Click: Change   Esc/F10: Close",
+            "Tab: Switch tab   Up/Down: Move   Left/Right/Click: Change   Esc/F10: Close",
             [pl + 12., 438., pr - 12., 456.],
             0xff94a3b8,
         )?;

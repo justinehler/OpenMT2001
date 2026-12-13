@@ -39,21 +39,21 @@ impl Stopped {
     /// Where the player finds the log on this system.
     fn log_line(&self) -> String {
         let log = if cfg!(windows) {
-            "The log is %LOCALAPPDATA%\\OpenMT2001\\openmt2001.log."
+            "Log: %LOCALAPPDATA%\\OpenMT2001\\openmt2001.log"
         } else if cfg!(target_os = "macos") {
-            "The log is ~/Library/Logs/OpenMT2001/openmt2001.log."
+            "Log: ~/Library/Logs/OpenMT2001/openmt2001.log"
         } else {
-            "The log is the terminal or launcher output that started the game."
+            "Check the terminal output for the full log."
         };
         match &self.report {
-            Some(path) => format!("{log} This message is also saved in {}.", path.display()),
+            Some(path) => format!("{log}\nSaved this report to {}.", path.display()),
             None => log.to_owned(),
         }
     }
 }
 impl fmt::Display for Stopped {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "OpenMT2001 has stopped.")?;
+        writeln!(f, "OpenMT2001 stopped unexpectedly.")?;
         writeln!(f)?;
         writeln!(f, "{}", self.why)?;
         match &self.rescue {
@@ -62,7 +62,7 @@ impl fmt::Display for Stopped {
                 writeln!(f)?;
                 writeln!(
                     f,
-                    "Your game was saved just now to {}. Open Load Game from the main menu to carry on from it.",
+                    "An emergency save was written to {}. Open Load Game from the main menu to continue.",
                     path.display()
                 )?;
             }
@@ -70,7 +70,7 @@ impl fmt::Display for Stopped {
                 writeln!(f)?;
                 writeln!(
                     f,
-                    "Your game could not be saved before stopping ({error}). The last automatic save, if there is one, is still in your saves folder."
+                    "Couldn't write an emergency save ({error}). Your last autosave (if any) is still in your saves folder."
                 )?;
             }
         }
@@ -97,9 +97,9 @@ pub fn plain_reason(error: &str) -> String {
         || lower.contains("closed channel")
         || lower.contains("worker")
     {
-        "A part of the game that runs your city stopped working"
+        "The simulation worker stopped unexpectedly"
     } else {
-        "The game met an error it cannot carry on from"
+        "The game hit an unrecoverable error"
     };
     format!("{cause}: {detail}")
 }
@@ -135,10 +135,13 @@ mod tests {
             Rescue::Saved("/saves/Emergency save.sav".into()),
         );
         let text = stopped.to_string();
-        assert!(text.starts_with("OpenMT2001 has stopped."), "{text}");
-        assert!(text.contains("stopped working: Result worker disconnected"));
-        assert!(text.contains("saved just now to /saves/Emergency save.sav"));
-        assert!(text.contains("The log is"), "{text}");
+        assert!(
+            text.starts_with("OpenMT2001 stopped unexpectedly."),
+            "{text}"
+        );
+        assert!(text.contains("stopped unexpectedly: Result worker disconnected"));
+        assert!(text.contains("emergency save was written to /saves/Emergency save.sav"));
+        assert!(text.contains("log") || text.contains("Log:"), "{text}");
     }
     #[test]
     fn a_failed_emergency_save_is_said_plainly() {
@@ -147,15 +150,15 @@ mod tests {
             Rescue::Failed("No space left on device".into()),
         )
         .to_string();
-        assert!(text.contains("could not be saved before stopping (No space left on device)"));
-        assert!(text.contains("last automatic save"));
-        assert!(!text.contains("saved just now"));
+        assert!(text.contains("Couldn't write an emergency save (No space left on device)"));
+        assert!(text.contains("last autosave"));
+        assert!(!text.contains("emergency save was written"));
     }
     #[test]
     fn no_running_game_has_no_save_line() {
         let text = Stopped::new("device lost", Rescue::NoGame).to_string();
         assert!(!text.contains("saved") && !text.contains("save "), "{text}");
-        assert!(text.contains("cannot carry on from: device lost"), "{text}");
+        assert!(text.contains("unrecoverable error: device lost"), "{text}");
     }
     /// The drawing-surface and graphics-device messages already say what to do;
     /// they are shown whole, not wrapped in a second sentence.
@@ -167,7 +170,7 @@ mod tests {
         ] {
             assert_eq!(plain_reason(&message), message);
             let text = Stopped::new(&message, Rescue::NoGame).to_string();
-            assert!(text.contains(&message) && !text.contains("cannot carry on"), "{text}");
+            assert!(text.contains(&message) && !text.contains("unrecoverable error"), "{text}");
         }
     }
     #[test]
@@ -192,6 +195,6 @@ mod tests {
         let text = Stopped::new("x", Rescue::NoGame)
             .with_report(Some("/data/OpenMT2001/last-stop.txt".into()))
             .to_string();
-        assert!(text.contains("also saved in /data/OpenMT2001/last-stop.txt"));
+        assert!(text.contains("Saved this report to /data/OpenMT2001/last-stop.txt"));
     }
 }
