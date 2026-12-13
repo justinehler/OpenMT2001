@@ -22,8 +22,8 @@ fn headless_help_prints_usage_to_stdout_and_unknown_options_still_fail() {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(0));
-        assert!(String::from_utf8_lossy(&output.stdout).starts_with("usage: game headless"));
-        assert!(!String::from_utf8_lossy(&output.stderr).contains("usage:"));
+        assert!(String::from_utf8_lossy(&output.stdout).starts_with("Usage:\n  game headless"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("Usage:"));
     }
     let output = command(&scratch.0)
         .args(["headless", "--invented-option"])
