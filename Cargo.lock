@@ -1722,6 +1722,7 @@ dependencies = [
 name = "openmt2001"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "bytemuck",
  "cab",
  "cap-std",
