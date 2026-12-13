@@ -147,7 +147,7 @@ fn source_load_failure(error: impl std::fmt::Display, offer_repair: bool) -> Str
         "Start OpenMT2001 with --setup to choose your files again.".into()
     };
     format!(
-        "OpenMT2001 could not load the selected game files: {error}. Re-copy the named file from your original game, or choose another complete source. {recovery}"
+        "Couldn't load the selected game files: {error}. Re-copy that file from your original game, or choose another source. {recovery}"
     )
 }
 struct Pixels {
@@ -600,7 +600,7 @@ impl App {
                 if let Some(intro) = &self.intro {
                     openmt2001::media_decoder::record_unavailable(
                         &intro.capabilities(),
-                        "FFmpeg or the selected music could not be decoded.",
+                        "FFmpeg couldn't decode the intro music.",
                     );
                 }
             }
@@ -673,7 +673,7 @@ impl App {
             Err(error) => {
                 eprintln!("Publisher movie skipped: {error}");
                 self.assets.decoder_notice =
-                    Some("FFmpeg is missing, blocked or could not decode this media.".into());
+                    Some("FFmpeg is missing or couldn't decode this media.".into());
                 self.menu_onload = true;
                 self.stage = 3;
                 self.since = Instant::now();
@@ -1578,7 +1578,63 @@ pub(crate) struct Options {
     multiplayer_launch: crate::multiplayer_launch::Options,
 }
 
-pub(crate) const HELP: &str = "OpenMT2001 native frontend milestone\n--version, -V (print engine version and build commit, then exit)\n--install-desktop-entry / --uninstall-desktop-entry (Linux: add/remove the applications menu entry)\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect|widescreen|integer; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--seed <u32|0xhex> (repeatable offline fresh starts; network hosts choose their shared seed)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode; Alt+Enter or F11 toggles borderless fullscreen)\nSettings/Options: F10 opens engine settings anywhere; F3 toggles the FPS overlay; F12 or Alt+F5 saves a screenshot.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter or a click skip to the menu while the intro loads and during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n--spectate [IP] (join a multiplayer lobby or active match as a read-only spectator)\n--password <password> (salted SHA-256 lobby password for password-protected hosts/servers)\n-port <1..65535> (GUI network port; default 2310; a host behind a home router must forward this port to its computer)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock.";
+pub(crate) const HELP: &str = "\
+OpenMT2001 — open-source engine for Monopoly Tycoon (2001)
+
+General:
+  --version, -V                       Print engine version and build commit, then exit
+  --help                              Show this help message
+  --install-desktop-entry             Linux: add applications menu entry
+  --uninstall-desktop-entry           Linux: remove applications menu entry
+
+Setup & game files:
+  --setup                             Re-open setup (or save when paired with --source)
+  --source <folder|disc|disc.iso>     Prepare game files without interactive dialogs
+  --patch <patch.exe>                 Overlay a supported patch into private storage (never executed)
+  --data-dir <dir>                    Destination directory for extracted game data
+  --locale <code>                     Choose a detected language (e.g. usa, gb, ger)
+  --non-interactive                   Prepare/validate and exit without launching the game
+  --assets <dir>                      Extracted game assets directory (parameters/, Standard/)
+  --scene-root <dir>                  Scene directory (archive.bin, archive.DIR)
+  --executable <mc.exe>               Original game executable (read as data only)
+  --intro-map <intromap.lua>          Intro map script
+  --language <dir>                    Language directory (e.g. language/usa)
+  --profile-dir <dir>                 Override user profile & data directory
+  --save-dir <dir>                    Additional directory to load saves from
+  --ffmpeg <path>                     Path to FFmpeg binary (or set OPENMT2001_FFMPEG)
+
+Display & audio:
+  --preset <original|enhanced>        Temporary render preset for this launch
+  --render <key=value>                Repeatable render override (e.g. frame_layout=widescreen)
+  --window-mode <windowed|borderless> Temporary window mode (Alt+Enter or F11 toggles live)
+  --window-size <WIDTHxHEIGHT>        Initial window size in physical pixels
+  --intro-quality <low|medium|high>   Cap intro backdrop quality (default: uncapped)
+  --no-3d                             Use non-3D fallback sound
+
+Gameplay & multiplayer:
+  --seed <u32|0xhex>                  Fixed RNG seed for offline fresh games
+  --strict-v14                        Disable engine compatibility fixes (match original v1.4)
+  --source-options <options>          Pass native debug/test options to the source parser
+  -host [-sessionname <name>]         Open New Network Session directly
+  -join <IP>                          Probe an IP and open Multiplayer with Host disabled
+  --spectate [IP]                     Join a multiplayer lobby or live match as a spectator
+  --password <password>               Lobby password (salted SHA-256 challenge/response)
+  -port <1..65535>                    Multiplayer TCP port (default 2310; a host behind a home router must forward this port)
+
+Startup shortcuts:
+  --skip-splash                       Skip the opening splash movie
+  --menu                              Jump straight to the main menu
+  --exit-after <seconds>              Exit automatically after N seconds
+
+In-game hotkeys:
+  F10                 Engine Settings (Display, Controls & Sim, Audio)
+  F3                  Toggle FPS / frame-time overlay
+  F5 / F9             Quick-Save / Quick-Load (single-player)
+  F8 / Alt+Shift+M    Mute / unmute all audio
+  Alt+Enter / F11     Toggle borderless fullscreen
+  Alt+M               Toggle Modern Camera (WASD pan, middle-drag orbit, wheel zoom)
+  Shift+4             Cycle 8x / 16x Turbo Speed (when enabled in F10)
+  F12 / Alt+F5        Save a PNG screenshot";
 
 /// Parse without opening logs, game files, setup dialogs or an event loop.
 pub(crate) fn parse_args(args: impl Iterator<Item = String>) -> Result<CommandLine, Error> {
@@ -1807,7 +1863,7 @@ pub fn run(
     window_size = window_size.or(render_settings.window_size);
     eprintln!("{}", render_settings.startup_line());
     eprintln!(
-        "F10: engine settings (anywhere) | F3: FPS/frame-time overlay | F12 / Alt+F5: screenshot"
+        "Hotkeys: F10 Engine Settings | F3 FPS | F5/F9 Quick-Save/Load | F8 Mute | F12 Screenshot"
     );
     let texture_override_directory = render_settings
         .texture_overrides
@@ -1858,7 +1914,7 @@ pub fn run(
             Ok(loading) => Some(loading),
             Err(error) => {
                 eprintln!("Publisher movie skipped: {error}");
-                assets.decoder_notice = Some("The movie decoder helper could not start.".into());
+                assets.decoder_notice = Some("Couldn't start the movie decoder.".into());
                 None
             }
         }

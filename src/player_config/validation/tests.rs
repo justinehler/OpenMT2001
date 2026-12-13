@@ -27,7 +27,7 @@ fn corrupt_present_startup_files_are_rejected_by_runtime_parsers() {
             "{message}"
         );
         assert!(message.contains("Re-copy"), "{message}");
-        assert!(message.contains("another installed game"), "{message}");
+        assert!(message.contains("another game folder"), "{message}");
     }
 }
 

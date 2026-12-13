@@ -31,39 +31,40 @@ use std::{
 };
 
 const USAGE: &str = "\
-usage: headless server [options]
-       headless --dedicated [options]
-       headless --write-default-config <FILE>
+Usage:
+  headless server [options]
+  headless --dedicated [options]
+  headless --write-default-config <FILE>
 
-dedicated server options:
-  --config <FILE>                 Load server.toml configuration (defaults if omitted)
+Server options:
+  --config <FILE>                 Load server.toml (uses defaults if omitted)
   --write-default-config <FILE>   Write a commented default server.toml and exit
-  --data-dir <DIR>                Directory containing player-supplied original game files
+  --data-dir <DIR>                Directory containing your original game files
   --locale <CODE>                 Language hint for --data-dir (e.g. usa, gb, ger)
 
-explicit original file paths (alternative to --data-dir):
-  --fixtures                      Resolve paths through OPENMT2001_FIXTURES
-  --assets <DIR>                  Extracted/installed game assets (parameters/, Standard/)
+Explicit game paths (alternative to --data-dir):
+  --fixtures                      Resolve paths via OPENMT2001_FIXTURES
+  --assets <DIR>                  Game assets directory (parameters/, Standard/)
   --scene-root <DIR>              Directory holding archive.bin, archive.DIR, BuildEditorModels/
   --executable <FILE>             Original game executable (mc.exe)
   --scripts <DIR>                 Default: <executable dir>/scripts
   --language <DIR>                Default: <executable dir>/../US/language/usa
 
-config overrides (take precedence over server.toml):
+Config overrides (take precedence over server.toml):
   --bind <IP:PORT>                TCP bind address (default 0.0.0.0:2310)
-  --session-name <NAME>           Advertised lobby name (1..=31 printable chars)
+  --session-name <NAME>           Lobby name shown in browser (1..=31 printable chars)
   --password <PW>                 Join password (salted SHA-256 handshake; empty = open)
   --map <FILE>                    Map filename under scripts/MAPS/ (e.g. goodspread.lua)
   --objective <LEVEL>             Multiplayer level (net0..net6 or 300000..300006)
   --target <N>                    Objective target value (0 = default)
-  --ai-players <N>                Number of AI players (0..5)
+  --ai-players <N>                Number of AI opponents (0..5)
   --ai-difficulty <DIFF>          easy|normal|hard or 0|1|2
   --max-humans <N>                Maximum human slots (1..6)
   --min-humans <N>                Minimum remote humans required to auto-start
-  --no-auto-start                 Wait for admin `start` command instead of auto-starting
-  --no-auto-restart               Exit cleanly after the match finishes instead of reopening lobby
+  --no-auto-start                 Wait for the admin `start` command instead of auto-starting
+  --no-auto-restart               Exit after the match ends instead of reopening the lobby
   --no-lan-discovery              Disable UDP 2311 LAN discovery responses
-  --frame-ms <N>                  Simulation milliseconds per frame (default 40)
+  --frame-ms <N>                  Simulated milliseconds per frame (default 40)
   --pace-ms <N>                   Minimum wall milliseconds per frame (default 40; 0 = unpaced)
   -h, --help                      Show this help message";
 
@@ -396,7 +397,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<CliAction, S
         DataPaths::derive(installer, scene, executable, scripts, language)?
     } else {
         return Err(
-            "supply player-owned original game files via --data-dir <DIR> (or --assets/--scene-root/--executable, or --fixtures)"
+            "no game files specified: pass --data-dir <DIR> (or --assets/--scene-root/--executable, or --fixtures)"
                 .into(),
         );
     };
@@ -429,7 +430,7 @@ fn run_cli(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         }
         CliAction::WriteDefaultConfig(path) => {
             ServerConfig::write_default(&path)?;
-            println!("Wrote default server configuration to {}", path.display());
+            println!("Wrote default server config to {}", path.display());
             Ok(())
         }
         CliAction::Run(options) => {

@@ -170,7 +170,7 @@ const MINIMUM_WRONG: &str =
     "This looks like a Minimum install: the original installer left part of the game on the disc.";
 const MINIMUM_NEXT: &str = "Choose your game disc or its ISO file instead (it has everything).";
 
-const WHERE_TO_LOOK: &str = "Choose the folder where the game is installed, the folder of the game disc, or an ISO file of the disc.";
+const WHERE_TO_LOOK: &str = "Pick your installed game folder, the game disc, or a disc ISO.";
 
 /// The one failure message for a chosen source.
 pub fn explain(picked: &Path, cause: &Cause, technical: String) -> Problem {
@@ -182,45 +182,45 @@ pub fn explain(picked: &Path, cause: &Cause, technical: String) -> Problem {
             WHERE_TO_LOOK.into(),
         ),
         Cause::InstallerPieces => (
-            "This folder has installer or patch pieces, not the whole game.".into(),
+            "This folder only has installer or patch files, not the full game.".into(),
             WHERE_TO_LOOK.into(),
         ),
         Cause::NotAnImage => (
-            "This file is not a game disc image, or it is damaged.".into(),
-            "If you downloaded it, it may have been cut short: download it again. Otherwise choose the ISO file of your game disc.".into(),
+            "This file is not a game disc image, or it's damaged.".into(),
+            "Try downloading it again, or pick a working disc ISO.".into(),
         ),
         Cause::CutShort => (
             "This disc image looks cut short or damaged.".into(),
-            "If you downloaded it, download it again. Otherwise choose another ISO file of the disc.".into(),
+            "Try downloading it again, or pick another disc ISO.".into(),
         ),
         Cause::ImageFormat => (
-            "Setup cannot read this kind of disc image.".into(),
-            "Choose a standard ISO file of the disc, or the folder of the disc.".into(),
+            "Setup can't read this disc image format.".into(),
+            "Pick a standard ISO file or the game disc folder instead.".into(),
         ),
         Cause::Link(entry) => (
             format!(
                 "This folder contains a shortcut (link) that setup cannot read: '{}'.",
                 clip(entry, 24)
             ),
-            "Copy the game or disc into a normal folder, or choose an ISO file.".into(),
+            "Copy the files into a regular folder, or pick an ISO file.".into(),
         ),
         Cause::Missing { files, disc } => missing_words(files, *disc),
         Cause::MinimumInstall => (MINIMUM_WRONG.into(), MINIMUM_NEXT.into()),
         Cause::Unreadable => (
-            format!("Setup is not allowed to read this {thing}."),
-            "Choose another one, or change who may open it and try again.".into(),
+            format!("Setup doesn't have permission to read this {thing}."),
+            "Check its permissions or pick a different one.".into(),
         ),
         Cause::Gone => (
-            format!("Setup cannot find this {thing} any more."),
-            "It may have moved, or a disc or drive may have been removed. Choose it again.".into(),
+            format!("Setup can't find this {thing} anymore."),
+            "It may have moved or been ejected. Pick it again.".into(),
         ),
         Cause::Unusual => (
-            format!("Setup cannot read this {thing}: it is laid out in an unexpected way."),
-            "Choose the installed game folder, or an ISO file of the original disc.".into(),
+            format!("Setup can't read this {thing} — its folder layout isn't supported."),
+            "Pick an installed game folder or a standard disc ISO instead.".into(),
         ),
         Cause::Other => (
-            format!("Setup could not read this {thing} as a game."),
-            format!("{WHERE_TO_LOOK} More detail is in setup.log."),
+            format!("Setup couldn't read this {thing}."),
+            format!("{WHERE_TO_LOOK} Check setup.log for details."),
         ),
     };
     Problem::new(Some(&name), &wrong, &next, technical)
@@ -231,7 +231,7 @@ fn missing_words(files: &[String], disc: bool) -> (String, String) {
     let whole = if disc { "This disc" } else { "This folder" };
     let base = |path: &String| path.rsplit('/').next().unwrap_or(path).to_owned();
     let wrong = match files {
-        [] => format!("{whole} is incomplete: part of it is missing."),
+        [] => format!("{whole} is incomplete — some game files are missing."),
         [one] => format!("{whole} is missing a game file: {}.", base(one)),
         [a, b] => format!(
             "{whole} is missing 2 game files: {} and {}.",
@@ -239,7 +239,7 @@ fn missing_words(files: &[String], disc: bool) -> (String, String) {
             base(b)
         ),
         [a, b, c] => format!(
-            "{whole} is missing 3 game files: {}, {} and {}.",
+            "{whole} is missing 3 game files: {}, {}, and {}.",
             base(a),
             base(b),
             base(c)
@@ -258,16 +258,16 @@ fn missing_words(files: &[String], disc: bool) -> (String, String) {
                 _ => "several folders".into(),
             };
             format!(
-                "{whole} is missing {} game files, in {areas}, such as {}.",
+                "{whole} is missing {} game files in {areas}, such as {}.",
                 many.len(),
                 base(&many[0])
             )
         }
     };
     let next = if disc {
-        "Copy the whole disc again, or choose an ISO file of it."
+        "Copy the full disc again, or pick its ISO file."
     } else {
-        "Choose the folder where the game is installed, or use the game disc or an ISO file."
+        "Pick a complete game folder, the game disc, or an ISO file."
     };
     (wrong, next.into())
 }
@@ -293,19 +293,18 @@ pub fn explain_validation(error: &str) -> Problem {
     let (wrong, next) = if let Some(path) = missing {
         (
             format!("Part of the game is missing: {}.", part_label(path)),
-            "Choose the folder where the game is installed, or use the game disc or an ISO file."
-                .to_owned(),
+            WHERE_TO_LOOK.to_owned(),
         )
     } else if let Some(rest) = first.strip_prefix("OpenMT2001 cannot use '") {
         let name = short_name(Path::new(rest.split('\'').next().unwrap_or("")));
         (
-            format!("The game file '{name}' is damaged or is not the file the game expects."),
-            "Copy it again from your own full copy of the game, or choose another folder, disc or ISO file.".to_owned(),
+            format!("'{name}' is damaged or not the expected game file."),
+            "Re-copy it from your game disc, or pick another folder or ISO.".to_owned(),
         )
     } else {
         (
-            "Setup could not use these game files.".to_owned(),
-            format!("{WHERE_TO_LOOK} More detail is in setup.log."),
+            "Setup couldn't use these game files.".to_owned(),
+            format!("{WHERE_TO_LOOK} Check setup.log for details."),
         )
     };
     Problem::new(None, &wrong, &next, technical)
@@ -375,11 +374,10 @@ pub fn explain_runtime(error: &str) -> Problem {
         let (wrong, next) = missing_words(&files, true);
         return Problem::new(None, &wrong, &next, error.to_owned());
     }
-    let kept = "Your original files were not changed.";
     let (wrong, next) = if inner.contains("Not enough free disk space") {
         (
-            "There is not enough free disk space for the copy.".to_owned(),
-            format!("Free some space or choose another place for the copy, then try again. {kept}"),
+            "Not enough free disk space to copy the game.".to_owned(),
+            "Free up some space or pick another destination, then try again.".to_owned(),
         )
     } else if inner.contains("verification failed")
         || inner.contains("Source truncated")
@@ -387,15 +385,13 @@ pub fn explain_runtime(error: &str) -> Problem {
         || inner.contains("Extracted size differs")
     {
         (
-            "A file changed or was damaged while it was copied.".to_owned(),
-            format!(
-                "Try again. If it keeps happening, copy the disc again or choose an ISO file. {kept}"
-            ),
+            "A file changed or was damaged while copying.".to_owned(),
+            "Try again. If it keeps happening, re-copy the disc or use an ISO file.".to_owned(),
         )
     } else {
         (
-            "Setup could not finish copying or saving the game files.".to_owned(),
-            format!("Try again. {kept} More detail is in setup.log."),
+            "Setup couldn't finish copying or saving the game files.".to_owned(),
+            "Try again, or check setup.log for details.".to_owned(),
         )
     };
     Problem::new(None, &wrong, &next, error.to_owned())
@@ -411,12 +407,13 @@ pub fn explain_patch(picked: &Path, error: &str) -> Problem {
     let (wrong, next) = if unreadable {
         (
             "That file is not a Monopoly Tycoon patch.".to_owned(),
-            "A patch is a file such as mtpatch1_4.exe. Choose another file, or continue without a patch.".to_owned(),
+            "Patches look like mtpatch1_4.exe. Pick another file, or continue without a patch."
+                .to_owned(),
         )
     } else {
         (
-            "Setup could not read that patch file.".to_owned(),
-            "Choose another file, or continue without a patch. More detail is in setup.log."
+            "Setup couldn't read that patch file.".to_owned(),
+            "Pick another file, or continue without a patch. Check setup.log for details."
                 .to_owned(),
         )
     };
@@ -649,22 +646,19 @@ mod tests {
         assert!(one.contains("a game file: road_0.tga."), "{one}");
         let three = explain_files(&names(3), String::new()).message;
         assert!(
-            three.contains("3 game files: road_0.tga, road_1.tga and road_2.tga"),
+            three.contains("3 game files: road_0.tga, road_1.tga, and road_2.tga"),
             "{three}"
         );
         let many = explain_files(&names(18), String::new()).message;
         assert!(
-            many.contains("18 game files, in the gamedata folder, such as road_0.tga"),
+            many.contains("18 game files in the gamedata folder, such as road_0.tga"),
             "{many}"
         );
         assert!(!many.contains("road_5"), "{many}");
         let mut mixed = names(3);
         mixed.extend(["scripts/DEFAULT/ai.lua".into(), "max/archive.bin".into()]);
         let mixed = explain_files(&mixed, String::new()).message;
-        assert!(
-            mixed.contains("5 game files, in several folders"),
-            "{mixed}"
-        );
+        assert!(mixed.contains("5 game files in several folders"), "{mixed}");
         let two_areas = explain_files(
             &[
                 "scripts/a.lua".into(),
@@ -711,7 +705,7 @@ mod tests {
         assert!(!damaged.message.contains("bad header"));
         let other = explain_validation("Intro map must be in scripts/MAPS");
         assert!(
-            other.message.contains("could not use these game files"),
+            other.message.contains("couldn't use these game files"),
             "{}",
             other.message
         );
@@ -731,7 +725,7 @@ mod tests {
         let cases = [
             (
                 "Disc extraction did not finish: Not enough free disk space: need exactly 100 bytes; 5 bytes available",
-                "not enough free disk space",
+                "Not enough free disk space",
             ),
             (
                 "Disc extraction did not finish: Extracted file verification failed",
@@ -747,11 +741,11 @@ mod tests {
             ),
             (
                 "Patch overlay did not finish: Overlay size limit exceeded",
-                "could not finish copying or saving",
+                "couldn't finish copying or saving",
             ),
             (
                 "Invalid acknowledged_inputs in configuration (expected an array)",
-                "could not finish copying or saving",
+                "couldn't finish copying or saving",
             ),
         ];
         for (error, expected) in cases {
@@ -803,7 +797,7 @@ mod tests {
             Path::new("/x/p.exe"),
             "Cannot plan patch overlay: disk on fire",
         );
-        assert!(other.message.contains("could not read that patch"));
+        assert!(other.message.contains("couldn't read that patch"));
         assert!(!other.message.contains("fire"));
     }
 }

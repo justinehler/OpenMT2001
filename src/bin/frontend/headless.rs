@@ -53,128 +53,76 @@ mod property_actions;
 mod save_output;
 
 const USAGE: &str = "\
-usage: game headless (--scenario TOKEN | --save FILE) [options]
-       headless (--scenario TOKEN | --save FILE) [options]
-       headless server [options]
-       headless validate-map <PATH_OR_DIR> [options]
-       headless bench [options]
-       game headless --host PORT --scenario NET [connected options] [options]
-       game headless --join ADDRESS:PORT [options]
+Usage:
+  game headless (--scenario TOKEN | --save FILE | --skirmish LEVEL) [options]
+  headless (--scenario TOKEN | --save FILE | --skirmish LEVEL) [options]
+  headless server [options]
+  headless validate-map <PATH_OR_DIR> [options]
+  headless bench [options]
+  game headless --host PORT --scenario NET [connected options] [options]
+  game headless --join ADDRESS:PORT [options]
+  game headless --compare [--lost N]... HOST_LOG CLIENT_LOG...
 
-subcommands (headless binary):
-  server [options]            run a headless dedicated multiplayer server
-                              (`headless server --help` for server options)
-  validate-map <PATH> [opts]  validate custom Skirmish .lua map(s)
-                              (`headless validate-map --help` for options)
-  bench [options]             run a repeatable deterministic simulation benchmark
-                              (`headless bench --help` for options)
+Subcommands (headless binary):
+  server [options]            Run a headless dedicated multiplayer server (`headless server --help`)
+  validate-map <PATH> [opts]  Validate custom Skirmish .lua maps (`headless validate-map --help`)
+  bench [options]             Run a deterministic simulation benchmark (`headless bench --help`)
 
-start (exactly one):
-  --scenario TOKEN      fresh city, e.g. SCENARIO3, sandbox
-  --save FILE           original v1.4 or V2 save
-  --host PORT           host a connected game on TCP PORT with --scenario, a
-                        multiplayer level directory or id (net0 is Daily
-                        Profit); the lobby starts once every human is ready
-  --join ADDRESS:PORT   join the connected game hosted there
-  --skirmish LEVEL      offline Skirmish through the windowed game's start (a
-                        multiplayer level directory or id, e.g. net1): the
-                        human plus --ai N computers (1 to 5, default 1) on the
-                        first free tokens. Takes --map, --target, --difficulty,
-                        --character (0 to 9) and --seed; refuses --scenario,
-                        --save, --host, --join and --players. Nothing
-                        drives the human except --actions, --dialogs and
-                        --auctions, so mostly the computers play
+Start mode (pick exactly one):
+  --scenario TOKEN            Fresh city (e.g. SCENARIO3, sandbox)
+  --save FILE                 Original v1.4 or V2 save file
+  --host PORT                 Host a connected game on TCP PORT with --scenario (e.g. net0)
+  --join ADDRESS:PORT         Join a connected game at ADDRESS:PORT
+  --skirmish LEVEL            Offline Skirmish (e.g. net1) with 1 human + --ai N computers
+                              (supports --map, --target, --difficulty, --character, --seed)
 
---host and --skirmish options:
-  --ai N                computers: after the humans with --host (default 0,
-                        at most 6 players in all); 1 to 5 with --skirmish
-                        (default 1)
-  --map NAME            map script listed in the multiplayer map picker under
-                        scripts/MAPS (default empty.lua)
-  --target N            objective target, within the level's objective range
-                        (default: the objective's initial value)
+Host & Skirmish options:
+  --ai N                      Computer players (default 0 for --host, max 6 total; 1..5 for --skirmish)
+  --map NAME                  Multiplayer map under scripts/MAPS (default: empty.lua)
+  --target N                  Objective target within the level's allowed range
 
-connected options (--host only):
-  --players N           humans, host included, to wait for (default 2)
-  --password PW         (any connected peer) optional server password for the
-                        salted SHA-256 join handshake
-  --spectate            (--join only) connect as a read-only spectator and
-                        sync from a live world snapshot
-  --shared-dir DIR      (any connected peer) also write each hourly line's
-                        shared tag bytes to DIR/<tick>-<tag>.bin
-  --pace-ms N           (any connected peer) spend at least N wall ms per
-                        frame (default 0: as fast as the CPU allows). The host
-                        keeps its last 10 samples (2000 ticks), so peers that
-                        drift further apart skip comparisons
-  --quit-at TICK        (any connected peer) quit through Options > Quit > Yes
-                        once Total reaches TICK; it ends with quit
-  --starting-cash S:C   override slot S's initial balance with C (repeatable;
-                        pass the same values to every peer for soak setup)
-  --hold-result FILE    keep the process alive after its result until FILE
-                        exists (transport still closes at normal elimination)
-  --actions FILE        timed actions for the local human (local runs support
-                        buy, offer, property-sell, price, stock, rent, sell, takeover, demolish, convert, build,
-                        card, card-target and rights;
-                        auction-leave, auction-bid and auction-pass can be mixed with city actions;
-                        connected peers support all listed actions).
-                        One `TICK ACTION ARGS...` per line: buy,
-                        offer, build, price, stock, rent, sell, convert,
-                        demolish, card, card-target, rights, chat, auction-leave (see headless/actions.rs). Each
-                        goes through the windowed game's entry point for the
-                        same clicks; a refused action prints a refusal line
-`game headless --compare [--lost N]... HOST_LOG CLIENT_LOG...` checks connected outputs
-hour by hour (tools/mp-soak runs a whole soak).
-Lost peers are numbered from 0 (host); survivors must finish cleanly.
-A connected peer prints one line per game hour with a digest of each shared
-gameplay save tag, a line for every desync sample comparison the host makes,
-and reports whether it reached its budget, returned to the menu after host
-loss, or showed a result. A desync or failure exits with a nonzero status. Its tick
-count must be a multiple of 200 (a sample tick) and defaults to one day.
+Connected options:
+  --players N                 (--host) Human players to wait for, including host (default 2)
+  --password PW               Optional server password (salted SHA-256 handshake)
+  --spectate                  (--join) Connect as a read-only spectator synced from a live snapshot
+  --shared-dir DIR            Write hourly shared save-tag bytes to DIR/<tick>-<tag>.bin
+  --pace-ms N                 Minimum wall ms per frame (default 0: full speed)
+  --quit-at TICK              Quit cleanly via Options > Quit > Yes at Total tick TICK
+  --starting-cash S:C         Override slot S's initial cash to C (repeatable; pass identically to all peers)
+  --hold-result FILE          Keep the process alive after its result until FILE exists
+  --actions FILE              Scripted timed actions (`TICK ACTION ARGS...` per line; see headless/actions.rs)
 
-original files (either --fixtures, or --assets/--scene-root/--executable):
-  --fixtures            resolve files through OPENMT2001_FIXTURES
-  --assets DIR          extracted installer (parameters/, Standard/)
-  --scene-root DIR      directory holding archive.bin, archive.DIR
-  --executable FILE     v1.4 mc.exe
-  --scripts DIR         default: <executable dir>/scripts
-  --language DIR        default: <executable dir>/../US/language/usa
+Game files (either --fixtures, or --assets + --scene-root + --executable):
+  --fixtures                  Resolve paths via OPENMT2001_FIXTURES
+  --assets DIR                Extracted game assets (parameters/, Standard/)
+  --scene-root DIR            Directory holding archive.bin and archive.DIR
+  --executable FILE           Original game executable (mc.exe)
+  --scripts DIR               Default: <executable dir>/scripts
+  --language DIR              Default: <executable dir>/../US/language/usa
 
-run:
-  --ticks N             logic ticks to advance (default 250; no limit with
-                        --autosaves)
-  --days N              advance N game days (15000 ticks each)
-  --every N             report every N ticks (default: on each new hour)
-  --fine-window T0,T1[,N]  also report from absolute Total tick T0 through T1
-                        (inclusive), every N ticks (default 1; local runs only).
-                        Frames are not split: a skipped window tick reports
-                        once at the first tick reached at or after it
-  --trace-ai T0,T1      trace AI draws, controller gates, stage choices, auction
-                        guards/countdowns, commands, budgets and floor planning
-                        to stderr at Total ticks T0 through T1 (inclusive; local)
-  --difficulty 0|1|2    fresh city or --skirmish (default 1)
-  --character N         fresh city or --skirmish: the human's token (default 4)
-  --seed N              host RNG seed, decimal or 0x hex (default 0). A save
-                        start uses it for the startup reseed the load runs on.
-  --frame-ms N          host milliseconds per frame (default 40)
-  --incoming-offer T,P,C,A  local fixture input: at Total T send rival P's
-                        native property offer for category C and amount A
-                        (repeatable; property must belong to the local human)
-  --dialogs first|last|wait|stop   reply to modal dialogs (default last)
-  --auctions pass|wait|stop   human auction turn (default pass)
-  --write-save FILE     write a V2 save when the run ends (--save or --skirmish
-                        starts; a fresh Skirmish has no camera records, so the
-                        save carries zeroed cameras)
-  --autosave-dir DIR    copy each midnight autosave to DIR/autosave-N.sav;
-                        local runs always autosave to a disposable profile
-  --autosaves N         stop after the Nth autosave (needs --autosave-dir)
-  --checkpoint-saves DIR  --save and --skirmish starts: also write a V2 save at
-                        every checkpoint to DIR/checkpoint-<tick>.sav
-  --player-stats        also print a line after every digest line (start,
-                        checkpoints, end) with each player's cash and sales
-                        counters (comparison panel values; local runs only)
-  --rng                 print the live RNG stream states, keyed by original
-                        registry address, at the start, at each checkpoint,
-                        at each autosave and at the end
+Run options:
+  --ticks N                   Logic ticks to simulate (default 250; unlimited with --autosaves)
+  --days N                    Simulate N game days (15,000 ticks each)
+  --every N                   Report every N ticks (default: each game hour)
+  --fine-window T0,T1[,N]     Report ticks T0..=T1 every N ticks (default 1; local runs only)
+  --trace-ai T0,T1            Trace AI decisions to stderr for ticks T0..=T1 (local runs only)
+  --difficulty 0|1|2          Difficulty for fresh city or --skirmish (default 1)
+  --character N               Human token 0..9 for fresh city or --skirmish (default 4)
+  --seed N                    RNG seed, decimal or 0x hex (default 0)
+  --frame-ms N                Simulated milliseconds per frame (default 40)
+  --incoming-offer T,P,C,A    At tick T, inject rival P's property offer for category C, amount A
+  --dialogs first|last|wait|stop   Policy for modal dialogs (default: last)
+  --auctions pass|wait|stop        Policy for human auction turns (default: pass)
+  --write-save FILE           Write a V2 save on exit (--save or --skirmish)
+  --autosave-dir DIR          Copy each midnight autosave to DIR/autosave-N.sav
+  --autosaves N               Stop after the Nth autosave (requires --autosave-dir)
+  --checkpoint-saves DIR      Write a V2 save at each checkpoint to DIR/checkpoint-<tick>.sav
+  --player-stats              Print per-player cash and sales after each digest line (local only)
+  --rng                       Print live RNG stream states at start, checkpoints, autosaves, and end
+
+Connected runs print hourly save-tag digests and host desync comparisons, exiting non-zero on
+desync or failure (tick count must be a multiple of 200; default 1 day). Use `--compare` to diff
+host and client logs (`--lost N` marks expected dropped peers, numbered from 0 for the host).
 ";
 
 /// 24 game hours of 625 logic ticks (the hour counter, clock timing word 2).
