@@ -143,6 +143,19 @@ pub fn record_unavailable(report: &crate::executable::notice::Report, reason: &s
     }
 }
 
+/// A music file or its folder is not in the game files. FFmpeg is not at fault,
+/// so the player is told the files are missing, and the log names the path.
+pub fn record_missing_music(report: &crate::executable::notice::Report, reason: &str) {
+    if report.record_new(
+        "Music files missing",
+        crate::content_notice::MUSIC_FILES_MISSING,
+        crate::executable::notice::State::Missing,
+        crate::content_notice::MUSIC_FILES_MISSING_REMEDY,
+    ) {
+        eprintln!("openmt2001: game files: music files missing: {reason}");
+    }
+}
+
 /// Movies/music are optional; keep gameplay available when decoding fails.
 pub fn optional_audio(
     report: &crate::executable::notice::Report,

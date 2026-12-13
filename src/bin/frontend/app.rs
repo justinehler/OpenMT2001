@@ -179,26 +179,61 @@ fn command(ffmpeg: &Path, movie: &Path, args: &[&str]) -> Result<Vec<u8>, Error>
     openmt2001::media_decoder::capture(&mut command, Duration::from_secs(15), 256 * 1024 * 1024)
         .map_err(Into::into)
 }
+/// Why the intro music could not be loaded: its file or folder is not in the
+/// game files, or the decoder could not produce samples from it.
+#[derive(Debug, PartialEq)]
+enum MusicLoadError {
+    Missing(String),
+    Decode(String),
+}
+impl std::fmt::Display for MusicLoadError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Missing(text) | Self::Decode(text)) = self;
+        formatter.write_str(text)
+    }
+}
+/// Records the one banner row that tells the truth about `error`: missing game
+/// music files are never blamed on FFmpeg.
+fn record_music_failure(report: &openmt2001::executable::notice::Report, error: &MusicLoadError) {
+    match error {
+        MusicLoadError::Missing(text) => {
+            openmt2001::media_decoder::record_missing_music(report, text)
+        }
+        MusicLoadError::Decode(_) => openmt2001::media_decoder::record_unavailable(
+            report,
+            "FFmpeg or the selected music could not be decoded.",
+        ),
+    }
+}
 fn load_intro_music(
     ffmpeg: PathBuf,
     path: PathBuf,
     cancel: Arc<AtomicBool>,
-) -> std::sync::mpsc::Receiver<Result<Vec<f32>, String>> {
+) -> std::sync::mpsc::Receiver<Result<Vec<f32>, MusicLoadError>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let decoded = openmt2001::media_decoder::cancellable(cancel, || {
-            crate::transport_audio::original_case_path(&path)
+            crate::transport_audio::original_case_path_or_missing(&path)
+                .map_err(|(error, missing)| {
+                    if missing {
+                        MusicLoadError::Missing(error)
+                    } else {
+                        MusicLoadError::Decode(error)
+                    }
+                })
                 .and_then(|path| {
                     command(
                         &ffmpeg,
                         &path,
                         &["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le"],
                     )
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| MusicLoadError::Decode(error.to_string()))
                 })
                 .and_then(|bytes| {
                     if bytes.is_empty() || !bytes.len().is_multiple_of(8) {
-                        return Err("Incomplete original intro music samples".to_owned());
+                        return Err(MusicLoadError::Decode(
+                            "Incomplete original intro music samples".to_owned(),
+                        ));
                     }
                     Ok(bytes
                         .as_chunks::<4>()
@@ -337,7 +372,7 @@ struct App {
     intro_music_token: Option<crate::audio_bus::focus::MusicToken>,
     menu_click_pending: bool,
     pending_click_sounds: usize,
-    intro_music_loading: Option<std::sync::mpsc::Receiver<Result<Vec<f32>, String>>>,
+    intro_music_loading: Option<std::sync::mpsc::Receiver<Result<Vec<f32>, MusicLoadError>>>,
     intro_music_playing: bool,
     intro_music_attempted: bool,
     intro_music_path: PathBuf,
@@ -598,10 +633,7 @@ impl App {
                 self.intro_music_token = None;
                 eprintln!("Intro music unavailable: {error}");
                 if let Some(intro) = &self.intro {
-                    openmt2001::media_decoder::record_unavailable(
-                        &intro.capabilities(),
-                        "FFmpeg or the selected music could not be decoded.",
-                    );
+                    record_music_failure(&intro.capabilities(), &error);
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -2648,5 +2680,33 @@ mod splash_loading_tests {
         drop(loading);
         thread.join().unwrap();
         assert!(start.elapsed() < Duration::from_secs(1));
+    }
+}
+
+#[cfg(test)]
+mod music_failure_tests {
+    use super::*;
+    use openmt2001::executable::notice::Report;
+
+    #[test]
+    fn a_missing_music_folder_never_records_the_ffmpeg_row() {
+        let report = Report::default();
+        record_music_failure(
+            &report,
+            &MusicLoadError::Missing(
+                "/game/Standard/sound/music: No such file or directory (os error 2)".into(),
+            ),
+        );
+        let notices = report.notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].feature, "Music files missing");
+    }
+    #[test]
+    fn a_decoder_failure_still_records_the_decoder_row() {
+        let report = Report::default();
+        record_music_failure(&report, &MusicLoadError::Decode("exited".into()));
+        let notices = report.notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].feature, "Movies or compressed music skipped");
     }
 }

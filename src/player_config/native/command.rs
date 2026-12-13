@@ -172,7 +172,7 @@ fn resolve_source_at(
     let data = options
         .data_dir
         .map(Ok)
-        .unwrap_or_else(super::super::disc::data_directory)?;
+        .unwrap_or_else(|| super::data_directory_for_config(file))?;
     let mut dialogs = ConsoleDialogs {
         source: Some(source),
         patch: options.patch.or_else(|| {

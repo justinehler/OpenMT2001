@@ -128,6 +128,9 @@ pub const MOVIES_AND_MUSIC: &str =
     "FFmpeg, the movie and music decoder, is missing or blocked, so movies and music are skipped.";
 pub const MOVIES_AND_MUSIC_REMEDY: &str =
     "Extract the download again; check that Windows or macOS security is not blocking it.";
+pub const MUSIC_FILES_MISSING: &str =
+    "Some game music files could not be found, so that music is skipped.";
+pub const MUSIC_FILES_MISSING_REMEDY: &str = FILES_REMEDY;
 const FILES_REMEDY: &str = "Check your game files or supply a patch.";
 pub const PLAIN_ROWS: &[PlainRow] = &[
     PlainRow {
@@ -165,6 +168,12 @@ pub const PLAIN_ROWS: &[PlainRow] = &[
         title: "Airport lights",
         sentence: LANDING_LIGHTS,
         remedy: FILES_REMEDY,
+    },
+    PlainRow {
+        feature: "Music files missing",
+        title: "Music files",
+        sentence: MUSIC_FILES_MISSING,
+        remedy: MUSIC_FILES_MISSING_REMEDY,
     },
     PlainRow {
         feature: "Movies or compressed music skipped",

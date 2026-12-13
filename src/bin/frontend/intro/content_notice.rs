@@ -430,4 +430,20 @@ mod decoder_notice_tests {
         openmt2001::media_decoder::optional_audio(&report, Err("still blocked".into()));
         assert!(overlay.lines(&report, 9, None).is_none());
     }
+    #[test]
+    fn missing_music_files_are_not_blamed_on_the_decoder() {
+        let report = Report::default();
+        openmt2001::media_decoder::record_missing_music(
+            &report,
+            "/game/Standard/sound/music: No such file or directory (os error 2)",
+        );
+        let overlay = Overlay::default();
+        let lines = overlay.lines(&report, 0, None).unwrap();
+        let shown = lines.join(" ");
+        assert!(lines[0].contains("Music files"), "{shown}");
+        assert!(lines[1].contains("could not be found"), "{shown}");
+        for raw in ["FFmpeg", "decoded", "os error", "/game"] {
+            assert!(!shown.contains(raw), "{raw}: {shown}");
+        }
+    }
 }

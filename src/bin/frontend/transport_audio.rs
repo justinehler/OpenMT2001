@@ -124,15 +124,27 @@ fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
 /// use this disk spelling as an effect key: original 0x4aaa50 compares the
 /// caller's requested bytes case-sensitively.
 pub fn original_case_path(path: &Path) -> Result<PathBuf, String> {
+    original_case_path_or_missing(path).map_err(|(error, _)| error)
+}
+/// [`original_case_path`], also saying whether the failure is that the file or
+/// its folder is not there at all (as opposed to an unreadable or ambiguous one).
+pub fn original_case_path_or_missing(path: &Path) -> Result<PathBuf, (String, bool)> {
     let _stage = openmt2001::stall_stage!("audio file path lookup");
-    let parent = path.parent().ok_or("original sound path has no parent")?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| ("original sound path has no parent".to_owned(), false))?;
     let requested = path
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or("original sound filename is not UTF-8")?;
-    openmt2001::content_path::entry(parent, requested)
-        .map_err(|error| format!("{}: {error}", parent.display()))?
-        .ok_or_else(|| format!("{}: original sound missing", path.display()))
+        .ok_or_else(|| ("original sound filename is not UTF-8".to_owned(), false))?;
+    match openmt2001::content_path::entry(parent, requested) {
+        Ok(Some(found)) => Ok(found),
+        Ok(None) => Err((format!("{}: original sound missing", path.display()), true)),
+        Err(error) => Err((
+            format!("{}: {error}", parent.display()),
+            error.kind() == std::io::ErrorKind::NotFound,
+        )),
+    }
 }
 
 #[cfg(test)]
