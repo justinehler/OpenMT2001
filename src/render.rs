@@ -123,7 +123,7 @@ fn surface_sampler_descriptor(anisotropy: u16) -> wgpu::SamplerDescriptor<'stati
 
 /// Original linear table fog on a device advertising FOGTABLE and WFOG.
 /// Distances use eye-space depth, not radial distance or depth-buffer values.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EyeFog {
     pub color: u32,
     pub start: f32,
@@ -1602,15 +1602,35 @@ pub struct Renderer {
     /// Overlay passes are recorded into `batch` instead of being submitted one by one.
     batching: Cell<bool>,
     batch: RefCell<Option<PendingBatch>>,
+    /// Number of GPU render passes encoded by the most recent `flush_batch`.
+    last_batch_render_passes: Cell<u32>,
     #[cfg(any(test, feature = "capture"))]
     bypass_texture_cache: std::cell::Cell<bool>,
 }
 
-/// Overlay (UI) passes recorded but not yet submitted. Each pass keeps its own
-/// load/store operations, so the pixels equal those of one submit per pass;
-/// only the command encoders and queue submissions are shared.
+struct PendingDrawItem {
+    draw: GpuDraw,
+    total: u32,
+    viewport: Option<[u32; 4]>,
+    light_table: Option<wgpu::BindGroup>,
+}
+
+struct PendingPass {
+    target: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    preserve_depth: bool,
+    /// True once this pass includes any draw that tests or writes depth
+    /// (anything other than `SurfaceMode::Overlay`).
+    uses_depth: bool,
+    items: Vec<PendingDrawItem>,
+}
+
+/// Overlay (UI) passes deferred until `flush_batch`. Consecutive pure-`Overlay`
+/// passes on the same target (which neither read nor write depth) coalesce into
+/// one `wgpu::RenderPass`, reducing Metal/GPU render-pass load/store overhead
+/// while keeping every pixel bit-identical to one submit per pass.
 struct PendingBatch {
-    encoder: wgpu::CommandEncoder,
+    passes: Vec<PendingPass>,
     /// Camera slots (buffer, byte offset) read by a recorded pass.
     camera_slots: HashMap<wgpu::Buffer, Vec<u64>>,
     /// Vertex buffers read by a recorded pass.
@@ -1620,6 +1640,11 @@ struct PendingBatch {
 const CAMERA_SLOT_BYTES: u64 = 96;
 
 impl Renderer {
+    /// Monotonic counter incremented whenever settings that affect prepared
+    /// scenes (UI filter, overrides, aspect UI, anisotropy) change.
+    pub fn settings_generation(&self) -> u64 {
+        self.settings_generation
+    }
     /// Set before preparing scenes. Previously prepared scenes retain their GPU
     /// bindings; new uploads use this startup index. `None` skips lookup entirely.
     pub fn set_texture_overrides(&mut self, index: Option<crate::texture_override::OverrideIndex>) {
@@ -2224,6 +2249,7 @@ impl Renderer {
             submit_stats: Cell::default(),
             batching: Cell::new(false),
             batch: RefCell::new(None),
+            last_batch_render_passes: Cell::new(0),
             #[cfg(any(test, feature = "capture"))]
             bypass_texture_cache: std::cell::Cell::new(false),
             overlay_pipeline,
@@ -4527,24 +4553,101 @@ impl Renderer {
             ordered[start..].sort_by_key(|d| d.layout_rank);
         }
         let record_started = std::time::Instant::now();
-        let mut local = None;
-        let mut pending = self.batch.borrow_mut();
-        if batched && pending.is_none() {
-            *pending = Some(self.new_batch());
-        }
-        let encoder = if batched {
-            &mut pending.as_mut().expect("batch created above").encoder
-        } else {
-            local.insert(
-                self.device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor::default()),
-            )
-        };
-        let mut used = Vec::new();
         let mut stats = SubmitStats {
             culled_draws,
             ..SubmitStats::default()
         };
+        if batched {
+            let full_viewport = [0, 0, target.texture().width(), target.texture().height()];
+            let mut items = Vec::new();
+            let mut incoming_uses_depth = false;
+            let mut i = 0;
+            while i < ordered.len() {
+                let draw = ordered[i];
+                if draw.degenerate {
+                    i += 1;
+                    continue;
+                }
+                let mut total = draw.count;
+                let mut visible_total = draw.count;
+                let mut next = i + 1;
+                while next < ordered.len() && draw.continues_into(total, ordered[next]) {
+                    total += ordered[next].count;
+                    if !ordered[next].degenerate {
+                        visible_total = total;
+                    }
+                    next += 1;
+                }
+                let total = visible_total;
+                stats.input_draws +=
+                    ordered[i..next].iter().filter(|d| !d.degenerate).count() as u32;
+                stats.draw_calls += 1;
+                let scaled_stars = draw.mode == SurfaceMode::Stars && self.star_size.is_some();
+                stats.submitted_vertices += if scaled_stars { draw.count * 6 } else { total };
+                if draw.mode != SurfaceMode::Overlay {
+                    incoming_uses_depth = true;
+                }
+                let viewport = if !preserve_depth {
+                    Some(if self.aspect_ui {
+                        geometry(draw).0.unwrap_or(full_viewport)
+                    } else {
+                        full_viewport
+                    })
+                } else {
+                    None
+                };
+                items.push(PendingDrawItem {
+                    draw: draw.clone(),
+                    total,
+                    viewport,
+                    light_table: light_table.cloned(),
+                });
+                i = next;
+            }
+            self.submit_stats.set(stats);
+            if items.is_empty() {
+                return;
+            }
+            let mut pending = self.batch.borrow_mut();
+            let batch = pending.get_or_insert_with(|| self.new_batch());
+            for item in &items {
+                batch
+                    .camera_slots
+                    .entry(item.draw.camera.clone())
+                    .or_default()
+                    .push(item.draw.camera_offset);
+                if let Some(vbuf) = &item.draw.vertices {
+                    batch.vertex_buffers.insert(vbuf.clone());
+                }
+                if let Some(cbuf) = &item.draw.colours {
+                    batch.vertex_buffers.insert(cbuf.clone());
+                }
+            }
+            let can_merge = batch.passes.last().is_some_and(|prev| {
+                prev.target == *target
+                    && prev.depth == *depth
+                    && prev.preserve_depth == preserve_depth
+                    && (preserve_depth || !prev.uses_depth || !incoming_uses_depth)
+            });
+            if can_merge {
+                let prev = batch.passes.last_mut().expect("checked above");
+                prev.uses_depth |= incoming_uses_depth;
+                prev.items.extend(items);
+            } else {
+                batch.passes.push(PendingPass {
+                    target: target.clone(),
+                    depth: depth.clone(),
+                    preserve_depth,
+                    uses_depth: incoming_uses_depth,
+                    items,
+                });
+            }
+            batch.encode += record_started.elapsed();
+            return;
+        }
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -4611,9 +4714,6 @@ impl Renderer {
                 let total = visible_total;
                 stats.input_draws +=
                     ordered[i..next].iter().filter(|d| !d.degenerate).count() as u32;
-                if batched {
-                    used.push(draw);
-                }
                 if self.aspect_ui && overlay && !preserve_depth {
                     let viewport = geometry(draw).0.unwrap_or([
                         0,
@@ -4716,27 +4816,7 @@ impl Renderer {
             }
         }
         self.submit_stats.set(stats);
-        if batched {
-            let batch = pending.as_mut().expect("batch created above");
-            for draw in used {
-                batch
-                    .camera_slots
-                    .entry(draw.camera.clone())
-                    .or_default()
-                    .push(draw.camera_offset);
-                if let Some(vbuf) = &draw.vertices {
-                    batch.vertex_buffers.insert(vbuf.clone());
-                }
-                if let Some(cbuf) = &draw.colours {
-                    batch.vertex_buffers.insert(cbuf.clone());
-                }
-            }
-            batch.encode += record_started.elapsed();
-        } else {
-            drop(pending);
-            let encoder = local.take().expect("immediate encoder");
-            self.submit_encoder(encoder, encode_started);
-        }
+        self.submit_encoder(encoder, encode_started);
     }
 
     /// Record UI overlay passes into one shared encoder and submit them together
@@ -4751,11 +4831,7 @@ impl Renderer {
 
     fn new_batch(&self) -> PendingBatch {
         PendingBatch {
-            encoder: self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("batched overlay passes"),
-                }),
+            passes: Vec::new(),
             camera_slots: HashMap::new(),
             vertex_buffers: HashSet::new(),
             encode: std::time::Duration::ZERO,
@@ -4767,8 +4843,134 @@ impl Renderer {
         let Some(batch) = self.batch.borrow_mut().take() else {
             return;
         };
+        if batch.passes.is_empty() {
+            return;
+        }
         let finish_started = self.profile_encode_started();
-        let commands = batch.encoder.finish();
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("batched overlay passes"),
+            });
+        self.last_batch_render_passes.set(batch.passes.len() as u32);
+        for pending_pass in &batch.passes {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &pending_pass.target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &pending_pass.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: if pending_pass.preserve_depth {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(1.)
+                        },
+                        store: if pending_pass.preserve_depth {
+                            wgpu::StoreOp::Store
+                        } else {
+                            wgpu::StoreOp::Discard
+                        },
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            let target_samples = pending_pass.target.texture().sample_count();
+            let mut current_pipeline: Option<*const wgpu::RenderPipeline> = None;
+            let mut current_bind_group0: Option<u64> = None;
+            let mut light_table_group0: Option<u8> = None;
+            let mut current_vb0: Option<(&wgpu::Buffer, u64)> = None;
+            let mut current_vb1: Option<(&wgpu::Buffer, u64)> = None;
+            let mut previous_viewport = None;
+            for item in &pending_pass.items {
+                let draw = &item.draw;
+                let total = item.total;
+                if let Some(viewport) = item.viewport
+                    && previous_viewport != Some(viewport)
+                {
+                    let [x, y, w, h] = viewport;
+                    pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0., 1.);
+                    pass.set_scissor_rect(x, y, w, h);
+                    previous_viewport = Some(viewport);
+                }
+                let pipeline = match (&self.single_sample_ui, target_samples, draw.mode) {
+                    (Some([overlay, _]), 1, SurfaceMode::Overlay) => overlay,
+                    (Some([_, ui_depth]), 1, SurfaceMode::UiDepth) => ui_depth,
+                    _ => self.pipeline_for(draw.mode),
+                };
+                let pipeline_ptr = std::ptr::from_ref(pipeline);
+                if current_pipeline != Some(pipeline_ptr) {
+                    pass.set_pipeline(pipeline);
+                    current_pipeline = Some(pipeline_ptr);
+                }
+                let res = draw
+                    .resources
+                    .as_ref()
+                    .expect("non-empty draw holds GPU resources");
+                if current_bind_group0 != Some(res.bind_id) {
+                    pass.set_bind_group(0, &res.bind_group, &[]);
+                    current_bind_group0 = Some(res.bind_id);
+                }
+                if mode_supports_light_table(draw.mode) {
+                    let group0 = u8::from(matches!(
+                        draw.mode,
+                        SurfaceMode::FacadeBlend | SurfaceMode::FacadeOpaque
+                    ));
+                    let lt = item.light_table.as_ref().unwrap_or(&self.empty_light_table);
+                    if light_table_group0 != Some(group0) {
+                        pass.set_bind_group(1, lt, &[]);
+                        light_table_group0 = Some(group0);
+                    }
+                } else {
+                    light_table_group0 = None;
+                }
+                let vbuf = draw
+                    .vertices
+                    .as_ref()
+                    .expect("non-empty draw holds geometry buffer");
+                let cbuf = draw
+                    .colours
+                    .as_ref()
+                    .expect("non-empty draw holds colour buffer");
+                let scaled_stars = draw.mode == SurfaceMode::Stars && self.star_size.is_some();
+                if let Some(first) = draw
+                    .first_vertex()
+                    .filter(|&first| !scaled_stars && first.checked_add(total).is_some())
+                {
+                    if current_vb0 != Some((vbuf, 0)) {
+                        pass.set_vertex_buffer(0, vbuf.slice(..));
+                        current_vb0 = Some((vbuf, 0));
+                    }
+                    if current_vb1 != Some((cbuf, 0)) {
+                        pass.set_vertex_buffer(1, cbuf.slice(..));
+                        current_vb1 = Some((cbuf, 0));
+                    }
+                    pass.draw(first..first + total, 0..1);
+                } else {
+                    if current_vb0 != Some((vbuf, draw.vertex_offset)) {
+                        pass.set_vertex_buffer(0, vbuf.slice(draw.vertex_offset..));
+                        current_vb0 = Some((vbuf, draw.vertex_offset));
+                    }
+                    if current_vb1 != Some((cbuf, draw.colour_offset)) {
+                        pass.set_vertex_buffer(1, cbuf.slice(draw.colour_offset..));
+                        current_vb1 = Some((cbuf, draw.colour_offset));
+                    }
+                    if scaled_stars {
+                        pass.draw(0..6, 0..draw.count);
+                    } else {
+                        pass.draw(0..total, 0..1);
+                    }
+                }
+            }
+        }
+        let commands = encoder.finish();
         let submit_started = finish_started.map(|_| std::time::Instant::now());
         {
             let _stage = crate::stall_stage!("queue submit");

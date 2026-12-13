@@ -70,6 +70,7 @@ pub(super) fn input_host(assets: Assets, root: &std::path::Path) -> Intro {
         world_size: [1280., 960.],
         content_notice: Default::default(),
         engine_settings_ui,
+        engine_button: Default::default(),
         engine_store,
         audio_mixer: crate::audio_bus::AudioMixer::default(),
         pending_window_mode: None,

@@ -1,4 +1,4 @@
-//! In-game Engine Settings overlay (`F10` anywhere in menus or live city).
+//! In-game Engine Settings overlay (`F10`, or `Cmd+,` / `Ctrl+,`, anywhere in menus or live city).
 //!
 //! Organized into three clean tabs (**Display** | **Controls & Sim** | **Audio**)
 //! inside the logical `640x480` card so every row has generous breathing room
@@ -33,6 +33,37 @@ const TAG_BOUNDS_X: [f32; 2] = [486., 596.];
 pub const RESET_ORIGINAL_BUTTON: [f32; 4] = [40., 388., 208., 412.];
 pub const PRESET_ENHANCED_BUTTON: [f32; 4] = [220., 388., 388., 412.];
 pub const CLOSE_BUTTON: [f32; 4] = [432., 388., 600., 412.];
+
+/// The keys that open and close the panel, as shown to the player: Cmd+, on
+/// macOS and Ctrl+, elsewhere, next to F10 (which Macs often send to the
+/// system as Mute unless Fn is held).
+pub const SHORTCUT_LABEL: &str = if cfg!(target_os = "macos") {
+    "Cmd+, / F10"
+} else {
+    "Ctrl+, / F10"
+};
+
+/// Whether a key press is the platform's settings shortcut: Cmd+, on macOS,
+/// Ctrl+, elsewhere. Extra Alt or Shift do not count. The typed comma wins over
+/// the key position so other keyboard layouts use their own comma key.
+pub fn is_comma_shortcut(
+    physical: winit::keyboard::PhysicalKey,
+    logical: &winit::keyboard::Key,
+    modifiers: winit::keyboard::ModifiersState,
+    macos: bool,
+) -> bool {
+    use winit::keyboard::{Key, KeyCode, PhysicalKey};
+    let comma = match logical {
+        Key::Character(text) => text.as_str() == ",",
+        _ => physical == PhysicalKey::Code(KeyCode::Comma),
+    };
+    let held = if macos {
+        modifiers.super_key()
+    } else {
+        modifiers.control_key()
+    };
+    comma && held && !modifiers.alt_key() && !modifiers.shift_key()
+}
 
 /// Category tabs in the `F10` Engine Settings overlay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +128,7 @@ const DISPLAY_ROWS: [SettingRow; 11] = [
     SettingRow::UiFilter,
 ];
 
-const CONTROLS_ROWS: [SettingRow; 8] = [
+const CONTROLS_ROWS: [SettingRow; 9] = [
     SettingRow::DrawDistance,
     SettingRow::Fog,
     SettingRow::TextureOverrides,
@@ -106,6 +137,7 @@ const CONTROLS_ROWS: [SettingRow; 8] = [
     SettingRow::ModernCamera,
     SettingRow::CameraSpeed,
     SettingRow::EdgeScroll,
+    SettingRow::SkipSplash,
 ];
 
 const AUDIO_ROWS: [SettingRow; 4] = [
@@ -219,6 +251,7 @@ pub enum SettingRow {
     ModernCamera,
     CameraSpeed,
     EdgeScroll,
+    SkipSplash,
     MasterVolume,
     MusicVolume,
     SfxVolume,
@@ -226,7 +259,7 @@ pub enum SettingRow {
 }
 
 impl SettingRow {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Preset,
         Self::WindowMode,
         Self::WindowSize,
@@ -246,6 +279,7 @@ impl SettingRow {
         Self::ModernCamera,
         Self::CameraSpeed,
         Self::EdgeScroll,
+        Self::SkipSplash,
         Self::MasterVolume,
         Self::MusicVolume,
         Self::SfxVolume,
@@ -272,7 +306,8 @@ impl SettingRow {
             | Self::TurboSpeed
             | Self::ModernCamera
             | Self::CameraSpeed
-            | Self::EdgeScroll => SettingsTab::Controls,
+            | Self::EdgeScroll
+            | Self::SkipSplash => SettingsTab::Controls,
             Self::MasterVolume | Self::MusicVolume | Self::SfxVolume | Self::AudioMuted => {
                 SettingsTab::Audio
             }
@@ -308,6 +343,7 @@ impl SettingRow {
             Self::ModernCamera => "Modern Camera (Alt+M)",
             Self::CameraSpeed => "Camera Speed",
             Self::EdgeScroll => "Edge Scroll",
+            Self::SkipSplash => "Skip Startup Logos",
             Self::MasterVolume => "Master Level",
             Self::MusicVolume => "Music Level",
             Self::SfxVolume => "SFX Level",
@@ -337,7 +373,8 @@ impl SettingRow {
             | Self::FrameLayout
             | Self::Msaa
             | Self::PresentFilter
-            | Self::TextureOverrides => ApplyTiming::Restart,
+            | Self::TextureOverrides
+            | Self::SkipSplash => ApplyTiming::Restart,
         }
     }
 
@@ -391,6 +428,7 @@ impl SettingRow {
             Self::ModernCamera => bool_on_off(settings.modern_camera).into(),
             Self::CameraSpeed => format!("{}%", settings.camera_speed),
             Self::EdgeScroll => bool_on_off(settings.edge_scroll).into(),
+            Self::SkipSplash => bool_on_off(settings.skip_splash).into(),
             Self::MasterVolume => format!("{}%", settings.master_volume),
             Self::MusicVolume => format!("{}%", settings.music_volume),
             Self::SfxVolume => format!("{}%", settings.sfx_volume),
@@ -431,6 +469,7 @@ impl SettingRow {
             Self::ModernCamera => current.modern_camera != startup.modern_camera,
             Self::CameraSpeed => current.camera_speed != startup.camera_speed,
             Self::EdgeScroll => current.edge_scroll != startup.edge_scroll,
+            Self::SkipSplash => current.skip_splash != startup.skip_splash,
             Self::MasterVolume => current.master_volume != startup.master_volume,
             Self::MusicVolume => current.music_volume != startup.music_volume,
             Self::SfxVolume => current.sfx_volume != startup.sfx_volume,
@@ -904,6 +943,10 @@ impl EngineSettingsUi {
                 s.edge_scroll = !s.edge_scroll;
                 s.preset = Preset::Custom;
             }
+            // A start-up preference, not a graphics choice: the preset stays.
+            SettingRow::SkipSplash => {
+                s.skip_splash = !s.skip_splash;
+            }
             SettingRow::MasterVolume => {
                 s.master_volume = cycle_stepped_u8(s.master_volume, VOLUME_CHOICES, direction);
             }
@@ -1064,7 +1107,7 @@ impl EngineSettingsUi {
         draw_ascii_style9(
             &mut small,
             fonts.small_tab,
-            "F10: Close  |  F3: FPS  |  F8: Mute",
+            &format!("{SHORTCUT_LABEL} | F3: FPS | F8: Mute"),
             [pr - 258., pt + 7., pr - 12., pt + 27.],
             0xffd4c2f5,
         )?;
@@ -1209,7 +1252,7 @@ impl EngineSettingsUi {
         // Contextual tip strip on spacious tabs.
         match self.active_tab {
             SettingsTab::Controls => {
-                let tip_bounds = [ROW_LEFT, 314., ROW_RIGHT, 344.];
+                let tip_bounds = [ROW_LEFT, 328., ROW_RIGHT, 358.];
                 art.rect(tip_bounds, [0x441c2c47; 4]);
                 draw_border(&mut art, tip_bounds, 0xff334966);
                 draw_ascii_style9(
@@ -1351,11 +1394,11 @@ impl EngineSettingsUi {
     }
 }
 
-fn in_bounds(point: [f32; 2], bounds: [f32; 4]) -> bool {
+pub(crate) fn in_bounds(point: [f32; 2], bounds: [f32; 4]) -> bool {
     point[0] >= bounds[0] && point[0] <= bounds[2] && point[1] >= bounds[1] && point[1] <= bounds[3]
 }
 
-fn draw_border(art: &mut Surface, bounds: [f32; 4], color: u32) {
+pub(crate) fn draw_border(art: &mut Surface, bounds: [f32; 4], color: u32) {
     let [l, t, r, b] = bounds;
     art.rect([l, t, r, t + 1.], [color; 4]);
     art.rect([l, b - 1., r, b], [color; 4]);
@@ -1375,7 +1418,7 @@ fn stepper_color(hovered: bool, pressed: bool, selected: bool) -> u32 {
     }
 }
 
-fn button_color(base: u32, hovered: bool, pressed: bool) -> u32 {
+pub(crate) fn button_color(base: u32, hovered: bool, pressed: bool) -> u32 {
     let shift: i32 = if pressed {
         -18
     } else if hovered {
@@ -1403,7 +1446,7 @@ fn encode_ascii(text: &str) -> Vec<u8> {
         .collect()
 }
 
-fn draw_ascii_style9(
+pub(crate) fn draw_ascii_style9(
     pages: &mut [Surface],
     tab: &[u8],
     text: &str,
@@ -1528,10 +1571,10 @@ mod tests {
         ui.handle_key(KeyAction::PrevTab, &store);
         assert_eq!(ui.active_tab(), SettingsTab::Audio);
 
-        // Verify every row appears on exactly one tab and covers all 23 settings.
+        // Verify every row appears on exactly one tab and covers all 24 settings.
         let total_tab_rows: usize = SettingsTab::ALL.iter().map(|t| t.rows().len()).sum();
         assert_eq!(total_tab_rows, SettingRow::ALL.len());
-        assert_eq!(SettingRow::ALL.len(), 23);
+        assert_eq!(SettingRow::ALL.len(), 24);
 
         // Verify exact cycle lengths for every non-preset row across all 3 tabs.
         for (row, expected_count) in [
@@ -1553,6 +1596,7 @@ mod tests {
             (SettingRow::ModernCamera, 2),
             (SettingRow::CameraSpeed, CAMERA_SPEED_CHOICES.len()),
             (SettingRow::EdgeScroll, 2),
+            (SettingRow::SkipSplash, 2),
             (SettingRow::MasterVolume, VOLUME_CHOICES.len()),
             (SettingRow::MusicVolume, VOLUME_CHOICES.len()),
             (SettingRow::SfxVolume, VOLUME_CHOICES.len()),
@@ -1957,5 +2001,172 @@ mod tests {
         assert!(pl >= 0. && pt >= 0. && pr <= 640. && pb <= 480.);
         let [fl, ft, fr, fb] = crate::fps_overlay::PILL_BOUNDS;
         assert!(fl >= 0. && ft >= 0. && fr <= 640. && fb <= 480.);
+    }
+    #[test]
+    fn comma_shortcut_needs_the_platform_modifier_and_a_comma() {
+        use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+        let comma_key = PhysicalKey::Code(KeyCode::Comma);
+        let typed = Key::Character(",".into());
+        let cmd = ModifiersState::SUPER;
+        let ctrl = ModifiersState::CONTROL;
+        // macOS: Cmd+, only.
+        assert!(is_comma_shortcut(comma_key, &typed, cmd, true));
+        assert!(!is_comma_shortcut(comma_key, &typed, ctrl, true));
+        assert!(!is_comma_shortcut(
+            comma_key,
+            &typed,
+            ModifiersState::empty(),
+            true
+        ));
+        // Windows and Linux: Ctrl+, only.
+        assert!(is_comma_shortcut(comma_key, &typed, ctrl, false));
+        assert!(!is_comma_shortcut(comma_key, &typed, cmd, false));
+        assert!(!is_comma_shortcut(
+            comma_key,
+            &typed,
+            ModifiersState::empty(),
+            false
+        ));
+        // Alt or Shift on top is some other shortcut.
+        assert!(!is_comma_shortcut(
+            comma_key,
+            &typed,
+            cmd | ModifiersState::ALT,
+            true
+        ));
+        assert!(!is_comma_shortcut(
+            comma_key,
+            &typed,
+            ctrl | ModifiersState::SHIFT,
+            false
+        ));
+        // Other keys never match, whatever is held.
+        let period = Key::Character(".".into());
+        assert!(!is_comma_shortcut(
+            PhysicalKey::Code(KeyCode::Period),
+            &period,
+            cmd,
+            true
+        ));
+        assert!(!is_comma_shortcut(
+            PhysicalKey::Code(KeyCode::F10),
+            &Key::Named(NamedKey::F10),
+            ctrl,
+            false
+        ));
+        // The typed character decides on other layouts (the comma sits on a
+        // different key), and an unnamed key falls back to the key position.
+        assert!(is_comma_shortcut(
+            PhysicalKey::Code(KeyCode::KeyM),
+            &typed,
+            ctrl,
+            false
+        ));
+        assert!(!is_comma_shortcut(
+            comma_key,
+            &Key::Character(";".into()),
+            ctrl,
+            false
+        ));
+        assert!(is_comma_shortcut(
+            comma_key,
+            &Key::Unidentified(winit::keyboard::NativeKey::Unidentified),
+            ctrl,
+            false
+        ));
+    }
+
+    #[test]
+    fn the_shortcut_opens_and_closes_the_overlay_and_is_spelled_out_for_the_platform() {
+        use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-ui-shortcut");
+        let path = scratch.0.join("config.json");
+        let store = shared_store(&path);
+        let mut ui = EngineSettingsUi::new(RenderSettings::original(), RenderSettings::original());
+        let macos = cfg!(target_os = "macos");
+        let held = if macos {
+            ModifiersState::SUPER
+        } else {
+            ModifiersState::CONTROL
+        };
+        let pressed = |modifiers| {
+            is_comma_shortcut(
+                PhysicalKey::Code(KeyCode::Comma),
+                &Key::Character(",".into()),
+                modifiers,
+                macos,
+            )
+        };
+        // The same press opens a closed overlay and closes an open one, the way
+        // the window handler applies it.
+        for expect_visible in [true, false, true, false] {
+            assert!(pressed(held));
+            if ui.visible() {
+                ui.handle_key(KeyAction::Close, &store);
+            } else {
+                ui.open();
+            }
+            assert_eq!(ui.visible(), expect_visible);
+        }
+        assert!(!pressed(ModifiersState::empty()));
+        assert_eq!(
+            SHORTCUT_LABEL,
+            if macos { "Cmd+, / F10" } else { "Ctrl+, / F10" }
+        );
+    }
+
+    #[test]
+    fn skip_startup_logos_is_a_controls_row_that_saves_and_keeps_the_preset() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-ui-skip-splash");
+        let path = scratch.0.join("config.json");
+        let store = shared_store(&path);
+        let mut ui = EngineSettingsUi::new(RenderSettings::enhanced(), RenderSettings::enhanced());
+        ui.open();
+        assert_eq!(SettingRow::SkipSplash.label(), "Skip Startup Logos");
+        assert_eq!(SettingRow::SkipSplash.tab(), SettingsTab::Controls);
+        assert!(
+            SettingsTab::Controls
+                .rows()
+                .contains(&SettingRow::SkipSplash)
+        );
+        assert_eq!(SettingRow::SkipSplash.display_value(&ui.settings), "Off");
+
+        // Click its right stepper on the Controls & Sim tab.
+        ui.set_tab(SettingsTab::Controls);
+        let row = SettingRow::SkipSplash.tab_index();
+        ui.pointer(Some(center(EngineSettingsUi::row_right_arrow_bounds(row))));
+        ui.mouse_left(true, &store);
+        let apply = ui.mouse_left(false, &store);
+        assert!(ui.settings.skip_splash);
+        assert_eq!(SettingRow::SkipSplash.display_value(&ui.settings), "On");
+        assert_eq!(
+            ui.settings.preset,
+            Preset::Enhanced,
+            "not a graphics choice"
+        );
+        assert!(apply.needs_restart, "it applies from the next launch");
+        assert!(storage::load(&scratch.0, &path).unwrap().skip_splash);
+
+        // Resetting the graphics preset keeps the start-up choice, and it can
+        // be turned back off.
+        ui.reset_to_original(&store);
+        assert!(ui.settings.skip_splash);
+        ui.cycle_row(SettingRow::SkipSplash, -1, &store);
+        assert!(!ui.settings.skip_splash);
+        assert!(!storage::load(&scratch.0, &path).unwrap().skip_splash);
+    }
+
+    #[test]
+    fn controls_rows_and_tip_strip_fit_above_the_action_buttons() {
+        let rows = SettingsTab::Controls.rows().len();
+        let last = EngineSettingsUi::row_bounds(rows - 1);
+        let tip_top = 328.;
+        assert!(
+            last[3] < tip_top,
+            "last Controls row overlaps the tip strip"
+        );
+        const {
+            assert!(358. < RESET_ORIGINAL_BUTTON[1]);
+        }
     }
 }

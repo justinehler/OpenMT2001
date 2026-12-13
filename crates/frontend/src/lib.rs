@@ -68,6 +68,8 @@ pub mod cursor;
 pub mod desktop_quit;
 #[path = "../../../src/bin/frontend/dust_scene.rs"]
 pub mod dust_scene;
+#[path = "../../../src/bin/frontend/engine_settings_button.rs"]
+pub mod engine_settings_button;
 #[path = "../../../src/bin/frontend/engine_settings_ui.rs"]
 pub mod engine_settings_ui;
 #[path = "../../../src/bin/frontend/era_audio.rs"]

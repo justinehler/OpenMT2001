@@ -170,7 +170,7 @@ impl Intro {
             view.sync_business_report_selection();
             let selected = view.operations.building;
             //Original report blink clock822d40 advances with25Hz logic ticks.
-            view.operations.logic_tick = view.live_status.as_ref().map_or(0, |s| s.ticks);
+            view.operations.logic_tick = view.logic_tick();
             view.operations.poll();
             if let Some(menu) = &self.menu {
                 let admitted = view.primary_reports_admitted()

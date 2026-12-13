@@ -688,11 +688,13 @@ impl App {
         }
         if self.stage == 0 {
             self.splash_loading.take();
-        }
-        if self.stage == 0
-            && let Some(sink) = &self.movie_sink
-        {
-            sink.stop();
+            // Leaving the movie early or at its end: silence it and let go of
+            // its frames and sound.
+            if let Some(sink) = self.movie_sink.take() {
+                sink.stop();
+            }
+            self.assets.audio = Vec::new();
+            self.assets.movie = Vec::new();
         }
         self.stage = next;
         self.since = Instant::now();
@@ -762,10 +764,23 @@ impl ApplicationHandler for App {
                 fit_window(&window, wanted);
                 window.set_visible(true);
             }
+            #[cfg(target_os = "macos")]
+            {
+                // After native setup prompts (CFUserNotification / rfd) or the
+                // child progress window, AppKit can leave the parent app
+                // inactive or hide/order-back the newly created game window.
+                // Explicitly unminimize, show, and activate the window now that
+                // it exists.
+                window.set_minimized(false);
+                window.set_visible(true);
+                window.focus_window();
+            }
             pollster::block_on(Presenter::with_settings(window, &self.render_settings))
         })();
         match result {
             Ok(p) => {
+                #[cfg(target_os = "macos")]
+                p.window.focus_window();
                 self.window_focus = Some(p.window.has_focus());
                 self.scale_factor =
                     window_ux::valid_scale_factor(p.window.scale_factor()).unwrap_or(1.0);
@@ -993,7 +1008,12 @@ impl App {
         }
         if let (Some(intro), Some(presenter)) = (&mut self.intro, &self.presenter) {
             let size = presenter.window.inner_size();
-            let handled = intro.engine_settings_event(presenter, &event, [size.width, size.height]);
+            let handled = intro.engine_settings_event(
+                presenter,
+                &event,
+                [size.width, size.height],
+                self.modifiers,
+            );
             let pending_mode = intro.take_pending_window_mode();
             let pending_fps_cap = intro.take_pending_fps_cap();
             let pending_audio = intro.take_pending_audio_mixer();
@@ -1172,6 +1192,9 @@ impl App {
                 } else {
                     self.held_skip
                         .button(MouseButton::Left, state == ElementState::Pressed);
+                    if state == ElementState::Pressed {
+                        self.advance(boot_input::Event::Click);
+                    }
                 }
                 if light_click {
                     self.menu_click_pending = true;
@@ -1863,7 +1886,8 @@ pub fn run(
     window_size = window_size.or(render_settings.window_size);
     eprintln!("{}", render_settings.startup_line());
     eprintln!(
-        "Hotkeys: F10 Engine Settings | F3 FPS | F5/F9 Quick-Save/Load | F8 Mute | F12 Screenshot"
+        "Hotkeys: {} Engine Settings | F3 FPS | F5/F9 Quick-Save/Load | F8 Mute | F12 Screenshot",
+        crate::engine_settings_ui::SHORTCUT_LABEL
     );
     let texture_override_directory = render_settings
         .texture_overrides
@@ -1907,6 +1931,8 @@ pub fn run(
     let ffmpeg = openmt2001::ffmpeg_path::resolve(ffmpeg);
     let mut assets = Assets::load(&root, &language)
         .map_err(|error| source_load_failure(error, repair_source_on_failure))?;
+    // The saved Skip Startup Logos choice, or --render skip_splash=true.
+    let skip_splash = skip_splash || render_settings.skip_splash;
     let splash_loading = if skip_splash {
         None
     } else {
@@ -2007,7 +2033,7 @@ pub fn run(
         }),
     };
     app.audio_bus.output_pending();
-    let result = EventLoop::new()?.run_app(&mut app);
+    let result = build_event_loop()?.run_app(&mut app);
     if let Some(profile) = app
         .presenter
         .as_ref()
@@ -2036,6 +2062,26 @@ impl App {
         let stopped = crate::stop_report::Stopped::new(&error, rescue);
         let report = crate::stop_report::write_report(&stopped.to_string());
         stopped.with_report(report).into()
+    }
+}
+
+fn build_event_loop() -> Result<EventLoop<()>, winit::error::EventLoopError> {
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        // Native setup prompts (CFUserNotification / rfd) initialize
+        // NSApplication before the game event loop starts. Explicitly request
+        // a Regular foreground app policy and activate ignoring other apps so
+        // the game window opens focused in the foreground.
+        let mut builder = EventLoop::builder();
+        builder
+            .with_activation_policy(ActivationPolicy::Regular)
+            .with_activate_ignoring_other_apps(true);
+        builder.build()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        EventLoop::new()
     }
 }
 

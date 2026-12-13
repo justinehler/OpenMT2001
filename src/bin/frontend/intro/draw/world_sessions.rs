@@ -105,9 +105,13 @@ impl Intro {
                     }
                 }
             }
+            // Resident poses and animation frames advance on 25 Hz logic ticks.
+            // Query once per observed tick (matching original cadence) instead
+            // of throttling to 10 Hz or polling redundantly between ticks.
+            let current_tick = view.logic_tick();
             if self.loading.is_none()
                 && view.people_pending.is_none()
-                && view.last_people_query.elapsed().as_millis() >= 100
+                && view.people_tick != Some(current_tick)
                 && view
                     .live_status
                     .as_ref()
@@ -122,7 +126,7 @@ impl Intro {
                     )
                     .map_err(|e| e.to_string())?;
                 view.people_pending = Some(answer);
-                view.last_people_query = Instant::now();
+                view.people_tick = Some(current_tick);
             }
             if let Some(receiver) = &view.vehicles_pending {
                 match receiver.try_recv() {
@@ -189,11 +193,12 @@ impl Intro {
                 }
             }
             // The original draws aircraft, trains and boats in every city
-            // render pass (44f0b0). Their poses only change on logic ticks and
-            // are not interpolated, so asking each frame shows a new tick as
-            // soon as it happens; asking never advances transport state.
+            // render pass (44f0b0). Their poses only change on 25 Hz logic
+            // ticks and are not interpolated, so query once per observed tick
+            // instead of rebuilding every 60/120 Hz frame.
             if self.loading.is_none()
                 && view.transport_pending.is_none()
+                && view.transport_tick != Some(current_tick)
                 && view.live_status.as_ref().is_some_and(|status| {
                     status.running && !status.script_paused && status.failure.is_none()
                 })
@@ -207,6 +212,7 @@ impl Intro {
                     )
                     .map_err(|e| e.to_string())?;
                 view.transport_pending = Some(answer);
+                view.transport_tick = Some(current_tick);
             }
         }
         Ok(())
