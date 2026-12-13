@@ -1,4 +1,4 @@
-use super::original_case_path;
+use super::{original_case_path, original_case_path_or_missing};
 use std::{fs, io::ErrorKind};
 
 use openmt2001::fixtures::ScratchDirectory;
@@ -80,4 +80,17 @@ fn disk_resolution_does_not_merge_case_sensitive_effect_request_keys() {
         assert!(owner.request(&mixer, request(name), &[0.5; 64], 1.).is_some());
         assert!(owner.request(&mixer, request(name), &[0.5; 64], 1.).is_none());
     }
+}
+
+#[test]
+fn a_missing_file_or_folder_is_told_apart_from_other_lookup_failures() {
+    let root = ScratchDirectory::new("TEST_SCRATCH");
+    let (error, missing) = original_case_path_or_missing(&root.0.join("none.mp3")).unwrap_err();
+    assert!(missing && error.contains("original sound missing"), "{error}");
+    // The whole folder is absent: the os error names the path, not FFmpeg.
+    let (error, missing) =
+        original_case_path_or_missing(&root.0.join("sound/music/menu.mp3")).unwrap_err();
+    assert!(missing, "{error}");
+    assert!(error.contains("sound/music") || error.contains("sound\\music"), "{error}");
+    assert!(!error.contains("FFmpeg"), "{error}");
 }
