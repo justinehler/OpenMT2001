@@ -43,12 +43,13 @@ impl Intro {
             } else {
                 let (arrow_eye, arrow_yaw) = view.navigator_arrow_pose()?;
                 let logic_tick = view.logic_tick();
+                let pulse_tick = view.pulse_tick(Instant::now());
                 self.assets.navigator.update_ownership_arrow(
                     &self.renderer,
                     &mut view.navigator,
                     arrow_eye,
                     arrow_yaw,
-                    logic_tick,
+                    (logic_tick, pulse_tick),
                     &view.navigator_owners,
                 )?;
             }
@@ -695,7 +696,7 @@ impl Intro {
                 &self.assets.selection,
                 hovered,
                 view.resident_hover_target(caption_hit),
-                view.logic_tick(),
+                view.pulse_tick(Instant::now()),
             )? {
                 let mut draw = surface.draw();
                 draw.mode = openmt2001::render::SurfaceMode::StaticLit;

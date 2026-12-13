@@ -26,6 +26,13 @@ impl Inspection {
         )
     }
 
+    /// Animation tick for the 32-frame selection pulses and the ownership arrow:
+    /// the whole logic tick, or under Smooth Animations that tick advanced by the
+    /// sub-tick fraction. Visual only; never feeds simulation state.
+    pub(in crate::intro) fn pulse_tick(&self, now: Instant) -> f64 {
+        self.pulse_clock.pulse_tick(self.logic_tick(), now)
+    }
+
     /// The loaded city's pause override precedes every cursor requester (0x4391e0).
     pub(super) fn cursor_paused(&self) -> bool {
         self.live_status
@@ -2283,5 +2290,88 @@ mod logic_tick_tests {
         // Wrapping-safe ordering across u32::MAX.
         assert_eq!(newest_logic_tick(3, Some(u32::MAX - 2)), 3);
         assert_eq!(newest_logic_tick(u32::MAX - 2, Some(3)), 3);
+    }
+}
+
+#[cfg(test)]
+mod smooth_pulse_tests {
+    use super::super::camera_live::host_primary_containing_tests::inspection_products;
+    use super::*;
+    use std::time::Duration;
+
+    fn view() -> Inspection {
+        inspection_products(
+            openmt2001::render_scene::Scene::routing_test_fixture(),
+            [0.; 4],
+            [0.; 4],
+            [0.; 4],
+            crate::auction_audio::Assets::routing_test_fixture(),
+            crate::transport_audio::Assets::routing_test_fixture(),
+            crate::era_audio::Assets::routing_test_fixture(),
+            crate::gameplay_sound::Assets::default(),
+        )
+    }
+
+    #[test]
+    fn pulse_tick_is_the_exact_whole_tick_unless_smooth_animations_is_on() {
+        let mut view = view();
+        let start = Instant::now();
+        view.environment_tick = 100;
+        for clock in [&mut view.pulse_clock, &mut view.motion_clock] {
+            clock.track(100, true, start);
+        }
+        view.environment_tick = 101;
+        view.pulse_clock
+            .track(101, true, start + Duration::from_millis(40));
+        // Off (the Original preset): the clock never leaves idle.
+        for millis in [40, 50, 60, 80, 500] {
+            assert_eq!(view.pulse_tick(start + Duration::from_millis(millis)), 101.);
+        }
+        assert_eq!(view.pulse_clock.span(), 0);
+
+        // On: the same tick advances continuously across the 40 ms firing.
+        view.pulse_clock.set_enabled(true);
+        view.environment_tick = 100;
+        view.pulse_clock.track(100, true, start);
+        view.environment_tick = 101;
+        view.pulse_clock
+            .track(101, true, start + Duration::from_millis(40));
+        {
+            let at = |millis| view.pulse_tick(start + Duration::from_millis(millis));
+            assert_eq!(at(40), 100.);
+            assert!((at(50) - 100.25).abs() < 1e-6);
+            assert!((at(60) - 100.5).abs() < 1e-6);
+            assert_eq!(at(80), 101.);
+            assert_eq!(at(500), 101.);
+        }
+        // A tick the clock has not seen yet falls back to the whole tick.
+        view.environment_tick = 102;
+        assert_eq!(view.pulse_tick(start + Duration::from_millis(60)), 102.);
+    }
+
+    #[test]
+    fn paused_world_holds_the_pulse_phase_so_nothing_is_re_uploaded() {
+        let mut view = view();
+        let start = Instant::now();
+        view.pulse_clock.set_enabled(true);
+        view.environment_tick = 100;
+        view.pulse_clock.track(100, true, start);
+        view.environment_tick = 101;
+        view.pulse_clock
+            .track(101, true, start + Duration::from_millis(40));
+        let paused = view
+            .pulse_clock
+            .track(101, false, start + Duration::from_millis(50))
+            .unwrap();
+        assert!(!paused.changed || paused.alpha == 0.25);
+        let held = view.pulse_tick(start + Duration::from_millis(50));
+        for millis in [100, 1_000, 60_000] {
+            assert_eq!(view.pulse_tick(start + Duration::from_millis(millis)), held);
+            let frame = view
+                .pulse_clock
+                .track(101, false, start + Duration::from_millis(millis))
+                .unwrap();
+            assert!(!frame.changed);
+        }
     }
 }

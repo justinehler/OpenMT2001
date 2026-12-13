@@ -67,6 +67,7 @@ pub(super) fn input_host(assets: Assets, root: &std::path::Path) -> Intro {
         post_aa: settings.post_aa,
         fog_enabled: settings.fog,
         turbo_speed_enabled: settings.turbo_speed,
+        smooth_animations: settings.smooth_animations,
         world_size: [1280., 960.],
         content_notice: Default::default(),
         engine_settings_ui,

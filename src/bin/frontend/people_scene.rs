@@ -489,6 +489,35 @@ pub struct Layer {
     surfaces: Vec<openmt2001::render_scene::OwnedDraw>,
     range: std::ops::Range<usize>,
     box_faces: PickingBoxFaces,
+    /// Logic tick (`world.clock.timing[0]`) this snapshot was taken at.
+    tick: u32,
+    /// Previous snapshot's poses, kept only while Smooth Animations is on.
+    motion: Option<Motion>,
+}
+
+/// Position and rotation (degrees) of one resident at a snapshot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pose {
+    position: [f32; 3],
+    rotation: [f32; 3],
+}
+impl Pose {
+    fn of(auxiliary: &[u8; 284]) -> Self {
+        let f = |at: usize| f32::from_le_bytes(auxiliary[at..at + 4].try_into().unwrap());
+        Self {
+            position: std::array::from_fn(|axis| f(4 + axis * 4)),
+            rotation: std::array::from_fn(|axis| f(0x10 + axis * 4)),
+        }
+    }
+}
+/// Visual-only blend between the previous and current snapshot (see
+/// `smooth_motion`). The simulation snapshot itself is never modified.
+struct Motion {
+    /// Previous pose per resident, aligned with `Layer::residents`; `None`
+    /// snaps (new, hidden, teleported or re-modelled residents).
+    prior: Vec<Option<Pose>>,
+    /// Fraction from the previous to the current snapshot, `0..=1`.
+    blend: f32,
 }
 impl Layer {
     /// Keep the existing material slots while replacing all actor poses/frames.
@@ -537,6 +566,8 @@ impl Layer {
             surfaces: vec![],
             range: 0..0,
             box_faces: PickingBoxFaces::authored(),
+            tick: 0,
+            motion: None,
         }
     }
 
@@ -755,7 +786,111 @@ impl Layer {
             surfaces,
             range: 0..0,
             box_faces: resources.box_faces,
+            tick: session.world.clock.timing[0],
+            motion: None,
         })
+    }
+
+    /// Keep `previous`'s poses so frames between two 25 Hz snapshots can blend
+    /// from them to this snapshot (Smooth Animations). Residents are matched by
+    /// descriptor and model; a resident that is new, was or is hidden, changed
+    /// model or moved further than it can walk in the elapsed ticks snaps
+    /// instead of gliding. Replaces any earlier motion; `set_blend` activates it.
+    pub fn retain_motion(&mut self, previous: &Self) {
+        let span = self.tick.wrapping_sub(previous.tick) as i32;
+        if span <= 0 || span as u32 > crate::smooth_motion::MAX_CONTINUOUS_SPAN {
+            self.motion = None;
+            return;
+        }
+        let identity = |auxiliary: &[u8; 284]| {
+            (
+                u16::from_le_bytes(auxiliary[0x30..0x32].try_into().unwrap()),
+                u32::from_le_bytes(auxiliary[0x38..0x3c].try_into().unwrap()),
+            )
+        };
+        let before: std::collections::HashMap<_, _> = previous
+            .residents
+            .iter()
+            .map(|resident| (identity(&resident.auxiliary), resident))
+            .collect();
+        let prior: Vec<Option<Pose>> = self
+            .residents
+            .iter()
+            .map(|resident| {
+                let earlier = before.get(&identity(&resident.auxiliary))?;
+                let (old, new) = (Pose::of(&earlier.auxiliary), Pose::of(&resident.auxiliary));
+                let visible = earlier.auxiliary[0xb8] & 1 != 0 && resident.auxiliary[0xb8] & 1 != 0;
+                (visible
+                    && earlier.row == resident.row
+                    && old
+                        .position
+                        .iter()
+                        .chain(&old.rotation)
+                        .all(|v| v.is_finite())
+                    && crate::smooth_motion::is_continuous_step(
+                        old.position,
+                        new.position,
+                        span as u32,
+                        crate::smooth_motion::RESIDENT_STEP_PER_TICK,
+                    ))
+                .then_some(old)
+            })
+            .collect();
+        // With nothing to blend, keep no motion so no frame is rebuilt for it.
+        self.motion = prior
+            .iter()
+            .any(Option::is_some)
+            .then_some(Motion { prior, blend: 1. });
+    }
+
+    /// Logic tick this snapshot was taken at.
+    pub fn tick(&self) -> u32 {
+        self.tick
+    }
+
+    /// Drop retained motion (Smooth Animations turned off). Returns whether the
+    /// draws showed a blend that must now be rebuilt as the exact snapshot.
+    pub fn clear_motion(&mut self) -> bool {
+        self.motion.take().is_some_and(|motion| motion.blend < 1.)
+    }
+
+    /// Fraction of the way from the retained previous poses to this snapshot.
+    /// Returns whether a blend is active and its value changed, i.e. whether the
+    /// resident draws must be rebuilt. `1.0` is the exact snapshot.
+    pub fn set_blend(&mut self, alpha: f32) -> bool {
+        let Some(motion) = &mut self.motion else {
+            return false;
+        };
+        let alpha = alpha.clamp(0., 1.);
+        let changed = motion.blend.to_bits() != alpha.to_bits();
+        motion.blend = alpha;
+        changed
+    }
+
+    /// The pose to draw, pick and mark resident `index` with: the snapshot
+    /// itself, or its blend with the previous snapshot while one is active.
+    fn pose(&self, index: usize) -> std::borrow::Cow<'_, [u8; 284]> {
+        let resident = &self.residents[index];
+        let Some(Motion { prior, blend }) = &self.motion else {
+            return std::borrow::Cow::Borrowed(&resident.auxiliary);
+        };
+        let Some(Some(old)) = prior.get(index) else {
+            return std::borrow::Cow::Borrowed(&resident.auxiliary);
+        };
+        if *blend >= 1. {
+            return std::borrow::Cow::Borrowed(&resident.auxiliary);
+        }
+        let new = Pose::of(&resident.auxiliary);
+        let mut auxiliary = resident.auxiliary;
+        for axis in 0..3 {
+            let position =
+                crate::smooth_motion::lerp(old.position[axis], new.position[axis], *blend);
+            auxiliary[4 + axis * 4..8 + axis * 4].copy_from_slice(&position.to_le_bytes());
+            let rotation =
+                crate::smooth_motion::lerp_angle(old.rotation[axis], new.rotation[axis], *blend);
+            auxiliary[0x10 + axis * 4..0x14 + axis * 4].copy_from_slice(&rotation.to_le_bytes());
+        }
+        std::borrow::Cow::Owned(auxiliary)
     }
 
     fn fill(
@@ -783,7 +918,10 @@ impl Layer {
                 .residents
                 .get(request.auxiliary_slot)
                 .ok_or("resident request leaves snapshot")?;
-            let light = sunlight(object_matrix(&resident.auxiliary)?, light.direction);
+            let light = sunlight(
+                object_matrix(&self.pose(request.auxiliary_slot))?,
+                light.direction,
+            );
             for part in self
                 .models
                 .get(&(request.model_row, request.lod, request.frame))
@@ -905,20 +1043,15 @@ impl Layer {
         let view = camera::scene_view_with_up(sample.eye, sample.target, sample.up);
         let mut nearest = f32::from_bits(0x497423f0);
         let mut hit = None;
-        for resident in &self.residents {
+        for (index, resident) in self.residents.iter().enumerate() {
+            let pose = self.pose(index);
             if policy
-                .initial_pose(
-                    &resident.auxiliary,
-                    &resident.definition,
-                    8,
-                    view,
-                    &projection,
-                )?
+                .initial_pose(&pose, &resident.definition, 8, view, &projection)?
                 .is_none()
             {
                 continue;
             }
-            let object_view = object_view(view, object_matrix(&resident.auxiliary)?);
+            let object_view = object_view(view, object_matrix(&pose)?);
             let d = |at| f32::from_le_bytes(resident.definition[at..at + 4].try_into().unwrap());
             let bounds = std::array::from_fn(|i| {
                 camera::transform_scene_point(
@@ -952,9 +1085,9 @@ impl Layer {
         frame: MarkerView,
         descriptor: openmt2001::render_scene::DescriptorId,
         selected: bool,
-        tick: u32,
+        tick: impl Into<f64>,
     ) -> Result<Vec<openmt2001::picking::Marker>, String> {
-        let Some(resident) = self.residents.iter().find(|resident| {
+        let Some((index, resident)) = self.residents.iter().enumerate().find(|(_, resident)| {
             u16::from_le_bytes(resident.auxiliary[0x30..0x32].try_into().unwrap())
                 == descriptor.kind
                 && u32::from_le_bytes(resident.auxiliary[0x38..0x3c].try_into().unwrap()) as usize
@@ -962,6 +1095,7 @@ impl Layer {
         }) else {
             return Ok(vec![]);
         };
+        let pose = self.pose(index);
         let policy = Policy::from_detail(frame.detail, frame.distance_scale)?.distances;
         let [near, _] = camera::city_clip(frame.camera.eye[1])?;
         if near >= policy.far_distance {
@@ -977,13 +1111,7 @@ impl Layer {
         let view =
             camera::scene_view_with_up(frame.camera.eye, frame.camera.target, frame.camera.up);
         if policy
-            .initial_pose(
-                &resident.auxiliary,
-                &resident.definition,
-                8,
-                view,
-                &projection,
-            )?
+            .initial_pose(&pose, &resident.definition, 8, view, &projection)?
             .is_none()
         {
             return Ok(vec![]);
@@ -996,19 +1124,19 @@ impl Layer {
                 f(&resident.definition, i * 12 + 8),
             ]
         });
-        let matrix = object_matrix(&resident.auxiliary)?;
+        let matrix = object_matrix(&pose)?;
         let matrix = std::array::from_fn(|i| matrix[i / 3][i % 3]);
-        let mut markers = openmt2001::picking::block_markers(
+        let mut markers = openmt2001::picking::block_markers_at(
             &bounds,
             [0.; 3],
             if selected { 0xff00fe00 } else { 0x9f5f5ffe },
             selected,
-            tick,
+            tick.into(),
         )?;
         for marker in &mut markers {
             marker.position = camera::transform_scene_point(matrix, marker.position);
             for (axis, angle) in marker.rotation.iter_mut().enumerate() {
-                *angle += f(&resident.auxiliary, 0x10 + axis * 4);
+                *angle += f(&pose[..], 0x10 + axis * 4);
             }
         }
         Ok(markers.into())
@@ -1062,13 +1190,9 @@ impl Layer {
         )?;
         let mut requests = Vec::new();
         for (slot, resident) in self.residents.iter().enumerate() {
-            let Some(lod) = policy.initial_pose(
-                &resident.auxiliary,
-                &resident.definition,
-                8,
-                view,
-                &projection,
-            )?
+            let pose = self.pose(slot);
+            let Some(lod) =
+                policy.initial_pose(&pose, &resident.definition, 8, view, &projection)?
             else {
                 continue;
             };
@@ -1077,7 +1201,7 @@ impl Layer {
                 model_row: resident.row,
                 lod: lod != 0,
                 frame: i16::from_le_bytes(resident.auxiliary[0x2c..0x2e].try_into().unwrap()),
-                transform: transform(&resident.auxiliary)?,
+                transform: transform(&pose)?,
             });
         }
         let draws = scene
@@ -1159,6 +1283,8 @@ mod marker_test_fixture {
             surfaces: vec![],
             range: 0..0,
             box_faces: PickingBoxFaces::authored(),
+            tick: 0,
+            motion: None,
         }
     }
 }
@@ -1224,6 +1350,224 @@ mod tests {
         );
         layer.residents[0].auxiliary[0xb8] = 0;
         assert!(layer.markers(frame, id, true, 15).unwrap().is_empty());
+    }
+
+    fn walker(id: u32, position: [f32; 3], yaw: f32) -> Resident {
+        let mut resident = pick_resident(id, 2, position);
+        resident.auxiliary[0x14..0x18].copy_from_slice(&yaw.to_le_bytes());
+        resident
+    }
+
+    /// Two snapshots of the same walker one logic tick apart.
+    fn walking_pair(from: [f32; 3], to: [f32; 3]) -> (Layer, Layer) {
+        let mut previous = pick_layer(vec![walker(7, from, 80.)]);
+        previous.tick = 1000;
+        let mut current = pick_layer(vec![walker(7, to, 100.)]);
+        current.tick = 1001;
+        current.retain_motion(&previous);
+        (previous, current)
+    }
+
+    fn drawn_position(layer: &Layer, index: usize) -> [f32; 3] {
+        Pose::of(&layer.pose(index)).position
+    }
+
+    #[test]
+    fn smooth_walk_interpolates_position_and_heading_between_snapshots() {
+        let (_, mut current) = walking_pair([0., 0., 0.], [1., 0., 2.]);
+        assert!(current.set_blend(0.));
+        assert_eq!(drawn_position(&current, 0), [0., 0., 0.]);
+        assert!(current.set_blend(0.25));
+        let drawn = current.pose(0);
+        let pose = Pose::of(&drawn);
+        assert_eq!(pose.position, [0.25, 0., 0.5]);
+        assert!((pose.rotation[1] - 85.).abs() < 1e-4);
+        assert!(current.set_blend(0.5));
+        assert_eq!(drawn_position(&current, 0), [0.5, 0., 1.]);
+        // Alpha 1 is the published snapshot, byte for byte.
+        assert!(current.set_blend(1.));
+        assert_eq!(*current.pose(0), current.residents[0].auxiliary);
+        assert!(matches!(current.pose(0), std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn smooth_turn_takes_the_short_way_round() {
+        let mut previous = pick_layer(vec![walker(7, [0.; 3], 350.)]);
+        previous.tick = 10;
+        let mut current = pick_layer(vec![walker(7, [0.5, 0., 0.], 10.)]);
+        current.tick = 11;
+        current.retain_motion(&previous);
+        current.set_blend(0.5);
+        let yaw = Pose::of(&current.pose(0)).rotation[1];
+        assert!((yaw - 360.).abs() < 1e-3, "yaw {yaw}");
+    }
+
+    #[test]
+    fn smooth_blend_changes_only_when_alpha_moves_so_a_pause_rebuilds_nothing() {
+        let (_, mut current) = walking_pair([0.; 3], [1., 0., 0.]);
+        assert!(current.set_blend(0.4));
+        assert!(!current.set_blend(0.4));
+        assert!(!current.set_blend(0.4));
+        assert!(current.set_blend(0.6));
+        // Out-of-range alpha clamps to the endpoints.
+        assert!(current.set_blend(7.));
+        assert_eq!(*current.pose(0), current.residents[0].auxiliary);
+        assert!(current.set_blend(-3.));
+        assert_eq!(drawn_position(&current, 0), [0.; 3]);
+    }
+
+    #[test]
+    fn smooth_teleports_hiding_new_and_remodelled_residents_snap() {
+        // Further than a walker can move in one tick (a respawn or building exit).
+        let (_, mut far) = walking_pair([0.; 3], [40., 0., 0.]);
+        assert!(!far.set_blend(0.5));
+        assert_eq!(drawn_position(&far, 0), [40., 0., 0.]);
+        // The same displacement is allowed once enough ticks have elapsed.
+        let mut previous = pick_layer(vec![walker(7, [0.; 3], 80.)]);
+        previous.tick = 1000;
+        let mut later = pick_layer(vec![walker(7, [10., 0., 0.], 80.)]);
+        later.tick = 1004;
+        later.retain_motion(&previous);
+        later.set_blend(0.5);
+        assert_eq!(drawn_position(&later, 0), [5., 0., 0.]);
+
+        // Hidden before or after, brand new, or a different model: snap.
+        for hide in [true, false] {
+            let mut before = walker(7, [0.; 3], 80.);
+            let mut after = walker(7, [1., 0., 0.], 80.);
+            if hide {
+                before.auxiliary[0xb8] = 0;
+            } else {
+                after.auxiliary[0xb8] = 0;
+            }
+            let mut previous = pick_layer(vec![before]);
+            previous.tick = 1;
+            let mut current = pick_layer(vec![after]);
+            current.tick = 2;
+            current.retain_motion(&previous);
+            current.set_blend(0.5);
+            assert_eq!(drawn_position(&current, 0), [1., 0., 0.]);
+        }
+        let mut previous = pick_layer(vec![walker(7, [0.; 3], 80.)]);
+        previous.tick = 1;
+        let mut current = pick_layer(vec![walker(8, [1., 0., 0.], 80.), {
+            let mut other = walker(7, [1., 0., 0.], 80.);
+            other.row = 3;
+            other
+        }]);
+        current.tick = 2;
+        current.retain_motion(&previous);
+        current.set_blend(0.5);
+        assert_eq!(drawn_position(&current, 0), [1., 0., 0.]);
+        assert_eq!(drawn_position(&current, 1), [1., 0., 0.]);
+    }
+
+    #[test]
+    fn smooth_matches_residents_by_identity_not_by_order() {
+        let mut previous = pick_layer(vec![
+            walker(1, [0., 0., 0.], 0.),
+            walker(2, [10., 0., 0.], 0.),
+        ]);
+        previous.tick = 5;
+        let mut current = pick_layer(vec![
+            walker(2, [11., 0., 0.], 0.),
+            walker(1, [1., 0., 0.], 0.),
+        ]);
+        current.tick = 6;
+        current.retain_motion(&previous);
+        current.set_blend(0.5);
+        assert_eq!(drawn_position(&current, 0), [10.5, 0., 0.]);
+        assert_eq!(drawn_position(&current, 1), [0.5, 0., 0.]);
+    }
+
+    #[test]
+    fn smooth_needs_a_forward_plausible_tick_gap_and_is_otherwise_exact() {
+        let make = |from_tick: u32, to_tick: u32| {
+            let mut previous = pick_layer(vec![walker(7, [0.; 3], 80.)]);
+            previous.tick = from_tick;
+            let mut current = pick_layer(vec![walker(7, [1., 0., 0.], 80.)]);
+            current.tick = to_tick;
+            current.retain_motion(&previous);
+            current
+        };
+        for (from, to) in [(10, 10), (10, 9), (10, 10 + 65)] {
+            let mut current = make(from, to);
+            assert!(current.motion.is_none(), "{from}->{to}");
+            assert!(!current.set_blend(0.5));
+            assert_eq!(*current.pose(0), current.residents[0].auxiliary);
+        }
+        assert!(make(10, 11).motion.is_some());
+        assert!(make(u32::MAX, 0).motion.is_some());
+        // A layer with no retained motion (mode off) is always the snapshot.
+        let mut plain = pick_layer(vec![walker(7, [3., 0., 0.], 80.)]);
+        assert!(!plain.set_blend(0.5));
+        assert!(matches!(plain.pose(0), std::borrow::Cow::Borrowed(_)));
+        // Turning the mode off drops the blend and reports a rebuild.
+        let mut live = make(10, 11);
+        live.set_blend(0.5);
+        assert!(live.clear_motion());
+        assert!(live.motion.is_none());
+        assert!(!live.clear_motion());
+    }
+
+    #[test]
+    fn smooth_markers_and_picking_follow_the_blended_pose() {
+        let mut previous = pick_layer(vec![walker(7, [0., 0., 5.], 0.)]);
+        previous.tick = 1000;
+        let mut current = pick_layer(vec![walker(7, [2., 0., 5.], 0.)]);
+        current.tick = 1001;
+        current.retain_motion(&previous);
+        let frame = MarkerView {
+            camera: pick_camera(),
+            detail: 50,
+            distance_scale: 1.,
+            world_size: [1024., 768.],
+        };
+        let id = openmt2001::render_scene::DescriptorId { kind: 2, id: 7 };
+        let anchor = |layer: &Layer| layer.markers(frame, id, false, 15).unwrap()[0].position[0];
+        current.set_blend(1.);
+        let at_snapshot = anchor(&current);
+        current.set_blend(0.);
+        let at_previous = anchor(&current);
+        current.set_blend(0.5);
+        let halfway = anchor(&current);
+        assert!((at_snapshot - at_previous - 2.).abs() < 1e-4);
+        assert!((halfway - (at_previous + at_snapshot) / 2.).abs() < 1e-4);
+        // The pick box moves with the drawn pose too.
+        let pick = |layer: &Layer, point| {
+            layer
+                .pick(pick_camera(), 50, 1., [1024., 768.], point, true)
+                .unwrap()
+        };
+        current.set_blend(0.);
+        let centre = [512, 384];
+        assert!(pick(&current, centre).is_some());
+        current.set_blend(1.);
+        assert!(pick(&current, centre).is_none());
+    }
+
+    #[test]
+    fn smooth_marker_pulse_is_continuous_and_whole_ticks_match_the_original_steps() {
+        let layer = pick_layer(vec![walker(7, [0., 0., 5.], 0.)]);
+        let frame = MarkerView {
+            camera: pick_camera(),
+            detail: 50,
+            distance_scale: 1.,
+            world_size: [1024., 768.],
+        };
+        let id = openmt2001::render_scene::DescriptorId { kind: 2, id: 7 };
+        let expansion = |tick: f64| layer.markers(frame, id, true, tick).unwrap()[0].position[0];
+        // Whole ticks: bit-identical to the u32 path.
+        for tick in 0..40u32 {
+            assert_eq!(
+                expansion(f64::from(tick)).to_bits(),
+                layer.markers(frame, id, true, tick).unwrap()[0].position[0].to_bits()
+            );
+        }
+        // Between ticks the corner expansion lies between its neighbours.
+        let (low, high) = (expansion(20.), expansion(21.));
+        let mid = expansion(20.5);
+        assert!(mid > low.min(high) && mid < low.max(high));
     }
 
     #[test]
@@ -1514,6 +1858,8 @@ mod tests {
             surfaces: vec![],
             range: 0..2,
             box_faces: PickingBoxFaces::authored(),
+            tick: 0,
+            motion: None,
         };
         let mut draws = (0..2)
             .map(|_| OwnedDraw::texture_page(SurfaceMode::StaticOpaque, 1, 1, vec![255; 4].into()))

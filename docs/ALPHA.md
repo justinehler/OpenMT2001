@@ -291,8 +291,11 @@ macOS where examples use `openmt2001`. `--help` lists all options.
   pixel-aligned integer UI scaling), `render_scale=native|fixed|0.5..=2.0`,
   `msaa=1|2|4|8`, `post_aa=off|fxaa`, `anisotropy=1|2|4|8|16`,
   `present_filter=linear|nearest|sharp-bilinear`, `ui_filter=original|mmpx2x`,
-  `draw_distance_scale=1.0..=2.0`, `texture_overrides=true|false` and
-  `fog=true|false`.
+  `draw_distance_scale=1.0..=2.0`, `texture_overrides=true|false`,
+  `fog=true|false` and `smooth_animations=true|false` (shows the 25 Hz
+  pedestrian, trains and aircraft, selection-corner and ownership-arrow animation
+  at the display rate; presentation only, never the simulation; on in
+  `enhanced`, off in `original`, also **Smooth Animations** in F10 Display).
 - `--strict-v14`: disable the intentional fixes described in
   [compatibility notes](../COMPATIBILITY.md); it does not select an input version.
 - `--exit-after SECONDS`: exit automatically after the given duration (for smoke

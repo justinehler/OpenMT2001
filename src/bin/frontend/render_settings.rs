@@ -13,7 +13,7 @@
 //! `master_volume = 0..=100`, `music_volume = 0..=100`, `sfx_volume = 0..=100`,
 //! `audio_muted = true|false`, `camera_speed = 50..=200`, `edge_scroll = true|false`,
 //! `fps_cap = vsync|60|120|unlimited`, `skip_splash = true|false` (start at the 3D intro, past the
-//! startup logos).
+//! startup logos), `smooth_animations = true|false` (Original: off; Enhanced: on).
 //! The last preset in a file selects its base; other keys override that base.
 use std::{fmt, fs, path::Path};
 
@@ -135,6 +135,10 @@ pub struct RenderSettings {
     /// Start at the 3D intro, past the publisher movie and logo screens (OFF by
     /// default, which keeps the original start-up sequence).
     pub skip_splash: bool,
+    /// Visual-only sub-tick interpolation of the 25 Hz city animations (pedestrians,
+    /// selection corners, ownership arrow, trains and aircraft) at the display rate.
+    /// Off in Original (exact 25 Hz steps), on in Enhanced; never changes the simulation.
+    pub smooth_animations: bool,
 }
 impl Default for RenderSettings {
     fn default() -> Self {
@@ -168,6 +172,7 @@ impl RenderSettings {
             edge_scroll: true,
             fps_cap: FpsCap::Vsync,
             skip_splash: false,
+            smooth_animations: false,
         }
     }
     pub fn enhanced() -> Self {
@@ -178,6 +183,7 @@ impl RenderSettings {
             anisotropy: 16,
             present_filter: PresentFilter::SharpBilinear,
             ui_filter: UiFilter::Mmpx2x,
+            smooth_animations: true,
             ..Self::original()
         }
     }
@@ -383,6 +389,7 @@ impl RenderSettings {
             ),
             "edge_scroll" => assign!(edge_scroll, value.parse::<bool>().ok()),
             "fps_cap" => assign!(fps_cap, FpsCap::parse(value)),
+            "smooth_animations" => assign!(smooth_animations, value.parse::<bool>().ok()),
             "show_fps_overlay" => match value.parse::<bool>().ok() {
                 Some(show) => {
                     self.show_fps_overlay = show;
@@ -448,7 +455,7 @@ impl RenderSettings {
         self.preset = Preset::Custom;
         Ok(())
     }
-    fn values(&self) -> [(&'static str, String); 23] {
+    fn values(&self) -> [(&'static str, String); 24] {
         [
             ("render_scale", self.render_scale.to_string()),
             ("msaa", self.msaa.to_string()),
@@ -473,6 +480,7 @@ impl RenderSettings {
             ("edge_scroll", self.edge_scroll.to_string()),
             ("fps_cap", self.fps_cap.to_string()),
             ("skip_splash", self.skip_splash.to_string()),
+            ("smooth_animations", self.smooth_animations.to_string()),
         ]
     }
     pub fn startup_line(&self) -> String {
@@ -725,6 +733,56 @@ mod tests {
         let settings = RenderSettings::parse("msaa=2\nanisotropy=1\ntexture_overrides=false");
         assert_eq!(settings.to_ini(), "preset = custom\nmsaa = 2\n");
     }
+    #[test]
+    fn smooth_animations_defaults_parse_cli_and_ini_round_trip() {
+        // Original stays the exact 25 Hz presentation; Enhanced opts in.
+        assert!(!RenderSettings::original().smooth_animations);
+        assert!(!RenderSettings::default().smooth_animations);
+        assert!(RenderSettings::enhanced().smooth_animations);
+        assert!(!RenderSettings::parse("").smooth_animations);
+        assert!(RenderSettings::parse("preset=enhanced").smooth_animations);
+        // The Original preset has no file representation, so it cannot drift.
+        assert!(RenderSettings::original().to_ini().is_empty());
+        assert_eq!(RenderSettings::enhanced().to_ini(), "preset = enhanced\n");
+        assert!(!RenderSettings::original().startup_line().contains("smooth"));
+        assert!(
+            RenderSettings::enhanced()
+                .startup_line()
+                .contains("smooth_animations=true")
+        );
+
+        // An explicit key overrides either base and makes the preset Custom.
+        let on = RenderSettings::parse("smooth_animations=true");
+        assert!(on.smooth_animations && on.preset == Preset::Custom);
+        assert_eq!(on.to_ini(), "preset = custom\nsmooth_animations = true\n");
+        assert_eq!(RenderSettings::parse(&on.to_ini()), on);
+        let off = RenderSettings::parse("preset=enhanced\nsmooth_animations=false");
+        assert!(!off.smooth_animations && off.preset == Preset::Custom);
+        assert_eq!(RenderSettings::parse(&off.to_ini()), off);
+
+        // A bad value resets just this key to the Original value.
+        let mut warnings = Vec::new();
+        let bad = RenderSettings::parse_with_warning(
+            "preset=enhanced\nsmooth_animations=sometimes",
+            |message| warnings.push(message),
+        );
+        assert!(!bad.smooth_animations);
+        assert_eq!(warnings.len(), 1);
+
+        // `--render smooth_animations=...` layers over the CLI preset.
+        let mut cli = RenderSettings::original();
+        cli.apply_cli(None, &["smooth_animations=true".into()]);
+        assert!(cli.smooth_animations);
+        let mut cli = RenderSettings::original();
+        cli.apply_cli(Some("enhanced"), &[]);
+        assert!(cli.smooth_animations);
+        cli.apply_cli(None, &["smooth_animations=false".into()]);
+        assert!(!cli.smooth_animations);
+        let mut cli = RenderSettings::enhanced();
+        cli.apply_cli(Some("original"), &[]);
+        assert!(!cli.smooth_animations);
+    }
+
     #[test]
     fn engine_page_saves_only_changed_visits_and_preserves_original_files() {
         let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-page-save");
@@ -1209,7 +1267,7 @@ mod tests {
         assert!(!enhanced.texture_overrides);
         assert_eq!(
             enhanced.startup_line(),
-            "Render settings: enhanced msaa=4 anisotropy=16 present_filter=sharp-bilinear ui_filter=mmpx2x frame_layout=widescreen"
+            "Render settings: enhanced msaa=4 anisotropy=16 present_filter=sharp-bilinear ui_filter=mmpx2x frame_layout=widescreen smooth_animations=true"
         );
         assert_eq!(RenderSettings::parse("msaa=2\npreset=enhanced").msaa, 2);
     }
