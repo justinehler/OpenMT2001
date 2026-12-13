@@ -16,6 +16,7 @@ mod feedback_tests;
 mod found;
 mod language;
 mod old_copies;
+pub(crate) mod onboarding;
 mod planning;
 mod publication;
 #[cfg(test)]
@@ -154,7 +155,13 @@ enum PatchChoice {
     Skip,
     File(PathBuf),
     Cancel,
+    /// The patch did not work and the person has been told: back to choosing
+    /// the game, with the attempt undone.
+    Restart,
 }
+/// The error `optional_patch` ends with after a `PatchChoice::Restart`; the
+/// workflow asks for the game again without explaining it a second time.
+const RESTART: &str = "Setup went back to choosing the game";
 trait Dialogs {
     fn storage_info(
         &mut self,
@@ -551,7 +558,14 @@ impl<B: Backend> NativeDialogs<'_, B> {
 }
 /// The new setup is saved: the copies that earlier setups made and the saved
 /// settings no longer use are removed. A failure is logged and never fatal.
-fn remove_old_copies(dialogs: &mut impl Dialogs, data: &Path, config: &Config) {
+fn remove_old_copies(dialogs: &mut impl Dialogs, data: &Path, config: &Config, file: &Path) {
+    if !may_clean(data, file) {
+        eprintln!(
+            "Left the game copies in '{}' alone: these settings are not the player's own",
+            data.display()
+        );
+        return;
+    }
     let (removed, failed) = old_copies::remove_unreferenced(data, config);
     for path in removed {
         eprintln!("Removed the earlier game copy '{}'", path.display());
@@ -562,6 +576,39 @@ fn remove_old_copies(dialogs: &mut impl Dialogs, data: &Path, config: &Config) {
             failed.join("; ")
         ));
     }
+}
+/// The player's own game-data folder is only cleaned by a setup that saves the
+/// player's own settings file. Any other settings file (a different `--config`)
+/// must not delete copies the player's real settings still use, and a test must
+/// never reach the real folder at all.
+fn may_clean(data: &Path, file: &Path) -> bool {
+    let Ok(real) = super::disc::data_directory() else {
+        return true;
+    };
+    if !same_folder(&real, data) {
+        return true;
+    }
+    if cfg!(test) {
+        panic!(
+            "a test reached the real game-data folder '{}'",
+            data.display()
+        );
+    }
+    config_path().is_ok_and(|own| own == file)
+}
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+/// The game-data folder a settings file belongs to: the player's own folder
+/// for the player's own settings file, otherwise a `game-data` folder beside
+/// the file. A test therefore never reaches the player's real game copies.
+fn data_directory_for_config(file: &Path) -> Result<PathBuf, String> {
+    if !cfg!(test) && config_path().is_ok_and(|own| own == file) {
+        return super::disc::data_directory();
+    }
+    file.parent()
+        .map(|folder| folder.join("game-data"))
+        .ok_or_else(|| "Could not locate the game-data folder beside the settings file".into())
 }
 /// Shows a failure in plain words and asks whether to choose again. The
 /// technical text goes to the log.
@@ -692,6 +739,7 @@ fn optional_patch(
         };
         match choice {
             PatchChoice::Cancel => return Ok(None),
+            PatchChoice::Restart => return Err(RESTART.into()),
             PatchChoice::Skip => {
                 let busy = dialogs.working("Checking files for the setup report");
                 let report_paths = paths.clone();
@@ -822,14 +870,22 @@ pub fn resolve(
         })
         .map(Some);
     }
-    let mut dialogs = NativeDialogs {
+    let classic = NativeDialogs {
         launch,
         backend: SystemBackend::default(),
         selected_data: None,
         storage: None,
     };
+    if !onboarding::enabled() {
+        let mut dialogs = classic;
+        let result = resolve_setup_at(setup, &config_path()?, GamePaths::default(), &mut dialogs);
+        return cancel::complete(result, &mut dialogs.backend);
+    }
+    // One window for the whole first run. It opens only when a question needs
+    // the player, and the classic dialogs take over if it cannot be shown.
+    let mut dialogs = onboarding::Adaptive::new(classic, onboarding::open_window);
     let result = resolve_setup_at(setup, &config_path()?, GamePaths::default(), &mut dialogs);
-    cancel::complete(result, &mut dialogs.backend)
+    dialogs.finish(result)
 }
 
 fn resolve_console(
@@ -906,7 +962,10 @@ fn resolve_setup_at(
     defaults: GamePaths,
     dialogs: &mut impl Dialogs,
 ) -> Result<Option<GamePaths>, String> {
-    resolve_setup_with_data(setup, path, defaults, dialogs, super::disc::data_directory)
+    let own_folder = path.to_owned();
+    resolve_setup_with_data(setup, path, defaults, dialogs, move || {
+        data_directory_for_config(&own_folder)
+    })
 }
 fn resolve_setup_with_data(
     setup: bool,
@@ -1147,11 +1206,12 @@ fn resolve_workflow(
                     && dialogs.save_config()
                     && let Ok(data) = data_directory()
                 {
-                    remove_old_copies(dialogs, &data, config);
+                    remove_old_copies(dialogs, &data, config, path);
                 }
                 return Ok(paths);
             }
             Err(error) if error.starts_with(publication::UNCERTAIN) => return Err(error),
+            Err(error) if error == RESTART => continue,
             Err(error) if error.ends_with("Extraction cancelled; configuration unchanged") => {
                 return Ok(None);
             }
@@ -1240,6 +1300,51 @@ mod tests {
         fn continue_version(&mut self, _: &str) -> bool {
             self.warnings += 1;
             self.accept
+        }
+    }
+    /// A folder shaped like an engine-made game copy (what the old-copy
+    /// cleanup removes when no settings name it).
+    fn decoy_copy(parent: &Path, name: &str) -> PathBuf {
+        let folder = parent.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("mc.exe"), b"synthetic").unwrap();
+        folder
+    }
+    #[test]
+    fn setup_in_a_temporary_folder_never_touches_copies_outside_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let bystander = tempfile::tempdir().unwrap();
+        let source = install(&temp.path().join("source"));
+        let file = temp.path().join("config/config.json");
+        // The folder this setup cleans is beside its own settings file, never
+        // the real per-user game-data folder.
+        let own = data_directory_for_config(&file).unwrap();
+        assert_eq!(own, temp.path().join("config/game-data"));
+        if let Ok(real) = super::super::disc::data_directory() {
+            assert!(!same_folder(&own, &real));
+        }
+        let outside = [
+            decoy_copy(bystander.path(), "disc-keep"),
+            decoy_copy(bystander.path(), "patched-keep"),
+        ];
+        let stale = decoy_copy(&own, "disc-stale");
+        let mut ui = Ui::new(vec![source.assets.clone()]);
+        resolve_setup_at(true, &file, source, &mut ui)
+            .unwrap()
+            .unwrap();
+        assert!(!stale.exists(), "the setup's own old copy is removed");
+        for kept in outside {
+            assert!(kept.join("mc.exe").is_file(), "{}", kept.display());
+        }
+    }
+    #[test]
+    #[should_panic(expected = "a test reached the real game-data folder")]
+    fn cleanup_refuses_the_real_game_data_folder_in_a_test() {
+        // Only compares paths; nothing is read or removed.
+        if let Ok(real) = super::super::disc::data_directory() {
+            may_clean(&real, Path::new("/invented/config.json"));
+        } else {
+            panic!("a test reached the real game-data folder (none on this machine)");
         }
     }
     #[test]
