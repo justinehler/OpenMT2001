@@ -1954,6 +1954,33 @@ impl Assets {
     ) -> Result<PreparedScene, String> {
         self.ordinary_toolbar_frame_scene(renderer, policy, input, state, (!body_open).then_some(0))
     }
+    pub fn ordinary_toolbar_cache_key(
+        &self,
+        policy: toolbar_collapse::Policy,
+        input: &toolbar_collapse::Input,
+        state: &crate::utility_report::View,
+        transition_frame: Option<usize>,
+    ) -> (bool, Option<usize>, [Option<toolbar_collapse::Backing>; 3]) {
+        use toolbar_collapse::Action;
+        if !policy.shown {
+            return (false, transition_frame, [None; 3]);
+        }
+        let body_open = transition_frame.is_none();
+        let backings = std::array::from_fn(|i| {
+            let action = Action::ALL[i];
+            if !policy.visible(action) {
+                return None;
+            }
+            let selected = body_open
+                && match action {
+                    Action::Info => !state.property_offer_open() && !state.property_rights_open(),
+                    Action::Lease => state.property_offer_open(),
+                    Action::Build => false,
+                };
+            Some(input.backing(policy, action, selected))
+        });
+        (true, transition_frame, backings)
+    }
     pub fn ordinary_toolbar_frame_scene(
         &self,
         renderer: &Renderer,

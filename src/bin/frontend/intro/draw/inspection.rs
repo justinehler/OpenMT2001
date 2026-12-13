@@ -42,12 +42,13 @@ impl Intro {
                 }
             } else {
                 let (arrow_eye, arrow_yaw) = view.navigator_arrow_pose()?;
+                let logic_tick = view.logic_tick();
                 self.assets.navigator.update_ownership_arrow(
                     &self.renderer,
                     &mut view.navigator,
                     arrow_eye,
                     arrow_yaw,
-                    view.live_status.as_ref().map_or(0, |status| status.ticks),
+                    logic_tick,
                     &view.navigator_owners,
                 )?;
             }
@@ -687,13 +688,14 @@ impl Intro {
                     .transpose()?;
                 view.world_tooltip_state = world_state;
             }
-            // Host status carries world.clock.timing[0] (00822d40), the
-            // simulation tick read by the original marker renderer at 4b4f40.
+            // Use the freshest 25 Hz logic tick (world.clock.timing[0] / 00822d40)
+            // sampled per frame via LogicTick rather than the 4 Hz Status poll so
+            // the pulsing selection corners animate at the authentic 25 Hz rate.
             if let Some(surface) = view.refresh_inspection_markers(
                 &self.assets.selection,
                 hovered,
                 view.resident_hover_target(caption_hit),
-                view.live_status.as_ref().map_or(0, |status| status.ticks),
+                view.logic_tick(),
             )? {
                 let mut draw = surface.draw();
                 draw.mode = openmt2001::render::SurfaceMode::StaticLit;
@@ -786,6 +788,10 @@ impl Intro {
                     view.environment_time.map_or(0, |(hour, _)| hour),
                 )?
             {
+                if layer.take_structural_change() {
+                    view.snapshot_needed = true;
+                    view.construction_active = true;
+                }
                 let updates = changed
                     .into_iter()
                     .map(|index| (index, view.scene.draws[index].borrowed()))
@@ -828,30 +834,55 @@ impl Intro {
                     map,
                 );
             } else {
-                update_city_pulse(
-                    &self.assets.city_pulse,
-                    &self.renderer,
-                    (
-                        view.pulse_draw,
-                        view.pulse_state.as_ref(),
-                        view.settings_menu.graphics.detail,
-                    ),
+                let pulse_key = (
+                    view.effects_revision,
+                    view.settings_menu.graphics.detail,
                     view.camera,
-                    &mut view.scene,
-                    &mut view.prepared,
-                )?;
-                update_city_smoke(
-                    &self.renderer,
-                    (
-                        view.smoke_draw,
-                        view.smoke_state.as_ref(),
-                        view.settings_menu.graphics.detail,
-                    ),
-                    view.trees.as_ref(),
+                    view.scene.camera,
+                );
+                if view.hud_cache.pulse_key != Some(pulse_key) {
+                    update_city_pulse(
+                        &self.assets.city_pulse,
+                        &self.renderer,
+                        (
+                            view.pulse_draw,
+                            view.pulse_state.as_ref(),
+                            view.settings_menu.graphics.detail,
+                        ),
+                        view.camera,
+                        &mut view.scene,
+                        &mut view.prepared,
+                    )?;
+                    view.hud_cache.pulse_key = Some(pulse_key);
+                }
+                let lit_white = view
+                    .trees
+                    .as_ref()
+                    .and_then(crate::tree_scene::Layer::palette)
+                    .map_or(0, |palette| palette[8]);
+                let smoke_key = (
+                    view.effects_revision,
+                    view.settings_menu.graphics.detail,
+                    lit_white,
                     view.camera,
-                    &mut view.scene,
-                    &mut view.prepared,
-                )?;
+                    view.scene.camera,
+                    view.scene.fog,
+                );
+                if view.hud_cache.smoke_key != Some(smoke_key) {
+                    update_city_smoke(
+                        &self.renderer,
+                        (
+                            view.smoke_draw,
+                            view.smoke_state.as_ref(),
+                            view.settings_menu.graphics.detail,
+                        ),
+                        view.trees.as_ref(),
+                        view.camera,
+                        &mut view.scene,
+                        &mut view.prepared,
+                    )?;
+                    view.hud_cache.smoke_key = Some(smoke_key);
+                }
                 self.assets.sidewalk_labels.update(
                     &self.renderer,
                     &mut self.sidewalk_labels,
@@ -887,13 +918,17 @@ impl Intro {
                     view.dust.prepared.as_ref().filter(|_| view.dust.active),
                     &view.scene.city_light_passes(),
                 );
-                for index in 0..self.mr_monopoly_draws {
-                    self.renderer.update_camera(
-                        &self.mr_monopoly,
-                        index,
-                        view.scene.camera,
-                        view.scene.fog,
-                    )?;
+                let mr_monopoly_key = (view.scene.camera, view.scene.fog);
+                if view.hud_cache.mr_monopoly_camera != Some(mr_monopoly_key) {
+                    for index in 0..self.mr_monopoly_draws {
+                        self.renderer.update_camera(
+                            &self.mr_monopoly,
+                            index,
+                            view.scene.camera,
+                            view.scene.fog,
+                        )?;
+                    }
+                    view.hud_cache.mr_monopoly_camera = Some(mr_monopoly_key);
                 }
                 self.renderer.draw_world_overlay(
                     &self.frame_target.world_color_view,
@@ -1034,15 +1069,28 @@ impl Intro {
                                     .toolbar_policy(menu, &self.assets.selection.blocks, false)
                                     .is_none()
                             {
-                                let panel = menu.locator_assets().ordinary_transition_scene(
-                                    &self.renderer,
+                                let key = (
                                     view.details_transition.frame(),
-                                )?;
-                                self.renderer.draw_overlay(
-                                    &self.frame_target.color_view,
-                                    &self.frame_target.depth_view,
-                                    &panel,
+                                    self.renderer.settings_generation(),
                                 );
+                                if view
+                                    .hud_cache
+                                    .ordinary_transition
+                                    .as_ref()
+                                    .is_none_or(|(cached, _)| *cached != key)
+                                {
+                                    let panel = menu
+                                        .locator_assets()
+                                        .ordinary_transition_scene(&self.renderer, key.0)?;
+                                    view.hud_cache.ordinary_transition = Some((key, panel));
+                                }
+                                if let Some((_, panel)) = &view.hud_cache.ordinary_transition {
+                                    self.renderer.draw_overlay(
+                                        &self.frame_target.color_view,
+                                        &self.frame_target.depth_view,
+                                        panel,
+                                    );
+                                }
                             }
                             if base_panel_visible
                                 && view.main_body_active()
@@ -1079,7 +1127,8 @@ impl Intro {
                                 && let (Some(menu), Some(data)) =
                                     (&self.menu, &view.operations.inspection)
                             {
-                                let panel = menu.business_assets().prepare(
+                                let panel = menu.business_assets().prepare_cached(
+                                    &mut view.hud_cache.business_panel,
                                     &self.renderer,
                                     &view.operations,
                                     data.demolition_label,
@@ -1087,7 +1136,7 @@ impl Intro {
                                 self.renderer.draw_overlay(
                                     &self.frame_target.color_view,
                                     &self.frame_target.depth_view,
-                                    &panel,
+                                    panel,
                                 );
                             }
                             if base_panel_visible
@@ -1101,19 +1150,42 @@ impl Intro {
                                     .active
                                     .as_ref()
                                     .map(|_| crate::utility_report::View::default());
-                                let panel = menu.locator_assets().ordinary_toolbar_frame_scene(
-                                    &self.renderer,
-                                    policy,
-                                    &view.toolbar_input,
-                                    resident_report.as_ref().unwrap_or(&view.utility_report),
-                                    (!view.main_body_active())
-                                        .then_some(view.details_transition.frame()),
-                                )?;
-                                self.renderer.draw_overlay(
-                                    &self.frame_target.color_view,
-                                    &self.frame_target.depth_view,
-                                    &panel,
-                                );
+                                let report =
+                                    resident_report.as_ref().unwrap_or(&view.utility_report);
+                                let transition = (!view.main_body_active())
+                                    .then_some(view.details_transition.frame());
+                                let (shown, frame, backings) =
+                                    menu.locator_assets().ordinary_toolbar_cache_key(
+                                        policy,
+                                        &view.toolbar_input,
+                                        report,
+                                        transition,
+                                    );
+                                let key =
+                                    (shown, frame, backings, self.renderer.settings_generation());
+                                if view
+                                    .hud_cache
+                                    .ordinary_toolbar
+                                    .as_ref()
+                                    .is_none_or(|(cached, _)| *cached != key)
+                                {
+                                    let panel =
+                                        menu.locator_assets().ordinary_toolbar_frame_scene(
+                                            &self.renderer,
+                                            policy,
+                                            &view.toolbar_input,
+                                            report,
+                                            transition,
+                                        )?;
+                                    view.hud_cache.ordinary_toolbar = Some((key, panel));
+                                }
+                                if let Some((_, panel)) = &view.hud_cache.ordinary_toolbar {
+                                    self.renderer.draw_overlay(
+                                        &self.frame_target.color_view,
+                                        &self.frame_target.depth_view,
+                                        panel,
+                                    );
+                                }
                             }
                             if base_panel_visible {
                                 self.renderer.draw_overlay(
@@ -1151,12 +1223,24 @@ impl Intro {
                                     let [x, y] = p.map(|v| v as f32 * 0.5);
                                     x >= l && x <= r && y >= t && y <= b
                                 });
-                                let icon = menu.planning_assets().entry(&self.renderer, hovered)?;
-                                self.renderer.draw_overlay(
-                                    &self.frame_target.color_view,
-                                    &self.frame_target.depth_view,
-                                    &icon,
-                                );
+                                let key = (hovered, self.renderer.settings_generation());
+                                if view
+                                    .hud_cache
+                                    .planning_entry
+                                    .as_ref()
+                                    .is_none_or(|(cached, _)| *cached != key)
+                                {
+                                    let icon =
+                                        menu.planning_assets().entry(&self.renderer, hovered)?;
+                                    view.hud_cache.planning_entry = Some((key, icon));
+                                }
+                                if let Some((_, icon)) = &view.hud_cache.planning_entry {
+                                    self.renderer.draw_overlay(
+                                        &self.frame_target.color_view,
+                                        &self.frame_target.depth_view,
+                                        icon,
+                                    );
+                                }
                             }
                         }
                         F => {
@@ -1338,30 +1422,68 @@ impl Intro {
                                     .pointer
                                     .filter(|_| !view.toolbar_right_held)
                                     .map(|p| p.map(|v| v as f32 * 0.5));
-                                let entry = menu.card_assets().entry_scene(
-                                    &self.renderer,
-                                    status.card_entry,
-                                    status.card_visual,
-                                    &view.card_input,
-                                    pointer,
-                                )?;
-                                self.renderer.draw_overlay(
-                                    &self.frame_target.color_view,
-                                    &self.frame_target.depth_view,
-                                    &entry,
+                                let settings_gen = self.renderer.settings_generation();
+                                let entry_key = (
+                                    menu.card_assets().entry_texture(
+                                        status.card_entry,
+                                        status.card_visual,
+                                        &view.card_input,
+                                        pointer,
+                                    ),
+                                    settings_gen,
                                 );
-                                if let Some(card) = status.card {
-                                    let panel = menu.card_assets().prepare(
+                                if view
+                                    .hud_cache
+                                    .card_entry
+                                    .as_ref()
+                                    .is_none_or(|(cached, _)| *cached != entry_key)
+                                {
+                                    let entry = menu.card_assets().entry_scene(
                                         &self.renderer,
-                                        card,
+                                        status.card_entry,
+                                        status.card_visual,
                                         &view.card_input,
                                         pointer,
                                     )?;
+                                    view.hud_cache.card_entry = Some((entry_key, entry));
+                                }
+                                if let Some((_, entry)) = &view.hud_cache.card_entry {
                                     self.renderer.draw_overlay(
                                         &self.frame_target.color_view,
                                         &self.frame_target.depth_view,
-                                        &panel,
+                                        entry,
                                     );
+                                }
+                                if let Some(card) = status.card {
+                                    let (panel_val, buttons) = menu.card_assets().panel_cache_key(
+                                        card,
+                                        &view.card_input,
+                                        pointer,
+                                    );
+                                    let panel_key = (panel_val, buttons, settings_gen);
+                                    if view
+                                        .hud_cache
+                                        .card_panel
+                                        .as_ref()
+                                        .is_none_or(|(cached, _)| *cached != panel_key)
+                                    {
+                                        let panel = menu.card_assets().prepare(
+                                            &self.renderer,
+                                            card,
+                                            &view.card_input,
+                                            pointer,
+                                        )?;
+                                        view.hud_cache.card_panel = Some((panel_key, panel));
+                                    }
+                                    if let Some((_, panel)) = &view.hud_cache.card_panel {
+                                        self.renderer.draw_overlay(
+                                            &self.frame_target.color_view,
+                                            &self.frame_target.depth_view,
+                                            panel,
+                                        );
+                                    }
+                                } else {
+                                    view.hud_cache.card_panel = None;
                                 }
                             }
                         }
@@ -1400,18 +1522,50 @@ impl Intro {
                                         .unwrap_or([-1.; 2]),
                                 )
                             {
-                                let panel = menu.prompt_assets().prepare_snapshot(
-                                    &self.renderer,
-                                    &snapshot,
-                                    view.live_status.as_ref().map_or([0.; 2], |status| {
-                                        status.tutorial_interaction.prompt_offset()
-                                    }),
-                                )?;
-                                self.renderer.draw_overlay(
-                                    &self.frame_target.color_view,
-                                    &self.frame_target.depth_view,
-                                    &panel,
-                                );
+                                let offset = view.live_status.as_ref().map_or([0.; 2], |status| {
+                                    status.tutorial_interaction.prompt_offset()
+                                });
+                                let key = menu
+                                    .prompt_assets()
+                                    .snapshot_cache_key(&snapshot, offset)
+                                    .map(|(g, req, btns, off)| {
+                                        (g, req, btns, off, self.renderer.settings_generation())
+                                    });
+                                if let Some(key) = key {
+                                    if view
+                                        .hud_cache
+                                        .prompt_panel
+                                        .as_ref()
+                                        .is_none_or(|(cached, _)| *cached != key)
+                                    {
+                                        let panel = menu.prompt_assets().prepare_snapshot(
+                                            &self.renderer,
+                                            &snapshot,
+                                            offset,
+                                        )?;
+                                        view.hud_cache.prompt_panel = Some((key, panel));
+                                    }
+                                    if let Some((_, panel)) = &view.hud_cache.prompt_panel {
+                                        self.renderer.draw_overlay(
+                                            &self.frame_target.color_view,
+                                            &self.frame_target.depth_view,
+                                            panel,
+                                        );
+                                    }
+                                } else {
+                                    let panel = menu.prompt_assets().prepare_snapshot(
+                                        &self.renderer,
+                                        &snapshot,
+                                        offset,
+                                    )?;
+                                    self.renderer.draw_overlay(
+                                        &self.frame_target.color_view,
+                                        &self.frame_target.depth_view,
+                                        &panel,
+                                    );
+                                }
+                            } else {
+                                view.hud_cache.prompt_panel = None;
                             }
                         }
                         _ => {}

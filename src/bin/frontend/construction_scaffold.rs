@@ -232,6 +232,34 @@ pub struct Layer {
     active: Vec<usize>,
     last: Option<Arc<Frame>>,
     tick: u32,
+    structural_change: bool,
+}
+
+fn building_structure_changed(
+    old: &openmt2001::pending_world::Building,
+    new: &openmt2001::pending_world::Building,
+) -> bool {
+    if old[0x3f] == 0 && new[0x3f] == 0 {
+        return false;
+    }
+    old[0x3f] != new[0x3f]
+        || old[0..0x18] != new[0..0x18]
+        || old[0x20..0x28] != new[0x20..0x28]
+        || old[0x2c] != new[0x2c]
+        || old[0x40..0x44] != new[0x40..0x44]
+        || (old[0x170..0x174] != [0; 4]) != (new[0x170..0x174] != [0; 4])
+        || old[0x220..0x230] != new[0x220..0x230]
+}
+
+fn has_structural_building_change(
+    before: &[openmt2001::pending_world::Building],
+    after: &[openmt2001::pending_world::Building],
+) -> bool {
+    before.len() != after.len()
+        || before
+            .iter()
+            .zip(after.iter())
+            .any(|(old, new)| building_structure_changed(old, new))
 }
 
 fn active_buildings(pending: &openmt2001::pending_world::State) -> Vec<usize> {
@@ -260,7 +288,15 @@ impl Layer {
             active: active_buildings(pending),
             last: None,
             tick,
+            structural_change: false,
         }
+    }
+
+    /// True once when the simulation admits a new building or finishes removing
+    /// one so the frontend can request an immediate city snapshot instead of
+    /// waiting for the idle one-second interval.
+    pub fn take_structural_change(&mut self) -> bool {
+        std::mem::take(&mut self.structural_change)
     }
 
     pub fn range(&self) -> std::ops::Range<usize> {
@@ -348,6 +384,9 @@ impl Layer {
                 scene.draws[index] = draw;
                 changed.push(index);
             }
+        }
+        if has_structural_building_change(&self.buildings, &frame.buildings) {
+            self.structural_change = true;
         }
         self.tick = frame.tick;
         self.last = Some(frame);
@@ -760,5 +799,42 @@ mod tests {
         assert_eq!(narrow.len(), 6);
         assert_eq!(narrow[4].position, [100., 0.5, 210.]);
         assert_eq!(narrow[5].position, [100., 0.5, 190.]);
+    }
+
+    #[test]
+    fn structural_building_change_triggers_on_admission_and_demolition_only() {
+        let mut old_row = [0u8; 0x394];
+        let mut new_row = [0u8; 0x394];
+
+        // Pure pose / construction scale change while active stays false.
+        old_row[0x3f] = 1;
+        new_row[0x3f] = 1;
+        new_row[0x18..0x1c].copy_from_slice(&0.5f32.to_le_bytes());
+        assert!(!has_structural_building_change(
+            std::slice::from_ref(&old_row),
+            std::slice::from_ref(&new_row)
+        ));
+
+        // New building admitted into an inactive slot triggers structural change.
+        old_row[0x3f] = 0;
+        new_row[0x3f] = 1;
+        assert!(has_structural_building_change(
+            std::slice::from_ref(&old_row),
+            std::slice::from_ref(&new_row)
+        ));
+
+        // Existing building demolished triggers structural change.
+        old_row[0x3f] = 1;
+        new_row[0x3f] = 0;
+        assert!(has_structural_building_change(
+            std::slice::from_ref(&old_row),
+            std::slice::from_ref(&new_row)
+        ));
+
+        // Slot count growth triggers structural change.
+        assert!(has_structural_building_change(
+            std::slice::from_ref(&old_row),
+            &[old_row, new_row]
+        ));
     }
 }

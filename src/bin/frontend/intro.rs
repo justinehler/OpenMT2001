@@ -1559,6 +1559,50 @@ enum FreshRequest {
 }
 #[path = "intro/scene_inputs.rs"]
 mod scene_inputs;
+type ToolbarCacheKey = (
+    bool,
+    Option<usize>,
+    [Option<crate::locator::toolbar_collapse::Backing>; 3],
+    u64,
+);
+type CardPanelCacheKey = (crate::card_panel::Panel, [u8; 4], u64);
+type PromptCacheKey = (u64, crate::prompt::Request, [u8; 4], [u32; 2], u64);
+type PulseCacheKey = (u64, u8, CameraSample, [f32; 16]);
+type SmokeCacheKey = (
+    u64,
+    u8,
+    u32,
+    CameraSample,
+    [f32; 16],
+    Option<openmt2001::render::EyeFog>,
+);
+
+/// Retained GPU overlay scenes and city-effect upload keys for live inspection.
+/// Avoids recreating and immediately dropping temporary `PreparedScene` Metal/GPU
+/// buffers every rendered frame when HUD controls and overlays are unchanged.
+#[derive(Default)]
+pub(in crate::intro) struct HudOverlayCache {
+    pub(in crate::intro) ordinary_transition: Option<((usize, u64), PreparedScene)>,
+    pub(in crate::intro) ordinary_toolbar: Option<(ToolbarCacheKey, PreparedScene)>,
+    pub(in crate::intro) planning_entry: Option<((bool, u64), PreparedScene)>,
+    pub(in crate::intro) card_entry: Option<((usize, u64), PreparedScene)>,
+    pub(in crate::intro) card_panel: Option<(CardPanelCacheKey, PreparedScene)>,
+    pub(in crate::intro) prompt_panel: Option<(PromptCacheKey, PreparedScene)>,
+    pub(in crate::intro) business_panel: Option<(u64, Vec<crate::ui::Surface>, PreparedScene)>,
+    pub(in crate::intro) pulse_key: Option<PulseCacheKey>,
+    pub(in crate::intro) smoke_key: Option<SmokeCacheKey>,
+    pub(in crate::intro) mr_monopoly_camera:
+        Option<([f32; 16], Option<openmt2001::render::EyeFog>)>,
+}
+
+impl HudOverlayCache {
+    pub(in crate::intro) fn invalidate_city_effects(&mut self) {
+        self.pulse_key = None;
+        self.smoke_key = None;
+        self.mr_monopoly_camera = None;
+    }
+}
+
 pub(crate) struct Inspection {
     navigator_input: Option<crate::live_host::navigator_input::Ui>,
     citizen: citizen::State,
@@ -1617,6 +1661,7 @@ pub(crate) struct Inspection {
     pulse_state: Option<openmt2001::pulse_lights::PulseLights>,
     smoke_draw: Option<usize>,
     smoke_state: Option<openmt2001::chimney_smoke::Smoke>,
+    effects_revision: u64,
     status_pending: Option<mpsc::Receiver<crate::live_host::Status>>,
     pending_input_admission: Option<(bool, bool)>,
     environment_pending: Option<mpsc::Receiver<crate::time_panel::ClockSample>>,
@@ -1627,6 +1672,9 @@ pub(crate) struct Inspection {
     construction_active: bool,
     construction: Option<construction_scaffold::Layer>,
     snapshot_tick: u32,
+    snapshot_needed: bool,
+    build_submitted_tick: Option<u32>,
+    hud_cache: HudOverlayCache,
     card_input: crate::card_panel::Input,
     card_selection: Option<(i32, i32)>,
     prompts: crate::prompt::SharedState,
@@ -1646,12 +1694,13 @@ pub(crate) struct Inspection {
     trees: Option<crate::tree_scene::Layer>,
     people: Option<crate::people_scene::Layer>,
     people_pending: Option<mpsc::Receiver<Result<crate::people_scene::Layer, String>>>,
-    last_people_query: Instant,
+    people_tick: Option<u32>,
     marker_updates: draw::world_sessions::MarkerUpdates,
     vehicles: Option<crate::vehicle_scene::Layer>,
     vehicles_pending: Option<mpsc::Receiver<Result<crate::vehicle_scene::Layer, String>>>,
     transport: Option<crate::transport_scene::Layer>,
     transport_pending: Option<mpsc::Receiver<Result<crate::transport_scene::Layer, String>>>,
+    transport_tick: Option<u32>,
     _fresh_session: Option<mpsc::Sender<FreshRequest>>,
     adjustment: Option<crate::business_adjustment::State>,
     retiring_adjustments: Vec<crate::business_adjustment::State>,
@@ -2909,6 +2958,9 @@ impl Intro {
     }
     /// Refresh authoritative scene/report records after the worker has executed a command.
     pub fn refresh_fresh_city(&mut self) -> Result<(), String> {
+        if let Some(view) = &mut self.inspection {
+            view.snapshot_needed = false;
+        }
         camera_producer::request_refresh(
             self.inspection.as_mut(),
             &self.assets.selection,

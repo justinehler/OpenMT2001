@@ -504,6 +504,45 @@ impl Assets {
     ) -> Result<PreparedScene, String> {
         self.prepare_with_button(renderer, state, true, offset)
     }
+    /// Exact visual key for caching `prepare_snapshot` across unchanged frames.
+    pub fn snapshot_cache_key(
+        &self,
+        snapshot: &Snapshot,
+        offset: [f32; 2],
+    ) -> Option<(u64, Request, [u8; 4], [u32; 2])> {
+        let state = snapshot.state();
+        let request = state.request()?;
+        let buttons = request
+            .dialog
+            .map(|d| self.dialog_buttons(d.button_count))
+            .unwrap_or_else(|| vec![self.button]);
+        let cursor = [state.cursor[0] - offset[0], state.cursor[1] - offset[1]];
+        let mut button_states = [u8::MAX; 4];
+        for (i, bounds) in buttons.into_iter().take(4).enumerate() {
+            let hit = cursor[0] >= bounds[0]
+                && cursor[0] <= bounds[2]
+                && cursor[1] >= bounds[1]
+                && cursor[1] <= bounds[3];
+            let pressed = if request.dialog.is_some() {
+                state.pressed_dialog == Some(i)
+            } else {
+                state.pressed
+            };
+            button_states[i] = if pressed && hit {
+                2
+            } else if hit {
+                1
+            } else {
+                0
+            };
+        }
+        Some((
+            snapshot.generation(),
+            request,
+            button_states,
+            offset.map(f32::to_bits),
+        ))
+    }
     /// Live queue snapshots own their head, so expiry during preparation can
     /// neither remove the request nor retain a worker queue lock here.
     pub fn prepare_snapshot(
