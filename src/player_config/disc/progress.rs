@@ -160,6 +160,9 @@ pub fn process() -> Option<std::process::ExitCode> {
     if cfg!(test) || std::env::var_os("CI").is_some() || std::env::args_os().nth(1).is_some() {
         return None;
     }
+    if let Some(result) = crate::player_config::native::onboarding::window_process() {
+        return Some(result);
+    }
     if let Some(text) = std::env::var_os(message::ENV) {
         let result = message::run(&text.to_string_lossy());
         if let Err(error) = &result {

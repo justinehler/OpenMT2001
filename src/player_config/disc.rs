@@ -282,6 +282,40 @@ impl DiscPlan {
     pub fn file_count(&self) -> usize {
         self.items.len()
     }
+    /// The release of the disc's own executable ("1.0", "1.2", ...), read in
+    /// place: nothing is copied. "unrecognized" when it is none of the originals.
+    #[cfg(feature = "native")]
+    pub fn release(&self) -> &'static str {
+        let digest = self
+            .items
+            .iter()
+            .find(|item| item.path == Path::new("mc.exe"))
+            .and_then(|item| match &item.input {
+                Input::Loose(name) => {
+                    let mut source = self.cabinet.source_ref().media.open_file(name).ok()?;
+                    let mut hash = Sha256::new();
+                    let mut bytes = [0; 65536];
+                    loop {
+                        let n = source.read(&mut bytes).ok()?;
+                        if n == 0 {
+                            break;
+                        }
+                        hash.update(&bytes[..n]);
+                    }
+                    Some(format!("{:x}", hash.finalize()))
+                }
+                Input::Cabinet(_) => None,
+            })
+            .unwrap_or_default();
+        super::discovery::executable_version(&digest)
+    }
+    /// The language folder name the disc's text comes from ("usa", "f", ...).
+    #[cfg(feature = "native")]
+    pub fn locale(&self) -> Option<String> {
+        language_path(&self.items)?
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    }
     pub fn description(&self, data: &Path) -> String {
         format!(
             "Setup will copy the game from {} ({} files, about {}) into a new folder in:\n{}\nYour original files stay unchanged.{}",

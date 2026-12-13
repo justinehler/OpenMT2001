@@ -16,6 +16,7 @@ mod feedback_tests;
 mod found;
 mod language;
 mod old_copies;
+pub(crate) mod onboarding;
 mod planning;
 mod publication;
 #[cfg(test)]
@@ -154,7 +155,13 @@ enum PatchChoice {
     Skip,
     File(PathBuf),
     Cancel,
+    /// The patch did not work and the person has been told: back to choosing
+    /// the game, with the attempt undone.
+    Restart,
 }
+/// The error `optional_patch` ends with after a `PatchChoice::Restart`; the
+/// workflow asks for the game again without explaining it a second time.
+const RESTART: &str = "Setup went back to choosing the game";
 trait Dialogs {
     fn storage_info(
         &mut self,
@@ -692,6 +699,7 @@ fn optional_patch(
         };
         match choice {
             PatchChoice::Cancel => return Ok(None),
+            PatchChoice::Restart => return Err(RESTART.into()),
             PatchChoice::Skip => {
                 let busy = dialogs.working("Checking files for the setup report");
                 let report_paths = paths.clone();
@@ -822,14 +830,22 @@ pub fn resolve(
         })
         .map(Some);
     }
-    let mut dialogs = NativeDialogs {
+    let classic = NativeDialogs {
         launch,
         backend: SystemBackend::default(),
         selected_data: None,
         storage: None,
     };
+    if !onboarding::enabled() {
+        let mut dialogs = classic;
+        let result = resolve_setup_at(setup, &config_path()?, GamePaths::default(), &mut dialogs);
+        return cancel::complete(result, &mut dialogs.backend);
+    }
+    // One window for the whole first run. It opens only when a question needs
+    // the player, and the classic dialogs take over if it cannot be shown.
+    let mut dialogs = onboarding::Adaptive::new(classic, onboarding::open_window);
     let result = resolve_setup_at(setup, &config_path()?, GamePaths::default(), &mut dialogs);
-    cancel::complete(result, &mut dialogs.backend)
+    dialogs.finish(result)
 }
 
 fn resolve_console(
@@ -1152,6 +1168,7 @@ fn resolve_workflow(
                 return Ok(paths);
             }
             Err(error) if error.starts_with(publication::UNCERTAIN) => return Err(error),
+            Err(error) if error == RESTART => continue,
             Err(error) if error.ends_with("Extraction cancelled; configuration unchanged") => {
                 return Ok(None);
             }

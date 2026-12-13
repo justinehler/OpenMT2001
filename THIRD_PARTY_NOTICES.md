@@ -156,6 +156,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Noto Sans (first-run setup window)
+
+The first-run setup window draws its text with Noto Sans Regular and Bold,
+reduced to Latin characters (`src/player_config/native/onboarding/fonts/`). Noto
+Sans is copyright Google Inc. and Google LLC and is licensed under the SIL Open
+Font License 1.1. The copyright notice and license text are in
+`licenses/NotoSans-OFL.txt`. The reduced files are modified versions and are
+not sold on their own.
+
 ## KDE Plasma Wayland protocol definitions (Linux packages)
 
 Linux packages include `wayland-protocols-plasma` 0.3.12, which declares
