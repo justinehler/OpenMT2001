@@ -389,7 +389,7 @@ mod tests {
             now,
         );
         assert_eq!(before, Outcome::None);
-        assert_eq!(banner.headline(now).as_deref(), Some("No quick-save found"));
+        assert_eq!(banner.headline(now).as_deref(), Some("No quick-save yet"));
         assert!(inspection.is_some());
 
         // Set a distinct strategic view and camera, then press F5.
@@ -515,7 +515,7 @@ mod tests {
         );
         assert_eq!(
             banner.headline(now).as_deref(),
-            Some("Quick-load is unavailable in multiplayer")
+            Some("Quick-load disabled in multiplayer")
         );
         assert_eq!(
             dispatch(

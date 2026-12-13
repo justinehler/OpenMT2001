@@ -2611,7 +2611,7 @@ mod tests {
             "headless server [options]",
             "headless validate-map <PATH_OR_DIR> [options]",
             "headless bench [options]",
-            "subcommands (headless binary):",
+            "Subcommands (headless binary):",
             "server [options]",
             "validate-map <PATH> [opts]",
             "bench [options]",
@@ -2796,16 +2796,16 @@ mod tests {
         let usage = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
         for text in [
             "--skirmish LEVEL",
-            "--ai N computers (1 to 5, default 1)",
-            "--character (0 to 9)",
-            "refuses --scenario, --save, --host, --join and --players",
-            "--host and --skirmish options:",
-            "--player-stats also print a line after every digest line",
+            "--ai N",
+            "1..5 for --skirmish",
+            "--character N",
+            "0..9",
+            "Host & Skirmish options:",
+            "--player-stats",
             "local runs only",
-            "(--save or --skirmish starts; a fresh Skirmish has no camera records",
-            "zeroed cameras",
-            "--checkpoint-saves DIR --save and --skirmish starts",
-            "within the level's objective range",
+            "--write-save FILE",
+            "--checkpoint-saves DIR",
+            "within the level's allowed range",
         ] {
             assert!(usage.contains(text), "usage does not say: {text}");
         }

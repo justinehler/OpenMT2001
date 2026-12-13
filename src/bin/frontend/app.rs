@@ -2600,7 +2600,7 @@ mod source_repair_tests {
         assert!(message.contains("archive.bin"));
         assert!(message.contains("Re-copy"));
         assert!(message.contains("--setup"));
-        assert!(message.contains("another complete source"));
+        assert!(message.contains("choose another source"));
     }
 }
 
