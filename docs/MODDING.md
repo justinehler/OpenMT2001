@@ -1,90 +1,76 @@
 # Modding & Benchmark Toolkit
 
-This guide covers creating and validating custom Skirmish `.lua` maps, installing player-local HD texture overrides, and benchmarking deterministic simulation throughput with the headless toolkit.
+How to build and validate custom Skirmish `.lua` maps, install local HD PNG texture overrides, and benchmark simulation speed with `headless`.
 
-> **Read-only original game files:** OpenMT2001 treats your legally obtained original game files as strictly read-only. Custom maps and texture overrides live inside your writable user data directory and never modify original game files.
+All custom content lives inside your writable user data directory — your original game files are always left read-only.
 
 ---
 
 ## User Data Directory (`<user_data>`)
 
-Engine-owned user data (custom maps, texture overrides, saves, and settings) lives in a per-user directory:
-
-| Platform | Default `<user_data>` path |
-|----------|----------------------------|
+| Platform | Default path |
+|----------|--------------|
 | **Windows** | `%LOCALAPPDATA%\OpenMT2001` |
 | **macOS** | `~/Library/Application Support/OpenMT2001` |
 | **Linux** | `${XDG_DATA_HOME:-~/.local/share}/openmt2001` |
 
-You can override this location for any run with `--profile-dir <PATH>`.
+Pass `--profile-dir <PATH>` to override this for a single run.
 
 ---
 
 ## 1. Custom Skirmish `.lua` Maps
 
-### Where to Place Custom Maps
-
-Drop your `.lua` map scripts into:
+Drop `.lua` scripts into:
 
 ```text
 <user_data>/maps/
 ```
 
-Custom maps in `<user_data>/maps/` appear in the **Skirmish** map picker tagged with **`[Custom]`** alongside the original game's built-in multiplayer maps.
+They appear in the **Skirmish** map picker with a **`[Custom]`** tag alongside the game's built-in multiplayer maps.
 
-### Filename, Size, and Format Rules
+### File Rules
 
-Every custom map file must satisfy the engine's safety and portability checks:
+- **Name:** Plain ASCII ending in `.lua` (case-insensitive), max 255 characters. No path separators (`/` or `\`), leading `.`, trailing space/dot, control chars, or `% : < > " | ? *`.
+- **Reserved names:** No Windows device stems (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`) and not `intromap.lua`. Avoid case-only collisions like `arena.lua` and `Arena.lua`.
+- **Limits:** Regular files only (no symlinks), max **1 MiB** (`1,048,576` bytes), max **256** maps per directory.
+- **Format:** Plain UTF-8 Lua 4.0 text (precompiled `0x1b` chunks and NUL bytes are rejected). Scripts run inside a sandboxed Lua 4.0 VM with no filesystem, OS, or I/O libraries.
 
-- **Extension & characters:** Plain ASCII filename ending in `.lua` (case-insensitive), up to **255** characters.
-- **Disallowed characters:** No path separators (`/` or `\`), no leading `.`, no trailing space or dot, no control characters, and no special/wildcard characters (`%`, `:`, `<`, `>`, `"`, `|`, `?`, `*`).
-- **Reserved names:** Cannot use Windows device stems (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`) and cannot be named `intromap.lua`.
-- **No case collisions:** Avoid filenames in the same directory that differ only by letter case (for example `arena.lua` and `Arena.lua`).
-- **Regular files only:** Symbolic links are rejected.
-- **Bounded size:** At most **1 MiB** (`1,048,576` bytes).
-- **Catalog cap:** At most **256** map entries in a single map directory.
-- **Plain UTF-8 Lua 4.0 text:** Precompiled binary Lua chunks (starting with `0x1b`) and embedded NUL bytes are rejected. Scripts run inside a sandboxed Lua 4.0 VM with no filesystem, OS, or I/O libraries.
+### Minimal Example
 
-### Minimal Map Script Example
-
-Skirmish maps are Lua 4.0 scripts that place starting buildings and businesses on the city's blocks (or invoke `C_BuildRandomCity()`):
+Skirmish maps are Lua 4.0 scripts that place starting buildings and businesses (or call `C_BuildRandomCity()`):
 
 ```lua
--- Example custom Skirmish map (replace placeholders with valid block,
--- building, resident-class, and business names from your installed game).
+-- Replace placeholders with valid block, building, resident-class,
+-- and business names from your installed game.
 local b0 = AddBuilding("EXAMPLE_BLOCK", 0, 0, 2, 2, 3, "EXAMPLE_KIND", 0, "EXAMPLE_CLASS")
 if b0 and b0 >= 0 then
     AddBusiness(b0, "EXAMPLE_BUSINESS")
 end
 ```
 
-Notes for Lua 4.0 authors:
-- Use `function helper(...) ... end` or `local helper = function(...) ... end` (Lua 4.0 does not have Lua 5's `local function` shorthand).
-- Do not override the match objective inside a Skirmish map script; the engine verifies that the confirmed setup objective matches after map initialization.
+Lua 4.0 notes:
+- Use `function helper(...) ... end` or `local helper = function(...) ... end` (Lua 4.0 has no `local function` syntax).
+- Don't override the match objective inside a map script; the engine verifies that the lobby's objective stays intact after map init.
 
-### Multiplayer SHA-256 Matching
+### Multiplayer Map Matching
 
-In connected multiplayer games, the host and every joining player must have **byte-for-byte identical** local copies of the selected map. Before a match starts, OpenMT2001 validates a **SHA-256 content fingerprint** (alongside the original additive map checksum) across all peers so simulations stay bit-for-bit synchronized.
+Connected players must have **byte-for-byte identical** copies of the selected map. Before a match starts, OpenMT2001 checks a **SHA-256 fingerprint** (plus the original additive map checksum) across all peers. Share the exact `.lua` file and verify everyone gets the same `sha256=` from `headless validate-map <file>`.
 
-To play a custom map with friends:
-1. Share the exact `.lua` file with every player so they place it in their maps folder.
-2. Run `headless validate-map <file>` and confirm everyone sees the same `sha256=` fingerprint.
+### Validating Maps (`headless validate-map`)
 
-### Validating Maps with `headless validate-map`
-
-Build the lightweight headless binary (no GPU, window, or audio stack required):
+Build the headless binary (no GPU/window/audio dependencies):
 
 ```bash
 cargo build --release --locked -p openmt-headless --bin headless
 ```
 
-Validate a single map file without game data (filename safety, size, UTF-8, SHA-256, Lua 4.0 syntax, and sandboxed dry execution):
+Static + syntax check (no game files needed):
 
 ```bash
 ./target/release/headless validate-map /path/to/my_map.lua
 ```
 
-Validate with your original game folder to run **full map initialization + a deterministic simulation dry-run** (defaults to `625` logic ticks = 1 game hour; pass `--days 1` or `--ticks 15000` for a full game day):
+Full map init + deterministic simulation dry-run (default `625` ticks = 1 game hour; pass `--days 1` or `--ticks 15000` for a full day):
 
 ```bash
 ./target/release/headless validate-map /path/to/my_map.lua \
@@ -92,78 +78,69 @@ Validate with your original game folder to run **full map initialization + a det
   --ticks 625
 ```
 
-Validate an entire directory of custom maps in one pass (exits `0` if every `.lua` map passes, non-zero if any fails):
+Validate an entire folder at once (exits `0` only if every `.lua` map passes):
 
 ```bash
 ./target/release/headless validate-map ~/.local/share/openmt2001/maps \
   --data-dir /path/to/your/game-data
 ```
 
-Add `--json` for machine-readable JSON lines (one per map), or `--static-only` to skip saved-config auto-discovery and run fast static checks only.
-
-Example output:
+Add `--json` for machine-readable output, or `--static-only` to skip saved-config auto-discovery.
 
 ```text
 PASS cedar_test.lua mode=full size=184B sha256=e3b0c442... checksum=12345 blocks=2/52 buildings=3 businesses=2 residents=0 cash=10000 ticks=625 state=0123456789abcdef
 ```
 
-Run `headless validate-map --help` to see all options (`--objective`, `--seed`, `--days`, `--locale`, and explicit asset path flags).
+Run `headless validate-map --help` for all options (`--objective`, `--seed`, `--days`, `--locale`, and explicit asset path flags).
 
 ---
 
-## 2. Custom HD Texture Overrides
+## 2. HD Texture Overrides
 
-OpenMT2001 supports player-local PNG replacements during GPU texture upload. Original CPU texture pixels remain untouched, so texture overrides affect only GPU presentation and never change gameplay or multiplayer determinism.
+OpenMT2001 can swap in local PNG textures at GPU upload time. Original CPU textures stay untouched, so overrides only affect visuals and never break gameplay or multiplayer sync.
 
-### Directory Layout
+### Layout & Rules
 
-Place override PNGs in:
+Put override PNGs in:
 
 ```text
 <user_data>/texture-overrides/<sha256>.png
 ```
 
-- The engine takes a **read-only snapshot** of this directory once at startup and never creates or modifies files in it.
-- Restart OpenMT2001 after adding, editing, or removing override PNGs.
-- Each filename must be `<sha256>.png`, where `<sha256>` is the exact **64-character lowercase hex SHA-256** of:
+- Scanned once at startup (read-only); restart OpenMT2001 after adding or editing PNGs.
+- `<sha256>` is the 64-character lowercase hex SHA-256 of:
   `width (u32 little-endian) || height (u32 little-endian) || decoded original RGBA bytes`.
-- Any file without a `.png` extension or a 64-character lowercase hex stem is ignored.
+- **Format:** 8-bit or 16-bit RGB/RGBA `.png` only (16-bit channels scale to 8-bit; RGB gets opaque alpha). Grayscale and indexed PNGs are skipped.
+- **Scale:** Same positive integer factor on both axes (`1x`, `2x`, `3x`, `4x`, ...), within your GPU's max 2D texture size. Fractional scales, non-uniform aspect ratios, and downscales are rejected.
+- Invalid overrides log one warning to `stderr` and fall back to the original texture.
 
-### Supported Image Formats & Dimension Rules
+### Exporting Keys & Local Upscaling (`openmt-texture-upscale`)
 
-- **Format:** PNG (`.png`) only.
-- **Color types:** **8-bit or 16-bit RGB or RGBA** (16-bit channels are reduced to 8-bit on load; RGB images receive opaque alpha `255`). Grayscale and palette/indexed PNGs are rejected.
-- **Scaling:** Width and height must use the **same positive integer scale factor** relative to the original texture (`1x`, `2x`, `3x`, `4x`, etc.). Fractional scales (such as `1.5x`), non-uniform aspect changes, and downscaled images are rejected.
-- **GPU limit:** Dimensions must not exceed your GPU's maximum 2D texture dimension.
-- **Safe fallback:** Any invalid or corrupt override logs a single warning to `stderr` for that key and falls back cleanly to the original texture.
-
-### Exporting Keys & Upscaling Locally (`openmt-texture-upscale`)
-
-OpenMT2001 includes a local helper tool that reads only your own original game files, writes `<key>.png` overrides to `<user_data>/texture-overrides/`, and creates a tab-separated `manifest.txt` mapping each SHA-256 key to its source texture name:
+Export textures and generate `manifest.txt` (mapping each SHA-256 key to its source name) from your own game files:
 
 ```bash
-# Export 1x originals + manifest.txt so you can edit or paint custom HD replacements
+# Dump 1x originals + manifest.txt for hand-painting
 cargo run --release --bin openmt-texture-upscale -- \
   --assets /path/to/assets \
   --scene-root /path/to/scene \
   --executable /path/to/mc.exe \
   --dump
 
-# Generate 2x MMPX pixel-art upscales (default scaler)
+# 2x MMPX pixel-art upscale (default)
 cargo run --release --bin openmt-texture-upscale -- \
   --assets /path/to/assets \
   --scene-root /path/to/scene \
   --executable /path/to/mc.exe \
   --scaler mmpx
 
-# Generate 2x or 4x Lanczos upscales
+# 2x or 4x Lanczos upscale
 cargo run --release --bin openmt-texture-upscale -- \
   --assets /path/to/assets \
   --scene-root /path/to/scene \
   --executable /path/to/mc.exe \
   --scaler lanczos --factor 2
 
-# Or invoke your own local external upscaler (no models are shipped or downloaded)
+# External local upscaler (no model weights are bundled or downloaded)
 cargo run --release --bin openmt-texture-upscale -- \
   --assets /path/to/assets \
   --scene-root /path/to/scene \
@@ -171,61 +148,55 @@ cargo run --release --bin openmt-texture-upscale -- \
   --external 'my-upscaler {in} {out}' --factor 2
 ```
 
-### Enabling `texture_overrides` (`Preset::Enhanced` vs `Preset::Original`)
+### Enabling Overrides
 
-Both **`Preset::Original`** and **`Preset::Enhanced`** default to `texture_overrides = false` so the engine never scans `<user_data>/texture-overrides/` until you explicitly opt in:
+Both **`Preset::Original`** and **`Preset::Enhanced`** keep `texture_overrides = false` by default so the override directory isn't scanned until you turn it on:
 
-| Preset | Default `texture_overrides` | Behavior |
-|--------|-----------------------------|----------|
-| **`Preset::Original`** | `false` | Pure 2001 visual presentation (`stretch`, `msaa=1`, `anisotropy=1`, `ui_filter=original`). Never touches the override folder unless you enable `texture_overrides = true`. |
-| **`Preset::Enhanced`** | `false` | Modern visual defaults (`widescreen`, `msaa=4`, `anisotropy=16`, `present_filter=sharp-bilinear`, `ui_filter=mmpx2x`). Pair with `texture_overrides = true` for HD textures alongside modern filtering and MSAA. |
+| Preset | Default `texture_overrides` | Look |
+|--------|-----------------------------|------|
+| **`Original`** | `false` | Classic 2001 presentation (`stretch`, `msaa=1`, `anisotropy=1`, `ui_filter=original`). |
+| **`Enhanced`** | `false` | Modern defaults (`widescreen`, `msaa=4`, `anisotropy=16`, `present_filter=sharp-bilinear`, `ui_filter=mmpx2x`). |
 
-You can enable texture overrides in any of three ways:
+Turn overrides on in any of three ways:
 
-1. **In-game Engine Settings overlay (`F10`):** Press `F10`, toggle **Texture Overrides** to **ON**, and restart OpenMT2001 for the startup texture snapshot to take effect.
-2. **Command-line override (single run):**
+1. **In-game (`F10`):** Open **Engine Settings** → **Controls & Sim**, toggle **Texture Overrides** to **On**, and restart.
+2. **CLI (one run):**
    ```bash
    openmt2001 --preset enhanced --render texture_overrides=true
    ```
-3. **Configuration file (`<user_data>/engine.ini` when using `--profile-dir` or explicit path flags):**
+3. **Config file (`<user_data>/engine.ini` when using `--profile-dir` or explicit path flags):**
    ```ini
    preset = enhanced
    texture_overrides = true
    ```
-   (Changing any key away from a preset's defaults displays the preset as `Custom` while preserving all remaining settings from the base preset.)
+   *(Editing any setting off a preset shows `Custom` while keeping the rest of the preset's values.)*
 
 ---
 
-## 3. Benchmarking Your Machine (`headless bench`)
+## 3. Simulation Benchmarks (`headless bench`)
 
-Measure single-thread simulation throughput and verify bit-for-bit determinism across repeated runs using `headless bench`.
-
-Always build with `--release` before benchmarking (debug builds are significantly slower):
+Measure single-thread simulation speed and check bit-for-bit determinism across repeats (always use `--release`):
 
 ```bash
 cargo build --release --locked -p openmt-headless --bin headless
-```
 
-### Usage Examples
-
-```bash
 # Default 1-day (15,000 ticks) benchmark on Skirmish net0
 ./target/release/headless bench --data-dir /path/to/your/game-data
 
-# 3 deterministic repeats on Skirmish net1 (checks identical state hash across repeats)
+# 3 repeats on Skirmish net1 (verifies identical state hashes)
 ./target/release/headless bench \
   --data-dir /path/to/your/game-data \
   --scenario net1 \
   --ticks 15000 \
   --repeats 3
 
-# Campaign Scenario 3 benchmark (campaign1..campaign16, SCENARIO1..16, or sandbox)
+# Campaign Scenario 3 (campaign1..campaign16, SCENARIO1..16, or sandbox)
 ./target/release/headless bench \
   --data-dir /path/to/your/game-data \
   --scenario campaign3 \
   --ticks 15000
 
-# Benchmark a developed city from an existing v1.4 or V2 save file
+# Benchmark a developed city from a v1.4 or V2 save
 ./target/release/headless bench \
   --data-dir /path/to/your/game-data \
   --scenario save:/path/to/city.sav \
@@ -233,11 +204,9 @@ cargo build --release --locked -p openmt-headless --bin headless
   --repeats 3
 ```
 
-If you have already configured OpenMT2001 on this machine via the desktop launcher, `--data-dir` can be omitted and `headless bench` will auto-discover your saved paths from `config.json`.
+If you've already run desktop setup on this machine, you can omit `--data-dir` and `headless bench` will read your saved paths from `config.json`.
 
-### Reading Benchmark Output
-
-Example output:
+### Reading the Output
 
 ```text
 OpenMT2001 Headless Simulation Benchmark
@@ -248,13 +217,13 @@ repeat 3/3: ticks=15000 wall=1.804s speed=8314.9 ticks/s (0.120 ms/tick, 332.6x 
 Summary: scenario=net0 repeats=3 total_wall=5.409s median_wall=1.804s throughput=8319.5 ticks/s (0.120 ms/tick, 332.8x real-time) state=0123456789abcdef deterministic=PASS
 ```
 
-- **`wall`**: Elapsed wall-clock time for the simulation loop only (asset loading is timed separately and reused across repeats).
+- **`wall`**: Simulation loop wall time only (asset loading is timed separately and reused across repeats).
 - **`ticks/s` & `ms/tick`**: Raw headless simulation throughput.
-- **`x real-time`**: Equivalent maximum speed multiplier relative to standard `1x` gameplay (`25` logic ticks per second, or `40 ms/tick`; `15,000` ticks = 1 full 24-hour game day = 10 minutes at `1x`).
-- **`state`**: Deterministic 64-bit (16-hex) SHA-256 digest of the simulation world at the final tick. With `--repeats > 1`, `headless bench` verifies every repeat produces the exact same `state` hash and exits non-zero if any divergence occurs.
-- Pass `--json` to emit a single JSON summary line for automated tracking.
+- **`x real-time`**: Speed multiplier relative to `1x` gameplay (`25` ticks/s, `40 ms/tick`; `15,000` ticks = 1 game day = 10 minutes at `1x`).
+- **`state`**: 64-bit SHA-256 world digest at the final tick. With `--repeats > 1`, any mismatch exits non-zero.
+- Add `--json` for a single JSON summary line.
 
 ### Related Guides
 
-- [PERFORMANCE.md](PERFORMANCE.md) — Rendering architecture and live GPU frame-timing diagnostics (`OPENMT2001_PROFILE_PACE=1`).
-- [DEDICATED-SERVER.md](DEDICATED-SERVER.md) — Running an always-on headless multiplayer server with `headless server`.
+- [PERFORMANCE.md](PERFORMANCE.md) — Rendering architecture and live GPU frame-timing counters (`OPENMT2001_PROFILE_PACE=1`).
+- [DEDICATED-SERVER.md](DEDICATED-SERVER.md) — Running an always-on headless server with `headless server`.

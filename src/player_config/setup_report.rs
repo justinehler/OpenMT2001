@@ -105,18 +105,26 @@ impl SourceSpec {
                 .into(),
         })
     }
+    /// Formatted version tag for display (`v1.4` or `unrecognized version`).
+    fn version_label(&self) -> String {
+        if self.version == "unrecognized" {
+            "unrecognized version".into()
+        } else {
+            format!("v{}", self.version)
+        }
+    }
     /// One short line: what kind of source, which version, which language.
     pub fn summary(&self) -> String {
         format!(
-            "Found: {}, version {}, {}.",
+            "Source: {} ({}, {})",
             self.kind,
-            self.version,
+            self.version_label(),
             language_name(&self.locale)
         )
     }
     pub fn description(&self) -> String {
         format!(
-            "Found: {}; version: {}; {}.\nFiles: '{}'\nOriginal files stay unchanged.",
+            "Source: {} (version: {}, {})\nPath: '{}'",
             self.kind,
             self.version,
             language_name(&self.locale),
@@ -168,18 +176,13 @@ impl SetupReport {
     /// short lines; everything long is in `details`, behind "Storage details".
     pub fn description(&self) -> String {
         let source = &self.source;
-        let mut lines = vec![format!(
-            "Found: {}, version {}, {}.",
-            source.kind,
-            source.version,
-            language_name(&source.locale)
-        )];
+        let mut lines = vec![source.summary()];
         lines.push(
             match (self.effective_version.as_str(), self.patch_applied) {
-                ("unrecognized", true) => "Will use: this copy, with your patch.".into(),
-                ("unrecognized", false) => "Will use: this copy as supplied.".into(),
-                (version, true) => format!("Will use: version {version}, with your patch."),
-                (version, false) => format!("Will use: version {version}."),
+                ("unrecognized", true) => "Playing: this copy (with your patch)".into(),
+                ("unrecognized", false) => "Playing: this copy as-is".into(),
+                (version, true) => format!("Playing: v{version} (with your patch)"),
+                (version, false) => format!("Playing: v{version}"),
             },
         );
         lines.extend(self.board_line());
@@ -191,7 +194,7 @@ impl SetupReport {
                 .cloned(),
         );
         format!(
-            "{}\n\nSave setup and start? Cancel keeps your previous setup.",
+            "{}\n\nSave setup and start? (Cancel keeps your previous setup.)",
             lines.join("\n")
         )
     }
@@ -216,12 +219,12 @@ impl SetupReport {
     }
     /// The short line for the final question.
     pub fn board_line(&self) -> Option<String> {
-        Some(format!("Board: {}.", self.board_language()?))
+        Some(format!("Board: {}", self.board_language()?))
     }
     /// The same fact with its reason and where to change it, for the details.
     fn board_details(&self) -> Option<String> {
         Some(format!(
-            "Board: {}, to match your game's language. You can change it under Settings > Board.",
+            "Board: {} (matches your game language; change anytime in Settings > Board).",
             self.board_language()?
         ))
     }
@@ -230,18 +233,19 @@ impl SetupReport {
         let mut lines = vec![self.source.description()];
         lines.extend(self.board_details());
         if self.effective_version != self.source.version {
-            lines.push(format!("Version to be used: {}.", self.effective_version));
+            lines.push(format!("Active version: v{}.", self.effective_version));
         }
         lines.extend(self.findings.iter().cloned());
         if self.effective_version == "unrecognized" {
-            lines.push("This copy is unverified. Recognized versions: 1.0, 1.2, 1.3, 1.4.".into());
+            lines.push("Unrecognized version (known releases: 1.0, 1.2, 1.3, 1.4).".into());
             lines.push(
-                "Rules target version 1.4 for every copy; some features may be unavailable.".into(),
+                "Rules target version 1.4 for every copy; some features may not work as expected."
+                    .into(),
             );
         } else {
             // A recognised release is an ordinary copy: one calm line.
             lines.push(format!(
-                "This is version {}. Rules follow version 1.4 for every copy.",
+                "Version {}. Rules follow version 1.4 for all copies.",
                 self.effective_version
             ));
         }
@@ -501,7 +505,10 @@ pub(crate) mod tests {
             for finding in &report.findings {
                 assert!(details.contains(finding), "{name}");
             }
-            assert!(details.contains("Rules"), "{name}");
+            assert!(
+                details.contains("rules") || details.contains("Rules"),
+                "{name}"
+            );
             assert!(details.contains("GAME_DISC.iso"), "{name}");
             assert!(!report.description().contains("Rules"), "{name}");
         }
@@ -517,10 +524,10 @@ pub(crate) mod tests {
                 .1
                 .description()
         };
-        assert!(text("1.0 -> 1.0").contains("Will use: version 1.0.\n"));
-        assert!(text("1.2 -> 1.4").contains("Will use: version 1.4, with your patch."));
-        assert!(text("unrecognized").contains("this copy as supplied"));
-        assert!(text("1.3 -> 1.3").contains("Found: ISO disc image, version 1.3, English (US)."));
+        assert!(text("1.0 -> 1.0").contains("Playing: v1.0\n"));
+        assert!(text("1.2 -> 1.4").contains("Playing: v1.4 (with your patch)"));
+        assert!(text("unrecognized").contains("this copy as-is"));
+        assert!(text("1.3 -> 1.3").contains("Source: ISO disc image (v1.3, English (US))"));
     }
     #[test]
     fn the_report_names_the_board_that_matches_the_copys_language() {
@@ -541,7 +548,7 @@ pub(crate) mod tests {
                 if crate::board_style::registered_default_board().is_some() {
                     continue;
                 }
-                let line = format!("Board: {name}.");
+                let line = format!("Board: {name}");
                 assert_eq!(
                     report.board_line().as_deref(),
                     Some(line.as_str()),
@@ -551,13 +558,13 @@ pub(crate) mod tests {
                 // The details give the reason and where to change it.
                 let details = report.details();
                 assert!(
-                    details.contains(&format!("Board: {name}, to match your game's language.")),
+                    details.contains(&format!("Board: {name} (matches your game language")),
                     "{case}"
                 );
                 assert!(details.contains("Settings > Board"), "{case}");
                 // One line of the story, placed with the other facts.
                 let text = report.description();
-                assert!(text.find("Will use:") < text.find(&line), "{case}");
+                assert!(text.find("Playing:") < text.find(&line), "{case}");
                 assert!(text.find(&line) < text.find("Save setup"), "{case}");
                 assert!(
                     !text.contains("spa_mad") && !text.contains("ger/"),
@@ -611,20 +618,17 @@ pub(crate) mod tests {
         for (name, report) in sample_reports() {
             let details = report.details();
             if report.effective_version == "unrecognized" {
-                assert!(details.contains("This copy is unverified"), "{name}");
-                assert!(
-                    details.contains("some features may be unavailable"),
-                    "{name}"
-                );
+                assert!(details.contains("Unrecognized version"), "{name}");
+                assert!(details.contains("some features may not work"), "{name}");
                 assert!(!details.contains("Rules follow"), "{name}");
             } else {
                 let calm = format!(
-                    "This is version {}. Rules follow version 1.4 for every copy.",
+                    "Version {}. Rules follow version 1.4 for all copies.",
                     report.effective_version
                 );
                 assert!(details.ends_with(&calm), "{name}\n{details}");
-                assert!(!details.contains("unavailable"), "{name}");
-                assert!(!details.contains("unverified"), "{name}");
+                assert!(!details.contains("not work"), "{name}");
+                assert!(!details.contains("Unrecognized"), "{name}");
             }
         }
     }
@@ -642,7 +646,7 @@ pub(crate) mod tests {
             assert!(!details.contains("Unlike 1.4"), "{version}");
             assert!(!details.contains("may be absent"), "{version}");
             assert!(
-                details.contains(&format!("This is version {version}.")),
+                details.contains(&format!("Version {version}.")),
                 "{version}"
             );
             // The details dialog scrolls, but stays short.

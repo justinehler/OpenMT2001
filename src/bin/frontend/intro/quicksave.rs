@@ -65,20 +65,20 @@ pub(super) fn evaluate(action: Action, ctx: &GuardContext) -> Decision {
     if ctx.multiplayer {
         return match action {
             Action::Load => Decision::Notice {
-                headline: "Quick-load is unavailable in multiplayer",
+                headline: "Quick-load disabled in multiplayer",
                 detail: "Quick-save and quick-load are single-player only.",
             },
             Action::Save => Decision::Notice {
-                headline: "Quick-save is unavailable in multiplayer",
-                detail: "Save Game is disabled in a network game.",
+                headline: "Quick-save disabled in multiplayer",
+                detail: "Manual saves are disabled in multiplayer games.",
             },
         };
     }
     if action == Action::Save {
         if ctx.tutorial_session {
             return Decision::Notice {
-                headline: "Quick-save is unavailable in tutorials",
-                detail: "Manual saving is disabled during tutorials.",
+                headline: "Quick-save disabled in tutorials",
+                detail: "Manual saves are disabled during tutorials.",
             };
         }
         if ctx.session_failed {
@@ -330,15 +330,15 @@ mod tests {
         assert_eq!(
             evaluate(Action::Load, &ctx),
             Decision::Notice {
-                headline: "Quick-load is unavailable in multiplayer",
+                headline: "Quick-load disabled in multiplayer",
                 detail: "Quick-save and quick-load are single-player only.",
             }
         );
         assert_eq!(
             evaluate(Action::Save, &ctx),
             Decision::Notice {
-                headline: "Quick-save is unavailable in multiplayer",
-                detail: "Save Game is disabled in a network game.",
+                headline: "Quick-save disabled in multiplayer",
+                detail: "Manual saves are disabled in multiplayer games.",
             }
         );
     }
@@ -352,7 +352,7 @@ mod tests {
         assert!(matches!(
             evaluate(Action::Save, &ctx),
             Decision::Notice {
-                headline: "Quick-save is unavailable in tutorials",
+                headline: "Quick-save disabled in tutorials",
                 ..
             }
         ));
@@ -389,7 +389,7 @@ mod tests {
             now,
         );
         assert_eq!(before, Outcome::None);
-        assert_eq!(banner.headline(now).as_deref(), Some("No quick-save found"));
+        assert_eq!(banner.headline(now).as_deref(), Some("No quick-save yet"));
         assert!(inspection.is_some());
 
         // Set a distinct strategic view and camera, then press F5.
@@ -515,7 +515,7 @@ mod tests {
         );
         assert_eq!(
             banner.headline(now).as_deref(),
-            Some("Quick-load is unavailable in multiplayer")
+            Some("Quick-load disabled in multiplayer")
         );
         assert_eq!(
             dispatch(
@@ -531,7 +531,7 @@ mod tests {
         );
         assert_eq!(
             banner.headline(now).as_deref(),
-            Some("Quick-save is unavailable in multiplayer")
+            Some("Quick-save disabled in multiplayer")
         );
         assert!(requests.try_recv().is_err());
     }

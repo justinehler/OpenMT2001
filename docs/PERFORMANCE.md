@@ -2,95 +2,34 @@
 
 ## Rendering and pacing architecture
 
-The native frontend runs simulation on a dedicated worker thread while the main
-thread handles window events, scene synchronization and `wgpu` rendering. Current
-frame-time and refresh optimizations include:
+Simulation runs on a dedicated worker thread while the main thread handles window events, scene sync, and `wgpu` rendering. Key optimizations:
 
-- **Single city pass:** Each frame draws the city once rather than discarding an
-  initial pass before drawing overlays.
-- **Split geometry and colour vertex streams:** Retained city draws keep static
-  geometry separate from vertex colours in a shared colour buffer. Updates write
-  directly into mapped/staging memory, skip unchanged facade draws on reframe,
-  and upload only draws whose colours actually moved in coalesced runs through a
-  single staging buffer and queue submission.
-- **CPU light-key lookup table for per-tick relighting:** Static lit city draws
-  carry a per-vertex `u32` `light_key` attribute (`0` uses the direct vertex
-  colour; `1..` indexes an append-only, deduplicated `LightKeyTable` uploaded to
-  a read-only GPU storage buffer). Per-tick daylight changes recompute and sync
-  only the compact table instead of rewriting per-vertex colour streams across
-  static geometry, while direct vertex colours remain active for unkeyed draws
-  and hover-tint overrides.
-- **Retained city scene and GPU buffers across 1 Hz refreshes:** When a
-  once-a-second city refresh has no structural scene changes, the engine keeps
-  the prepared city scene, GPU vertex/colour buffers and light table intact
-  instead of rebuilding them. When draws do differ, geometry and colour
-  fingerprints let the renderer update only the changed draws. Developed-city
-  textures are retained in cache between refreshes, and actor draws (residents,
-  road vehicles and transport) rebuild once per frame rather than on both
-  snapshot arrival and logic ticks.
-- **Static assembly caches across rebuilds:** When building or business changes
-  trigger a worker-side city scene rebuild, immutable inputs (board layout,
-  archive index, building materials, scenery meshes, celestial/panel atlases,
-  sky/star tables and static halo assets) are cached independently by their
-  invariant inputs and byte digests; only camera-, hour- and city-state-dependent
-  data is recomputed.
-- **Batched HUD overlay passes and pixel-centre cache:** A frame's UI overlay
-  passes are recorded into a single command encoder and submitted together
-  instead of one queue submission per overlay, and the UI pixel-centre shift is
-  written only when a draw's camera slot actually changes.
-- **Decoupled 10 Hz controller handoff:** The simulation worker posts its 10 Hz
-  hover/controller tick without waiting on the UI thread, so a busy, modal or
-  paused UI neither stalls simulation ticks nor builds a backlog.
+- **Single city pass:** Draws the city once per frame rather than discarding an initial pass before overlays.
+- **Split geometry & color vertex streams:** Static city geometry stays separate from vertex colors in a shared color buffer. Updates skip unchanged facades and upload only changed color runs in coalesced copies through a single staging buffer and queue submission.
+- **GPU light-key table for per-tick relighting:** Lit static draws carry a per-vertex `u32` `light_key` (`0` = direct vertex color; `1..` = index into a deduplicated `LightKeyTable` storage buffer). Daylight ticks only update this compact table instead of rewriting vertex color streams across the whole city.
+- **Retained city scene across 1 Hz refreshes:** If a 1-second refresh has no structural changes, the prepared scene, GPU buffers, and light table stay intact. When draws change, geometry/color fingerprints update only the diff. City textures stay cached between refreshes, and actors (residents, cars, transport) rebuild once per frame.
+- **Static assembly caches:** When a building or business change forces a worker-side scene rebuild, invariant inputs (board layout, archive index, materials, scenery meshes, atlases, sky/star tables, static halos) stay cached by digest — only camera-, hour-, and city-state-dependent data rebuilds.
+- **Batched HUD overlay passes:** All 2D UI overlays record into a single command encoder and queue submission per frame, and UI pixel-center shifts only update when a camera slot changes.
+- **Decoupled 10 Hz controller handoff:** The worker posts its 10 Hz hover/controller tick without blocking on the UI thread, so modals and pauses don't stall simulation or build a backlog.
 
-## Opt-in frame timing (`OPENMT2001_PROFILE_PACE`)
+## Opt-in frame profiler (`OPENMT2001_PROFILE_PACE`)
 
-Launch the native game with `OPENMT2001_PROFILE_PACE=1` in its environment,
-for example `OPENMT2001_PROFILE_PACE=1 ./game` with your usual arguments.
-Without the variable, timing hooks perform no clock reads, profiling allocations
-or locking and produce no reports.
+Run with `OPENMT2001_PROFILE_PACE=1` (e.g. `OPENMT2001_PROFILE_PACE=1 ./game ...`). When unset, profiling hooks do zero clock reads, allocations, or locks.
 
-Every two seconds of drawing (and at event-loop exit, including returned errors,
-for `FRAMECOST` and the window reports), the following diagnostic lines print to
-stderr:
+Every 2 seconds of rendering — and on clean event-loop exit (for `FRAMECOST` and window summaries) — these lines print to stderr:
 
-- **`FRAME` / `PRESENT`:** Existing draw-attempt rate (`CPU_attempts`,
-  `draw_mean`, `draw_max`) and presentation/GPU completion diagnostics.
-- **`FRAMEDIST`:** Per-path (`city` or `intro/menu`) present count (`n`),
-  draw count (`draw_n`), draw-time distribution (`mean`, `p50`, `p95`, `p99`),
-  and present-to-present interval distribution (`p50`, `p95`, `p99`, `max`).
+- **`FRAME` / `PRESENT`:** Draw-attempt rate (`CPU_attempts`, `draw_mean`, `draw_max`) and presentation/GPU completion timing.
+- **`FRAMEDIST`:** Per-path (`city` / `intro/menu`) present count (`n`), draw count (`draw_n`), draw-time distribution (`mean`, `p50`, `p95`, `p99`), and present-to-present interval (`p50`, `p95`, `p99`, `max`).
 - **`SUBMITS`:** Queue submissions per draw (`mean`, `p95`, `max`).
-- **`PHASES`:** Mean / p95 / p99 in milliseconds for `host`, `scene`, `encode`,
-  `submit`, `acquire` and `present`, plus `host_n`.
-- **`FRAMECOST`:** Rolling summary over the last **240 completed frame
-  intervals** (or fewer during startup, across menu/city transitions). Each
-  category prints **mean / p50 / p95 / p99 / max** in milliseconds using
-  nearest-rank percentiles. `n` counts draw attempts; `fps` counts successful
-  presents divided by the retained frames' wall time. The final frame covers its
-  elapsed portion; forced termination cannot flush a report.
-- **`TICKCOST`:** Per-tick wall time (in milliseconds) for each stage of the
-  logic-tick scene update (`environment`, `daylight`, `trees`, `actors`,
-  `normal`, `upload`, `cameras`), plus `draws_uploaded` and `vertices_uploaded`
-  per tick.
-- **`BRIDGECOST`:** Worker-to-draw camera/UI bridge traffic over each two-second
-  window: `host.frame calls/s`, owed milliseconds (`mean` and `max`),
-  `logic_ticks/s`, worker round-trip `ops/s` and wait times (`wait_ms_per_op`,
-  `wait_ms_max`), and draw-side `frames/s`, `answered_per_frame` and
-  `pump_ms_per_frame`.
+- **`PHASES`:** Mean / p95 / p99 (ms) for `host`, `scene`, `encode`, `submit`, `acquire`, and `present`, plus `host_n`.
+- **`FRAMECOST`:** Rolling summary over the last **240 completed frame intervals** (mean / p50 / p95 / p99 / max in ms, nearest-rank percentiles). `n` is draw attempts; `fps` is successful presents over retained wall time. (Forced kills can't flush a final report.)
+- **`TICKCOST`:** Per-tick wall time (ms) for each scene-update stage (`environment`, `daylight`, `trees`, `actors`, `normal`, `upload`, `cameras`), plus `draws_uploaded` and `vertices_uploaded`.
+- **`BRIDGECOST`:** Worker-to-draw bridge traffic per 2-second window: `host.frame calls/s`, owed ms (`mean`, `max`), `logic_ticks/s`, worker round-trip `ops/s` and wait times (`wait_ms_per_op`, `wait_ms_max`), and draw-side `frames/s`, `answered_per_frame`, and `pump_ms_per_frame`.
 
 ### Category definitions
 
-`scene` covers CPU preparation inside `Intro::draw`, including geometry, hourly
-lighting/material refreshes, uploads and worker replies. `encode` covers command
-recording/finish for scene/UI, dynamic copies, optional MSAA resolve/FXAA and
-surface blit. `submit`, `acquire` and `present` measure their respective queue and
-surface calls. Acquire/present can include pacing and GPU backpressure; these are
-CPU wall timings, **not isolated GPU execution or scanout measurements**.
-
-`simulation` sums worker `Host::frame` calls completed in each frame interval,
-including due ticks; zero means no call completed. A call crossing a boundary is
-assigned to the frame in which it finishes. Simulation runs concurrently: do not
-add it to render-thread costs. `draw` is total `Intro::draw` time; `frame` spans
-draw start to next draw start. `rest` is time outside drawing, including event
-handling, cursor work, reporting and event-loop pacing/idle time. Scene + encode
-+ submit + acquire + present + rest equals frame time per sample, subject to
-clock resolution. Independently sorted category percentiles need not sum.
+- **`scene`:** CPU work in `Intro::draw` (geometry, hourly lighting/material refreshes, uploads, worker replies).
+- **`encode`:** Command recording for scene/UI, dynamic copies, MSAA resolve/FXAA, and surface blit.
+- **`submit` / `acquire` / `present`:** Respective queue and surface calls. `acquire` and `present` reflect pacing and GPU backpressure — these are CPU wall times, **not isolated GPU execution or scanout times**.
+- **`simulation`:** Worker `Host::frame` calls completed within each frame interval (runs concurrently, so don't add it to render-thread time).
+- **`draw` / `frame` / `rest`:** `draw` is total `Intro::draw` time; `frame` is draw-start to next draw-start; `rest` is everything outside drawing (events, cursor, reporting, pacing/idle). Per sample, `scene + encode + submit + acquire + present + rest ≈ frame` (within clock resolution); independently sorted percentiles won't sum.

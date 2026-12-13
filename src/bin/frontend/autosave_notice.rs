@@ -14,16 +14,16 @@ fn notice_lines(status: Option<&AutosaveStatus>) -> Option<[String; 3]> {
         return None;
     };
     let reason = match error {
-        AutosaveFailure::MissingSelectedProfile => "No player profile is selected.",
-        AutosaveFailure::UnsupportedCamera => "The current camera view could not be saved.",
+        AutosaveFailure::MissingSelectedProfile => "No player profile selected.",
+        AutosaveFailure::UnsupportedCamera => "Couldn't save the current camera view.",
         AutosaveFailure::UnsupportedState(reason)
         | AutosaveFailure::Encoding(reason)
         | AutosaveFailure::Storage(reason) => reason,
     };
     Some([
-        "Automatic saving failed. Recent progress may be unsaved.".into(),
+        "Autosave failed. Recent progress may not be saved.".into(),
         format!("Reason: {reason}"),
-        "Use Save Game to save now. Automatic saving will retry at midnight.".into(),
+        "Use Save Game to save now; autosave will retry at midnight.".into(),
     ])
 }
 
@@ -104,22 +104,22 @@ fn save_failure_lines(failure: Option<&str>) -> Option<[String; 3]> {
         .or_else(|| failure.strip_prefix("Delete failed: "))
         .unwrap_or(failure);
     let what = if failure.starts_with("Delete failed") {
-        "Delete failed. The save was not removed."
+        "Couldn't delete save. The file wasn't removed."
     } else {
-        "Save failed. The game was not saved."
+        "Couldn't save game. Progress wasn't saved."
     };
     // A refused name is not a storage problem: say what to change in the name.
     if openmt2001::save_menu::is_name_refusal(reason) {
         return Some([
             what.into(),
             reason.into(),
-            "The game goes on. Type another name and save again.".into(),
+            "Game is still running. Pick another name and try again.".into(),
         ]);
     }
     Some([
         what.into(),
         format!("Reason: {reason}"),
-        "The game goes on. Free some disk space or check the folder, then try again.".into(),
+        "Game is still running. Check disk space or folder permissions and retry.".into(),
     ])
 }
 
@@ -161,7 +161,7 @@ impl QuickSaveBanner {
     pub fn show_saved(&mut self, now: Instant) {
         self.show(
             "Quick-saved",
-            "Saved to quicksave.sav. Press F9 to quick-load.",
+            "Saved to quicksave.sav (press F9 to load).",
             now,
         );
     }
@@ -170,8 +170,8 @@ impl QuickSaveBanner {
     }
     pub fn show_missing(&mut self, now: Instant) {
         self.show(
-            "No quick-save found",
-            "Press F5 in a single-player city to create a quick-save.",
+            "No quick-save yet",
+            "Press F5 during a single-player game to create one.",
             now,
         );
     }
@@ -232,11 +232,11 @@ mod tests {
     fn failed_save_and_delete_name_the_reason_and_say_the_game_goes_on() {
         let save = save_failure_lines(Some("Save failed: Write V2 save: No space left on device"))
             .expect("a failed save is shown");
-        assert_eq!(save[0], "Save failed. The game was not saved.");
+        assert_eq!(save[0], "Couldn't save game. Progress wasn't saved.");
         assert_eq!(save[1], "Reason: Write V2 save: No space left on device");
-        assert!(save[2].contains("game goes on"));
+        assert!(save[2].contains("still running"));
         let delete = save_failure_lines(Some("Delete failed: permission denied")).unwrap();
-        assert_eq!(delete[0], "Delete failed. The save was not removed.");
+        assert_eq!(delete[0], "Couldn't delete save. The file wasn't removed.");
         assert_eq!(delete[1], "Reason: permission denied");
         assert!(save_failure_lines(None).is_none());
     }
@@ -246,19 +246,19 @@ mod tests {
             "Save failed: That name is reserved by Windows (CON, PRN, AUX, NUL, COM1, LPT1 ...).",
         ))
         .unwrap();
-        assert_eq!(lines[0], "Save failed. The game was not saved.");
+        assert_eq!(lines[0], "Couldn't save game. Progress wasn't saved.");
         assert!(lines[1].starts_with("That name is reserved by Windows"));
         assert!(lines[2].contains("another name"));
         for line in &lines {
             assert!(
-                !line.contains("disk space") && !line.contains("check the folder"),
+                !line.contains("disk space") && !line.contains("folder permissions"),
                 "{line}"
             );
         }
         // A write that failed still gets the storage advice.
         let write =
             save_failure_lines(Some("Save failed: Publish V2 save: Permission denied")).unwrap();
-        assert!(write[2].contains("Free some disk space"));
+        assert!(write[2].contains("Check disk space"));
     }
     #[test]
     fn every_recoverable_failure_has_an_engine_authored_notice() {
@@ -274,7 +274,7 @@ mod tests {
                 error,
             }))
             .unwrap();
-            assert!(lines[0].contains("may be unsaved"));
+            assert!(lines[0].contains("may not be saved"));
             assert!(!lines[1].trim_start_matches("Reason: ").is_empty());
             assert!(
                 lines
@@ -297,7 +297,7 @@ mod tests {
         assert!(banner.lines(t0 + QUICKSAVE_BANNER_DURATION).is_none());
 
         banner.show_missing(t0);
-        assert_eq!(banner.headline(t0).as_deref(), Some("No quick-save found"));
+        assert_eq!(banner.headline(t0).as_deref(), Some("No quick-save yet"));
 
         banner.show_loaded(t0);
         assert_eq!(banner.headline(t0).as_deref(), Some("Quick-loaded"));
