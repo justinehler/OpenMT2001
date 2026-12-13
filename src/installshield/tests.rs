@@ -27,17 +27,17 @@ fn common(b: &mut [u8]) {
     put32(b, 0, 0x28635349);
     put32(b, 4, 0x0100600c);
 }
-fn string(b: &mut Vec<u8>, s: &str) -> u32 {
+fn string(b: &mut Vec<u8>, s: &[u8]) -> u32 {
     let at = b.len() as u32;
-    b.extend_from_slice(s.as_bytes());
+    b.extend_from_slice(s);
     b.push(0);
     at
 }
 
 // Fully synthetic IS6 wire format: one group, one component, one file.
 fn fixture(
-    name: &str,
-    directory: &str,
+    name: impl AsRef<[u8]>,
+    directory: impl AsRef<[u8]>,
     payload: &[u8],
     compressed: bool,
     obfuscated: bool,
@@ -78,9 +78,9 @@ fn fixture(
     put32(&mut descriptor, 0x2d0 + 0x71, 0x370);
     put32(&mut descriptor, 0x370, 0x380);
     let mut table = vec![0; 4 + 87];
-    let dir_at = string(&mut table, directory);
+    let dir_at = string(&mut table, directory.as_ref());
     put32(&mut table, 0, dir_at);
-    let name_at = string(&mut table, name);
+    let name_at = string(&mut table, name.as_ref());
     put32(&mut table, 4 + 58, name_at);
     put16(
         &mut table,
@@ -382,7 +382,7 @@ fn two_files() -> Memory {
     let get32 = |at| u32::from_le_bytes(table[at..at + 4].try_into().unwrap());
     put32(&mut new, 0, get32(0) + 87);
     put32(&mut new, 4 + 58, get32(4 + 58) + 87);
-    let name = string(&mut new, "second");
+    let name = string(&mut new, b"second");
     put32(&mut new, 91 + 58, name);
     new[91 + 84] = 1; // Descriptor 1 aliases descriptor 0.
     put32(hdr, 512 + 40, 2);
@@ -562,4 +562,119 @@ fn loose_source_descriptors_are_listed_but_never_extracted() {
     assert_eq!(cab.files()[0].expanded_bytes, 8);
     assert!(cab.plan(Selection::All).unwrap().files.is_empty());
     assert!(cab.extract_file(0, io::sink()).is_err());
+}
+
+fn decoded(raw: &[u8]) -> io::Result<String> {
+    let mut budget = 1 << 20;
+    parse::Bytes(raw).string(0, false, &mut budget)
+}
+
+#[test]
+fn single_byte_names_decode_ascii_utf8_and_windows_1252() {
+    assert_eq!(decoded(b"plain.txt\0").unwrap(), "plain.txt");
+    // Valid UTF-8 is kept as written.
+    assert_eq!(
+        decoded("caf\u{e9} \u{2122}.bin\0".as_bytes()).unwrap(),
+        "caf\u{e9} \u{2122}.bin"
+    );
+    // Anything else is Windows-1252: Latin-1 letters, the 0x80..=0x9f
+    // punctuation block, and the symbols in between.
+    assert_eq!(decoded(b"caf\xe9\0").unwrap(), "caf\u{e9}");
+    assert_eq!(
+        decoded(b"Brand\x99 \xae\xa9\0").unwrap(),
+        "Brand\u{2122} \u{ae}\u{a9}"
+    );
+    assert_eq!(
+        decoded(b"\x80\x8a\x95\x9f\xa0\xff\0").unwrap(),
+        "\u{20ac}\u{160}\u{2022}\u{178}\u{a0}\u{ff}"
+    );
+    // The whole high half decodes, each byte to its own character, so two
+    // different byte names never collapse into one.
+    let mut seen = HashSet::new();
+    for byte in 0x80..=0xffu8 {
+        if [0x81, 0x8d, 0x8f, 0x90, 0x9d].contains(&byte) {
+            continue;
+        }
+        let name = decoded(&[b'n', byte, 0]).unwrap();
+        assert_eq!(name.chars().count(), 2, "{byte:#x}");
+        assert!(seen.insert(name), "{byte:#x}");
+    }
+    // A string that is not wholly valid UTF-8 is read wholly as Windows-1252.
+    assert_eq!(decoded(b"\xc3\xa9\xe9\0").unwrap(), "\u{c3}\u{a9}\u{e9}");
+}
+
+#[test]
+fn undefined_windows_1252_bytes_are_refused() {
+    for byte in [0x81, 0x8d, 0x8f, 0x90, 0x9d] {
+        assert!(decoded(&[b'n', byte, 0]).is_err(), "{byte:#x}");
+        assert!(
+            Cabinet::open(fixture([b'n', byte], "", b"x", false, false, None)).is_err(),
+            "{byte:#x}"
+        );
+    }
+}
+
+#[test]
+fn decoded_name_budget_counts_decoded_bytes() {
+    // 0x80 is one stored byte but three bytes once decoded.
+    let mut budget = 3;
+    assert_eq!(
+        parse::Bytes(b"\x80\0")
+            .string(0, false, &mut budget)
+            .unwrap(),
+        "\u{20ac}"
+    );
+    assert_eq!(budget, 0);
+    let mut budget = 2;
+    assert!(
+        parse::Bytes(b"\x80\0")
+            .string(0, false, &mut budget)
+            .is_err()
+    );
+    // The terminator and the 4096 byte cap still apply.
+    assert!(decoded(b"caf\xe9").is_err());
+    let mut long = vec![0xe9; 4096];
+    long.push(0);
+    assert!(decoded(&long).is_err());
+}
+
+#[test]
+fn windows_1252_names_open_and_extract_with_path_checks_intact() {
+    let cab = Cabinet::open(fixture(
+        b"caf\xe9 \x99.bin",
+        b"sub\xe8\\inner",
+        b"payload",
+        false,
+        false,
+        None,
+    ))
+    .unwrap();
+    assert_eq!(cab.files()[0].name, "caf\u{e9} \u{2122}.bin");
+    assert_eq!(cab.files()[0].directory, "sub\u{e8}/inner");
+    let mut output = Vec::new();
+    cab.extract_file(0, &mut output).unwrap();
+    assert_eq!(output, b"payload");
+
+    for name in [
+        &b"\xe9/x"[..],
+        b"\xe9\\x",
+        b"\xe9:x",
+        b"\xe9.",
+        b"\xe9 ",
+        b"\xe9\x01",
+        b"\xe9?",
+    ] {
+        let result = Cabinet::open(fixture(name, "", b"x", false, false, None));
+        assert!(result.is_err(), "{name:?}");
+    }
+    for dir in [
+        &b"\xe9\\..\\b"[..],
+        b"..\\\xe9",
+        b"\xe9//b",
+        b"\\\xe9",
+        b"C:\\\xe9",
+    ] {
+        let result = Cabinet::open(fixture("file", dir, b"x", false, false, None));
+        assert!(result.is_err(), "{dir:?}");
+    }
 }

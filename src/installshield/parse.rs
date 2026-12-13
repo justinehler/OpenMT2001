@@ -3,7 +3,64 @@ use super::*;
 const HEADER_LIMIT: u64 = 16 << 20;
 const COUNT_LIMIT: usize = 32768;
 
-struct Bytes<'a>(&'a [u8]);
+/// Windows-1252 for bytes `0x80..=0x9f`; `None` marks the five undefined
+/// slots (`0x81`, `0x8d`, `0x8f`, `0x90`, `0x9d`).
+const CP1252_HIGH: [Option<char>; 32] = [
+    Some('\u{20ac}'),
+    None,
+    Some('\u{201a}'),
+    Some('\u{0192}'),
+    Some('\u{201e}'),
+    Some('\u{2026}'),
+    Some('\u{2020}'),
+    Some('\u{2021}'),
+    Some('\u{02c6}'),
+    Some('\u{2030}'),
+    Some('\u{0160}'),
+    Some('\u{2039}'),
+    Some('\u{0152}'),
+    None,
+    Some('\u{017d}'),
+    None,
+    None,
+    Some('\u{2018}'),
+    Some('\u{2019}'),
+    Some('\u{201c}'),
+    Some('\u{201d}'),
+    Some('\u{2022}'),
+    Some('\u{2013}'),
+    Some('\u{2014}'),
+    Some('\u{02dc}'),
+    Some('\u{2122}'),
+    Some('\u{0161}'),
+    Some('\u{203a}'),
+    Some('\u{0153}'),
+    None,
+    Some('\u{017e}'),
+    Some('\u{0178}'),
+];
+
+/// Decodes a single-byte IS6 name. IS6 stores names in the installer's
+/// Windows code page. Valid UTF-8 (including plain ASCII) is taken as is;
+/// anything else is read as Windows-1252, which maps every byte to one
+/// character so distinct names stay distinct. The five undefined
+/// Windows-1252 bytes have no character, so they fail rather than alias a
+/// control code.
+fn single_byte_name(bytes: &[u8]) -> io::Result<String> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Ok(text.to_owned());
+    }
+    bytes
+        .iter()
+        .map(|&b| match b {
+            0x80..=0x9f => CP1252_HIGH[usize::from(b - 0x80)],
+            _ => Some(char::from(b)),
+        })
+        .collect::<Option<String>>()
+        .ok_or_else(|| invalid("unsupported name encoding"))
+}
+
+pub(super) struct Bytes<'a>(pub(super) &'a [u8]);
 impl<'a> Bytes<'a> {
     fn slice(&self, at: usize, len: usize) -> io::Result<&'a [u8]> {
         self.0
@@ -25,7 +82,12 @@ impl<'a> Bytes<'a> {
     fn u64(&self, at: usize) -> io::Result<u64> {
         Ok(u64::from(self.u32(at)?) | (u64::from(self.u32(at + 4)?) << 32))
     }
-    fn string(&self, at: usize, unicode: bool, budget: &mut usize) -> io::Result<String> {
+    pub(super) fn string(
+        &self,
+        at: usize,
+        unicode: bool,
+        budget: &mut usize,
+    ) -> io::Result<String> {
         let available = self
             .0
             .get(at..)
@@ -51,11 +113,7 @@ impl<'a> Bytes<'a> {
                 .take(4096)
                 .position(|b| *b == 0)
                 .ok_or_else(|| invalid("unterminated or oversized string"))?;
-            // IS6 stores bytes in the installer's codepage. ASCII and UTF-8
-            // names are lossless; unknown codepages fail rather than aliasing.
-            std::str::from_utf8(&available[..end])
-                .map_err(|_| invalid("unsupported name encoding"))?
-                .to_owned()
+            single_byte_name(&available[..end])?
         };
         *budget = budget
             .checked_sub(value.len())
