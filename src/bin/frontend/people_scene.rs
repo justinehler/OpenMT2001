@@ -519,6 +519,21 @@ struct Motion {
     /// Fraction from the previous to the current snapshot, `0..=1`.
     blend: f32,
 }
+impl crate::smooth_motion::Blended for Layer {
+    fn tick(&self) -> u32 {
+        Layer::tick(self)
+    }
+    fn retain_motion(&mut self, previous: &Self) {
+        Layer::retain_motion(self, previous);
+    }
+    fn set_blend(&mut self, alpha: f32) -> bool {
+        Layer::set_blend(self, alpha)
+    }
+    fn clear_motion(&mut self) -> bool {
+        Layer::clear_motion(self)
+    }
+}
+
 impl Layer {
     /// Keep the existing material slots while replacing all actor poses/frames.
     pub fn replace_attachment(&mut self, previous: &Self) -> Result<(), String> {
@@ -1414,6 +1429,69 @@ mod tests {
         assert_eq!(*current.pose(0), current.residents[0].auxiliary);
         assert!(current.set_blend(-3.));
         assert_eq!(drawn_position(&current, 0), [0.; 3]);
+    }
+
+    /// The snapshot of tick `tick`: the walker has covered one unit per tick.
+    fn walker_at_tick(tick: u32) -> Layer {
+        let mut layer = pick_layer(vec![walker(7, [(tick - 1000) as f32, 0., 0.], 80.)]);
+        layer.tick = tick;
+        layer
+    }
+
+    #[test]
+    fn retained_refresh_mid_interval_continues_the_drawn_pose_without_snapping() {
+        use crate::smooth_motion::{Smooth, blend_frame, carry_motion};
+        use std::time::{Duration, Instant};
+        let base = Instant::now();
+        let at = |millis| base + Duration::from_millis(millis);
+        let mut clock = Smooth::default();
+        clock.set_enabled(true);
+        clock.observe(1000, base);
+        let mut shown = walker_at_tick(1000);
+        // Residents replies arrive on the 40 ms comb: ticks 1001, 1002, 1003.
+        for tick in 1001..=1003 {
+            let mut next = walker_at_tick(tick);
+            carry_motion(
+                &mut next,
+                Some(&shown),
+                &mut clock,
+                at(40 * u64::from(tick - 1000)),
+            );
+            shown = next;
+        }
+        // 20 ms into tick 1003's interval the walker is half way from 2 to 3.
+        blend_frame(Some(&mut shown), &mut clock, true, at(140));
+        assert!((drawn_position(&shown, 0)[0] - 2.5).abs() < 1e-5);
+        blend_frame(Some(&mut shown), &mut clock, true, at(159));
+        let last_drawn = drawn_position(&shown, 0)[0];
+        assert!((last_drawn - 2.975).abs() < 1e-4, "{last_drawn}");
+
+        // A retained refresh lands at the next boundary with a freshly built
+        // layer of tick 1004. Shown as the bare snapshot it would snap to 4.
+        let mut refreshed = walker_at_tick(1004);
+        assert_eq!(drawn_position(&refreshed, 0)[0], 4.);
+        carry_motion(&mut refreshed, Some(&shown), &mut clock, at(160));
+        // Instead it continues from where the previous interval ended...
+        let first = drawn_position(&refreshed, 0)[0];
+        assert!((first - 3.).abs() < 1e-5, "{first}");
+        assert!((first - last_drawn).abs() < 0.05);
+        // ...and glides on to the snapshot, never stepping back.
+        let mut previous = first;
+        for millis in [170, 180, 190, 199] {
+            blend_frame(Some(&mut refreshed), &mut clock, true, at(millis));
+            let drawn = drawn_position(&refreshed, 0)[0];
+            assert!(drawn > previous, "{previous} -> {drawn}");
+            previous = drawn;
+        }
+        blend_frame(Some(&mut refreshed), &mut clock, true, at(200));
+        assert_eq!(drawn_position(&refreshed, 0)[0], 4.);
+
+        // With the mode off nothing is carried: the refresh is the exact snapshot.
+        let mut off = Smooth::default();
+        let mut plain = walker_at_tick(1004);
+        carry_motion(&mut plain, Some(&shown), &mut off, at(160));
+        assert!(plain.motion.is_none());
+        assert_eq!(*plain.pose(0), plain.residents[0].auxiliary);
     }
 
     #[test]

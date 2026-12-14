@@ -298,7 +298,7 @@ impl Intro {
         if let Some(scale) = apply.draw_distance_scale {
             let _ = self.assets.scene.set_draw_distance_scale(scale);
             if let Some(view) = &mut self.inspection {
-                let _ = view.scene.set_draw_distance_scale(scale);
+                view.set_draw_distance_scale(scale);
             }
         }
         if let Some(fog) = apply.fog {

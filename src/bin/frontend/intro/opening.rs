@@ -7,6 +7,54 @@ use openmt2001::{
     render::{PreparedScene, Renderer},
 };
 
+/// A prepared overlay together with the key that fully determines its pixels.
+/// The scene is rebuilt (surface clones, texture hashes, GPU buffers) only when
+/// the key changes, so steady frames of the 3D intro reuse the last one.
+pub(super) struct Keyed<K, V>(Option<(K, V)>);
+
+impl<K, V> Default for Keyed<K, V> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<K: PartialEq, V> Keyed<K, V> {
+    /// The cached value for `key`, built by `prepare` when `key` is new. A
+    /// failed `prepare` caches nothing and leaves the previous entry alone.
+    pub(super) fn get_or_prepare(
+        &mut self,
+        key: K,
+        prepare: impl FnOnce() -> Result<V, String>,
+    ) -> Result<&V, String> {
+        if self.0.as_ref().is_none_or(|(cached, _)| *cached != key) {
+            self.0 = Some((key, prepare()?));
+        }
+        let (_, value) = self.0.as_ref().expect("filled above");
+        Ok(value)
+    }
+}
+
+/// Letterbox height, the card with its fade alpha (if any card is up) and
+/// `Renderer::settings_generation`: everything `Assets::prepare` reads from the
+/// sequence clock and the renderer, since the assets are fixed after loading.
+pub(super) type SequenceKey = (u8, Option<(Card, u8)>, u64);
+
+pub(super) fn sequence_key(clock: &Controller, settings_generation: u64) -> SequenceKey {
+    (clock.height(), clock.card(), settings_generation)
+}
+
+/// Credit row, its fade alpha and `Renderer::settings_generation`. The rows
+/// themselves are fixed for the life of the `Intro`.
+pub(super) type CreditKey = (usize, u8, u64);
+
+/// The 3D intro's overlays: black bars with the logo card and captions, and the
+/// credit row when one is up.
+#[derive(Default)]
+pub(super) struct Overlays {
+    pub(super) sequence: Keyed<SequenceKey, PreparedScene>,
+    pub(super) credit: Keyed<CreditKey, Option<PreparedScene>>,
+}
+
 pub(super) fn skip_key(key: winit::keyboard::NamedKey) -> bool {
     use winit::keyboard::NamedKey;
     matches!(key, NamedKey::Escape | NamedKey::Space | NamedKey::Enter)
@@ -201,6 +249,103 @@ mod tests {
         for key in [NamedKey::ArrowDown, NamedKey::Tab, NamedKey::Backspace] {
             assert!(!skip_key(key));
         }
+    }
+
+    #[test]
+    fn keyed_overlay_is_prepared_once_per_key_and_rebuilt_when_any_part_changes() {
+        let builds = std::cell::Cell::new(0);
+        let mut cache = Keyed::<SequenceKey, u32>::default();
+        let mut get = |key: SequenceKey| {
+            *cache
+                .get_or_prepare(key, || {
+                    builds.set(builds.get() + 1);
+                    Ok(builds.get())
+                })
+                .unwrap()
+        };
+        let base: SequenceKey = (40, Some((Card::Publisher, 128)), 7);
+        let first = get(base);
+        // Steady frames reuse the same prepared scene.
+        for _ in 0..100 {
+            assert_eq!(get(base), first);
+        }
+        assert_eq!(builds.get(), 1);
+        // Each part of the key invalidates it, and only it.
+        let changed = [
+            (41, base.1, base.2),
+            (base.0, Some((Card::Developer, 128)), base.2),
+            (base.0, Some((Card::Publisher, 127)), base.2),
+            (base.0, None, base.2),
+            (base.0, base.1, base.2 + 1),
+        ];
+        let mut expected = 1;
+        for key in changed {
+            expected += 1;
+            assert_eq!(get(key), expected, "{key:?}");
+            assert_eq!(get(key), expected, "{key:?} must now be cached");
+            // Going back to the previous key rebuilds: one entry is kept.
+            expected += 1;
+            assert_eq!(get(base), expected);
+        }
+        assert_eq!(builds.get(), expected);
+    }
+
+    #[test]
+    fn keyed_overlay_failure_caches_nothing_and_a_retry_prepares_again() {
+        let mut cache = Keyed::<u8, &str>::default();
+        assert_eq!(
+            cache.get_or_prepare(1, || Err("gpu".into())).unwrap_err(),
+            "gpu"
+        );
+        assert_eq!(cache.get_or_prepare(1, || Ok("first")).unwrap(), &"first");
+        // A failure for a new key leaves the entry for the old key intact.
+        assert!(cache.get_or_prepare(2, || Err("gpu".into())).is_err());
+        assert_eq!(
+            cache.get_or_prepare(1, || Err("unused".into())).unwrap(),
+            &"first"
+        );
+        // A cached `None` (an invisible credit row) is a hit too.
+        let mut credit = Keyed::<CreditKey, Option<u8>>::default();
+        assert_eq!(
+            credit.get_or_prepare((0, 0, 1), || Ok(None)).unwrap(),
+            &None
+        );
+        assert_eq!(
+            credit
+                .get_or_prepare((0, 0, 1), || Err("unused".into()))
+                .unwrap(),
+            &None
+        );
+    }
+
+    #[test]
+    fn sequence_key_follows_the_clock_card_alpha_height_and_settings() {
+        let at = |tick| {
+            let mut clock = Controller::default();
+            clock.advance_to(tick);
+            clock
+        };
+        // The same clock state keys the same, however often it is asked.
+        assert_eq!(sequence_key(&at(229), 3), sequence_key(&at(229), 3));
+        assert_eq!(
+            sequence_key(&at(229), 3),
+            (at(229).height(), Some((Card::Publisher, 128)), 3)
+        );
+        // Another card, another settings generation, or no card are new keys.
+        assert_ne!(sequence_key(&at(229), 3), sequence_key(&at(766), 3));
+        assert_ne!(sequence_key(&at(229), 3), sequence_key(&at(229), 4));
+        assert_ne!(sequence_key(&at(229), 3), sequence_key(&at(0), 3));
+        // A fade step or a bar move changes the key even within one card.
+        let mut changes = 0;
+        let mut last = None;
+        for tick in 0..1400 {
+            let key = sequence_key(&at(tick), 3);
+            if last != Some(key) {
+                changes += 1;
+                last = Some(key);
+            }
+        }
+        assert!(changes > 4, "{changes}");
     }
 
     #[test]

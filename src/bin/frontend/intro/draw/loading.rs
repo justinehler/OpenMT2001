@@ -417,7 +417,8 @@ impl Intro {
                         people,
                         people_pending: None,
                         people_tick: loaded.logic_tick,
-                        motion_clock: Default::default(),
+                        people_motion_clock: Default::default(),
+                        transport_motion_clock: Default::default(),
                         pulse_clock: Default::default(),
                         marker_updates: Default::default(),
                         vehicles,
@@ -663,6 +664,32 @@ impl Intro {
                                 view.settings_menu = std::mem::take(&mut previous.settings_menu);
                                 view.pulse_state = previous.pulse_state.take();
                                 view.smoke_state = previous.smoke_state.take();
+                                // Smooth Animations: the live city continues through a
+                                // full snapshot rebuild. Its clocks move over, and the
+                                // new actor layers pick up from the ones on screen;
+                                // `reframe_pending` below rebuilds their draws.
+                                view.pulse_clock = std::mem::take(&mut previous.pulse_clock);
+                                view.people_motion_clock =
+                                    std::mem::take(&mut previous.people_motion_clock);
+                                view.transport_motion_clock =
+                                    std::mem::take(&mut previous.transport_motion_clock);
+                                let now = Instant::now();
+                                if let Some(next) = view.people.as_mut() {
+                                    crate::smooth_motion::carry_motion(
+                                        next,
+                                        previous.people.as_ref(),
+                                        &mut view.people_motion_clock,
+                                        now,
+                                    );
+                                }
+                                if let Some(next) = view.transport.as_mut() {
+                                    crate::smooth_motion::carry_motion(
+                                        next,
+                                        previous.transport.as_ref(),
+                                        &mut view.transport_motion_clock,
+                                        now,
+                                    );
+                                }
                                 view.effects_revision = previous.effects_revision.wrapping_add(1);
                                 view.status_pending = previous.status_pending.take();
                                 view.last_status_query = previous.last_status_query;
@@ -1100,6 +1127,27 @@ impl Intro {
             .inspection
             .as_mut()
             .expect("validated retained inspection");
+        // Smooth Animations: the replacement actor layers continue from the ones
+        // on screen, with their clocks told about the new snapshots, before the
+        // delta below draws them (otherwise the refresh would show the exact
+        // snapshot for one frame and then blend back to the previous poses).
+        let now = Instant::now();
+        if let Some(next) = loaded.people.as_mut() {
+            crate::smooth_motion::carry_motion(
+                next,
+                previous.people.as_ref(),
+                &mut previous.people_motion_clock,
+                now,
+            );
+        }
+        if let Some(next) = loaded.transport.as_mut() {
+            crate::smooth_motion::carry_motion(
+                next,
+                previous.transport.as_ref(),
+                &mut previous.transport_motion_clock,
+                now,
+            );
+        }
         let profile_prepare =
             std::env::var_os("OPENMT2001_PROFILE_SNAPSHOTS").map(|_| Instant::now());
         let graphics_levels = previous.settings_menu.graphics;

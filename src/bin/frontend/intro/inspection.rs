@@ -33,6 +33,34 @@ impl Inspection {
         self.pulse_clock.pulse_tick(self.logic_tick(), now)
     }
 
+    /// Whether the simulation is advancing (running, not script-paused, not
+    /// failed): the sub-tick clocks hold their fraction while it is not.
+    pub(in crate::intro) fn world_running(&self) -> bool {
+        self.live_status
+            .as_ref()
+            .is_some_and(|s| s.running && !s.script_paused && s.failure.is_none())
+    }
+
+    /// Feed the pulse clock this frame's logic tick. Call it only after every
+    /// reply that can advance `logic_tick` has been applied (`LogicTick` and
+    /// `Status`, in `poll_session_replies`): a clock that is one tick behind the
+    /// tick `pulse_tick` is asked about falls back to the whole tick, then
+    /// restarts at the previous one on the next frame, so the pulses would jump
+    /// forward and snap back at every tick arrival.
+    pub(in crate::intro) fn track_pulse(&mut self, now: Instant) {
+        let running = self.world_running();
+        self.pulse_clock.track(self.logic_tick(), running, now);
+    }
+
+    /// Apply the Engine Settings View Distance to this city and refresh its
+    /// projection at the next frame. A stationary or paused camera never
+    /// reframes on its own, so without the flag the new far plane and fog
+    /// distances would wait for the next camera move.
+    pub(in crate::intro) fn set_draw_distance_scale(&mut self, scale: f32) {
+        let _ = self.scene.set_draw_distance_scale(scale);
+        self.reframe_pending = true;
+    }
+
     /// The loaded city's pause override precedes every cursor requester (0x4391e0).
     pub(super) fn cursor_paused(&self) -> bool {
         self.live_status
@@ -2317,7 +2345,11 @@ mod smooth_pulse_tests {
         let mut view = view();
         let start = Instant::now();
         view.environment_tick = 100;
-        for clock in [&mut view.pulse_clock, &mut view.motion_clock] {
+        for clock in [
+            &mut view.pulse_clock,
+            &mut view.people_motion_clock,
+            &mut view.transport_motion_clock,
+        ] {
             clock.track(100, true, start);
         }
         view.environment_tick = 101;
@@ -2347,6 +2379,122 @@ mod smooth_pulse_tests {
         // A tick the clock has not seen yet falls back to the whole tick.
         view.environment_tick = 102;
         assert_eq!(view.pulse_tick(start + Duration::from_millis(60)), 102.);
+    }
+
+    fn running_view() -> Inspection {
+        let mut view = view();
+        let mut status = crate::live_host::Status::routing_test_fixture();
+        status.running = true;
+        status.script_paused = false;
+        status.failure = None;
+        status.ticks = 0;
+        view.live_status = Some(status);
+        view
+    }
+
+    /// Run 2 s of a 60 Hz display against a 25 Hz logic tick whose `LogicTick`
+    /// reply lands in the frame after it is due. `Intro::draw` orders a frame as
+    /// reply application (`poll_session_replies`), then `track_pulse`, then
+    /// `pulse_tick` (`draw_inspection`); `track_first` swaps the first two, as
+    /// the frame was ordered before the fix. Returns each frame's pulse tick.
+    fn pulse_ticks(track_first: bool) -> Vec<f64> {
+        let mut view = running_view();
+        view.pulse_clock.set_enabled(true);
+        let start = Instant::now();
+        view.environment_tick = 100;
+        view.track_pulse(start);
+        let mut pulses = vec![view.pulse_tick(start)];
+        for frame in 1..=120u64 {
+            let now = start + Duration::from_micros(frame * 16_667);
+            let due = 100 + (now.duration_since(start).as_millis() as u32 - 5) / 40;
+            if track_first {
+                view.track_pulse(now);
+            }
+            if due > view.environment_tick {
+                view.environment_tick = due;
+            }
+            if !track_first {
+                view.track_pulse(now);
+            }
+            pulses.push(view.pulse_tick(now));
+        }
+        pulses
+    }
+
+    #[test]
+    fn pulse_tick_never_steps_back_across_logic_tick_arrivals() {
+        let pulses = pulse_ticks(false);
+        for pair in pulses.windows(2) {
+            assert!(
+                pair[1] >= pair[0] - 1e-9,
+                "pulse tick went backwards: {} -> {}",
+                pair[0],
+                pair[1]
+            );
+        }
+        // It advances on (nearly) every frame instead of stalling between ticks.
+        let moving = pulses
+            .windows(2)
+            .filter(|pair| pair[1] > pair[0] + 1e-9)
+            .count();
+        assert!(moving >= 100, "only {moving} of 120 frames advanced");
+        // And ends at the whole tick it is catching up to.
+        assert!((pulses.last().unwrap() - 149.).abs() <= 1., "{pulses:?}");
+    }
+
+    #[test]
+    fn tracking_the_pulse_clock_before_the_replies_jumps_ahead_then_snaps_back() {
+        // The pre-fix frame order: the clock is one tick behind the tick that
+        // `pulse_tick` is asked about, so it reports the whole tick (ahead of
+        // the blend) and the next frame restarts at the previous one.
+        let pulses = pulse_ticks(true);
+        let worst = pulses
+            .windows(2)
+            .map(|pair| pair[0] - pair[1])
+            .fold(0., f64::max);
+        assert!(
+            worst > 0.2,
+            "expected a visible backwards step, got {worst}"
+        );
+    }
+
+    #[test]
+    fn original_preset_pulse_tick_is_the_whole_logic_tick_in_any_frame_order() {
+        let mut view = running_view();
+        let start = Instant::now();
+        view.environment_tick = 100;
+        for frame in 0..60u64 {
+            let now = start + Duration::from_micros(frame * 16_667);
+            view.environment_tick = 100 + (frame / 3) as u32;
+            view.track_pulse(now);
+            assert_eq!(view.pulse_tick(now), f64::from(view.logic_tick()));
+        }
+        assert_eq!(view.pulse_clock.span(), 0);
+    }
+
+    #[test]
+    fn world_running_follows_the_live_status() {
+        let mut view = running_view();
+        assert!(view.world_running());
+        view.live_status.as_mut().unwrap().script_paused = true;
+        assert!(!view.world_running());
+        view.live_status.as_mut().unwrap().script_paused = false;
+        view.live_status.as_mut().unwrap().running = false;
+        assert!(!view.world_running());
+        view.live_status = None;
+        assert!(!view.world_running());
+    }
+
+    #[test]
+    fn changing_view_distance_reframes_a_stationary_camera() {
+        let mut view = view();
+        view.reframe_pending = false;
+        view.set_draw_distance_scale(1.5);
+        assert!(view.reframe_pending);
+        // A rejected scale still asks for a reframe: it is cheap and harmless.
+        view.reframe_pending = false;
+        view.set_draw_distance_scale(7.);
+        assert!(view.reframe_pending);
     }
 
     #[test]

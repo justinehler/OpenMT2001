@@ -244,6 +244,21 @@ struct Motion {
     blend: f32,
 }
 
+impl crate::smooth_motion::Blended for Layer {
+    fn tick(&self) -> u32 {
+        Layer::tick(self)
+    }
+    fn retain_motion(&mut self, previous: &Self) {
+        Layer::retain_motion(self, previous);
+    }
+    fn set_blend(&mut self, alpha: f32) -> bool {
+        Layer::set_blend(self, alpha)
+    }
+    fn clear_motion(&mut self) -> bool {
+        Layer::clear_motion(self)
+    }
+}
+
 impl Layer {
     pub fn from_resources(
         session: &openmt2001::session::Session<'_>,
@@ -701,6 +716,53 @@ mod tests {
         let mut layer = trains(vec![descriptor(TRAIN, [0.; 3])], vec![hidden], 1);
         layer.set_blend(0.5);
         assert_eq!(translation(&layer, 0), [1., 0., 0.]);
+    }
+
+    #[test]
+    fn transport_moves_strictly_forward_when_the_resident_reply_lands_a_frame_earlier() {
+        use crate::smooth_motion::{Smooth, blend_frame, carry_motion};
+        use std::time::{Duration, Instant};
+        // A 50 Hz display against 25 Hz logic ticks. The resident reply for each
+        // tick lands in one frame and the transport reply for the same tick in
+        // the next. Each layer follows its own clock, so the resident snapshot
+        // never rewinds the train to its previous pose.
+        let base = Instant::now();
+        let train =
+            |tick: u32| layer_of(tick, vec![descriptor(TRAIN, [(tick - 500) as f32, 0., 0.])]);
+        let (mut people_clock, mut transport_clock) = (Smooth::default(), Smooth::default());
+        people_clock.set_enabled(true);
+        transport_clock.set_enabled(true);
+        people_clock.observe(500, base);
+        transport_clock.observe(500, base);
+        let mut shown = train(500);
+        let mut drawn = Vec::new();
+        for frame in 1..=40u64 {
+            let now = base + Duration::from_millis(frame * 20);
+            let tick = 500 + (frame / 2) as u32;
+            if frame % 2 == 0 {
+                people_clock.observe(tick, now);
+            } else if frame > 1 {
+                let mut next = train(tick);
+                carry_motion(&mut next, Some(&shown), &mut transport_clock, now);
+                shown = next;
+            }
+            people_clock.frame(true, now);
+            blend_frame(Some(&mut shown), &mut transport_clock, true, now);
+            // Nothing moves before the first transport reply (frame 3).
+            if frame >= 3 {
+                drawn.push(translation(&shown, 0)[0]);
+            }
+        }
+        for pair in drawn.windows(2) {
+            assert!(
+                pair[1] > pair[0],
+                "train stalled or flicked back: {drawn:?}"
+            );
+        }
+        // Half a unit per 20 ms frame, ending on tick 519's snapshot at 800 ms.
+        assert_eq!(drawn.len(), 38);
+        assert!((drawn[0] - 0.5).abs() < 1e-4, "{drawn:?}");
+        assert!((drawn.last().unwrap() - 19.).abs() < 1e-4, "{drawn:?}");
     }
 
     #[test]

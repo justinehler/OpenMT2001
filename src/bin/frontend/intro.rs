@@ -1695,9 +1695,11 @@ pub(crate) struct Inspection {
     people: Option<crate::people_scene::Layer>,
     people_pending: Option<mpsc::Receiver<Result<crate::people_scene::Layer, String>>>,
     people_tick: Option<u32>,
-    /// Opt-in Smooth Animations clocks (visual only): `motion_clock` follows
-    /// arriving actor snapshots, `pulse_clock` follows the logic tick.
-    motion_clock: crate::smooth_motion::Smooth,
+    /// Opt-in Smooth Animations clocks (visual only). Resident and transport
+    /// replies land in different frames, so each layer follows the snapshots
+    /// of its own clock; `pulse_clock` follows the logic tick.
+    people_motion_clock: crate::smooth_motion::Smooth,
+    transport_motion_clock: crate::smooth_motion::Smooth,
     pulse_clock: crate::smooth_motion::Smooth,
     marker_updates: draw::world_sessions::MarkerUpdates,
     vehicles: Option<crate::vehicle_scene::Layer>,
@@ -1998,6 +2000,8 @@ pub struct Intro {
     opening: openmt2001::opening_sequence::Controller,
     backdrop_audio: backdrop_audio::Backdrop,
     credit_rows: Vec<crate::fresh_city::result::CreditRow>,
+    /// Prepared 3D intro logo/caption and credit overlays (see `opening::Overlays`).
+    opening_overlays: opening::Overlays,
     pub(crate) restart_intro_music: bool,
     attract_menu: Option<crate::menu::Menu>,
     attract_input: attract::Input,
@@ -2553,6 +2557,7 @@ impl Intro {
             opening: Default::default(),
             backdrop_audio: Default::default(),
             credit_rows: Vec::new(),
+            opening_overlays: Default::default(),
             restart_intro_music: false,
             attract_menu: None,
             attract_input: Default::default(),
@@ -3828,24 +3833,38 @@ impl Intro {
                     );
                     self.frame_target.finish_world(&self.renderer);
                     if self.menu.is_none() && self.assets.opening_logos {
-                        let overlay = self.assets.opening.prepare(&self.renderer, &self.opening)?;
+                        // The overlays only change with the card, its fade alpha,
+                        // the bar height or the renderer's settings: steady frames
+                        // reuse the prepared scenes instead of cloning surfaces and
+                        // uploading buffers and textures every frame.
+                        let generation = self.renderer.settings_generation();
+                        let overlay = self.opening_overlays.sequence.get_or_prepare(
+                            opening::sequence_key(&self.opening, generation),
+                            || self.assets.opening.prepare(&self.renderer, &self.opening),
+                        )?;
                         self.renderer.draw_overlay(
                             &self.frame_target.color_view,
                             &self.frame_target.depth_view,
-                            &overlay,
+                            overlay,
                         );
                         if let Some((row, alpha)) = self.opening.credit_row()
-                            && let Some(overlay) = self.assets.result_text.prepare_credit_rows(
-                                &self.renderer,
-                                &self.credit_rows,
-                                row,
-                                alpha,
-                            )?
+                            && let Some(overlay) = self
+                                .opening_overlays
+                                .credit
+                                .get_or_prepare((row, alpha, generation), || {
+                                    self.assets.result_text.prepare_credit_rows(
+                                        &self.renderer,
+                                        &self.credit_rows,
+                                        row,
+                                        alpha,
+                                    )
+                                })?
+                                .as_ref()
                         {
                             self.renderer.draw_overlay(
                                 &self.frame_target.color_view,
                                 &self.frame_target.depth_view,
-                                &overlay,
+                                overlay,
                             );
                         }
                     }
