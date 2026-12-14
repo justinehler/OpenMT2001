@@ -180,9 +180,6 @@ pub fn clear_profile_saves(app_root: &Path, name: &[u8]) -> Result<(), String> {
                             {
                                 let entry =
                                     entry.map_err(|e| format!("List profile saves: {e}"))?;
-                                if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
-                                    return Err("Unexpected non-file in selected V2 saves".into());
-                                }
                                 let path = entry.path();
                                 if entry.file_name() == ".openmt-write.lock" {
                                     continue;
@@ -195,8 +192,17 @@ pub fn clear_profile_saves(app_root: &Path, name: &[u8]) -> Result<(), String> {
                                         (s.starts_with(".V2-") && s.ends_with(".tmp"))
                                             || s == ".openmt-write.tmp"
                                     });
+                                // Anything else (a `.DS_Store` or `Thumbs.db` a file
+                                // manager left, a folder the player made) is not
+                                // the engine's: it is neither deleted nor a reason
+                                // to keep the profile's real saves.
                                 if !is_save && !is_stage {
-                                    return Err("Unexpected file in selected V2 saves".into());
+                                    continue;
+                                }
+                                // A save-shaped name that is not a plain file (a
+                                // folder, a link) is not removed here.
+                                if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+                                    return Err("Unexpected non-file in selected V2 saves".into());
                                 }
                                 files.push(path);
                             }
@@ -1152,6 +1158,52 @@ mod tests {
         write_target(&alice, &Target::NewName("New".into()), &native(80)).unwrap();
         assert_eq!(list_slots(&alice).unwrap().len(), 1);
         fs::remove_dir_all(app).unwrap();
+    }
+    #[test]
+    fn deleting_a_profile_removes_its_saves_and_ignores_stray_files_a_file_manager_left() {
+        let scratch_app = crate::fixtures::ScratchDirectory::new("PROFILE_STRAYS");
+        let app = scratch_app.0.clone();
+        fs::create_dir_all(&app).unwrap();
+        let alice = selected_profile_root(&app, b"Alice");
+        let saves = alice.join("saves");
+        fs::create_dir_all(&saves).unwrap();
+        let strays = [".DS_Store", "Thumbs.db", "desktop.ini", "notes.txt"];
+        for name in strays {
+            fs::write(saves.join(name), b"not the engine's").unwrap();
+        }
+        fs::create_dir(saves.join("My backups")).unwrap();
+        fs::write(saves.join("My backups/keep.txt"), b"mine").unwrap();
+        fs::write(saves.join("a.sav"), TERMINATOR).unwrap();
+        fs::write(saves.join("B.SAV"), TERMINATOR).unwrap();
+        fs::write(saves.join(".V2-half.tmp"), b"half").unwrap();
+        fs::write(saves.join(".openmt-write.tmp"), b"half").unwrap();
+        fs::write(saves.join(".openmt-write.lock"), b"").unwrap();
+
+        clear_profile_saves(&app, b"Alice").unwrap();
+
+        for gone in ["a.sav", "B.SAV", ".V2-half.tmp", ".openmt-write.tmp"] {
+            assert!(!saves.join(gone).exists(), "{gone} should be deleted");
+        }
+        for kept in strays {
+            assert!(saves.join(kept).is_file(), "{kept} is not ours to delete");
+        }
+        assert!(saves.join("My backups/keep.txt").is_file());
+        assert!(saves.join(".openmt-write.lock").is_file());
+        assert!(list_slots(&alice).unwrap().is_empty());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_save_shaped_link_still_refuses_the_whole_delete_before_removing_anything() {
+        let scratch_app = crate::fixtures::ScratchDirectory::new("PROFILE_LINKS");
+        let app = scratch_app.0.clone();
+        fs::create_dir_all(&app).unwrap();
+        let alice = selected_profile_root(&app, b"Alice");
+        let saves = alice.join("saves");
+        fs::create_dir_all(&saves).unwrap();
+        fs::write(saves.join("a.sav"), TERMINATOR).unwrap();
+        std::os::unix::fs::symlink(&app, saves.join("link.sav")).unwrap();
+        assert!(clear_profile_saves(&app, b"Alice").is_err());
+        assert!(saves.join("a.sav").is_file());
     }
     #[test]
     fn reference_roots_are_rejected_before_creating_files() {

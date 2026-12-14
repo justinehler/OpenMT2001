@@ -276,7 +276,8 @@ impl RenderSettings {
         }
         settings
     }
-    /// Apply a graphics preset while keeping host-local display/HUD/audio preferences.
+    /// Apply a graphics preset while keeping host-local display/HUD/audio and
+    /// camera-feel/frame-pacing preferences.
     pub fn with_preset_preserving_host_prefs(&self, preset: Preset) -> Self {
         let mut next = match preset {
             Preset::Original => Self::original(),
@@ -294,6 +295,9 @@ impl RenderSettings {
         next.sfx_volume = self.sfx_volume;
         next.audio_muted = self.audio_muted;
         next.skip_splash = self.skip_splash;
+        next.camera_speed = self.camera_speed;
+        next.edge_scroll = self.edge_scroll;
+        next.fps_cap = self.fps_cap;
         next
     }
     /// CLI precedence: file, then the selected preset, then overrides in order.
@@ -732,6 +736,57 @@ mod tests {
         assert_eq!(RenderSettings::enhanced().to_ini(), "preset = enhanced\n");
         let settings = RenderSettings::parse("msaa=2\nanisotropy=1\ntexture_overrides=false");
         assert_eq!(settings.to_ini(), "preset = custom\nmsaa = 2\n");
+    }
+    #[test]
+    fn cycling_the_graphics_preset_keeps_camera_feel_frame_pacing_and_other_host_prefs() {
+        let mut chosen = RenderSettings::original();
+        chosen.camera_speed = 140;
+        chosen.edge_scroll = false;
+        chosen.fps_cap = FpsCap::Cap120;
+        chosen.window_size = Some((1600, 900));
+        chosen.window_mode = WindowMode::Borderless;
+        chosen.show_fps_overlay = true;
+        chosen.master_volume = 40;
+        chosen.music_volume = 30;
+        chosen.sfx_volume = 20;
+        chosen.audio_muted = true;
+        chosen.skip_splash = true;
+        // The same walk the Engine Settings preset row takes, both ways.
+        for target in [
+            Preset::Enhanced,
+            Preset::Original,
+            Preset::Custom,
+            Preset::Enhanced,
+        ] {
+            let next = chosen.with_preset_preserving_host_prefs(target);
+            assert_eq!(next.preset, target);
+            assert_eq!(next.camera_speed, 140, "{target}");
+            assert!(!next.edge_scroll, "{target}");
+            assert_eq!(next.fps_cap, FpsCap::Cap120, "{target}");
+            assert_eq!(next.window_size, Some((1600, 900)), "{target}");
+            assert_eq!(next.window_mode, WindowMode::Borderless, "{target}");
+            assert!(next.show_fps_overlay && next.audio_muted && next.skip_splash);
+            assert_eq!(
+                (next.master_volume, next.music_volume, next.sfx_volume),
+                (40, 30, 20)
+            );
+            // They survive the engine.ini round trip as well.
+            let reloaded = RenderSettings::parse(&next.to_ini());
+            assert_eq!(reloaded.camera_speed, 140, "{target}");
+            assert!(!reloaded.edge_scroll, "{target}");
+            assert_eq!(reloaded.fps_cap, FpsCap::Cap120, "{target}");
+            chosen = next;
+        }
+        // The graphics themselves still follow the preset.
+        let original = chosen.with_preset_preserving_host_prefs(Preset::Original);
+        assert_eq!(
+            original.frame_layout,
+            RenderSettings::original().frame_layout
+        );
+        assert!(!original.smooth_animations);
+        let enhanced = chosen.with_preset_preserving_host_prefs(Preset::Enhanced);
+        assert_eq!(enhanced.msaa, RenderSettings::enhanced().msaa);
+        assert!(enhanced.smooth_animations);
     }
     #[test]
     fn smooth_animations_defaults_parse_cli_and_ini_round_trip() {

@@ -158,6 +158,20 @@ pub(crate) fn validate<'a>(
     compatibility: &[u8],
     catalog: &Catalog,
 ) -> Result<(SaveFile<'a>, usize, [u32; 4]), Failure> {
+    let (save, metadata) = validate_save(bytes, compatibility)?;
+    let index = catalog
+        .find(metadata[0])
+        .ok_or(Failure::UnavailableLevel(metadata[0]))?;
+    Ok((save, index, metadata))
+}
+
+/// The part of `validate` that needs only the save and the executable's
+/// compatibility record: the file reads as a save, was made by this game
+/// version, and its engine records (when it has them) are whole.
+pub(crate) fn validate_save<'a>(
+    bytes: &'a [u8],
+    compatibility: &[u8],
+) -> Result<(SaveFile<'a>, [u32; 4]), Failure> {
     let damaged = Failure::Damaged;
     let save = SaveFile::parse(bytes).map_err(damaged)?;
     let header = save
@@ -176,10 +190,7 @@ pub(crate) fn validate<'a>(
             .validate_runtime_section_set()
             .map_err(Failure::Damaged)?;
     }
-    let index = catalog
-        .find(metadata[0])
-        .ok_or(Failure::UnavailableLevel(metadata[0]))?;
-    Ok((save, index, metadata))
+    Ok((save, metadata))
 }
 
 /// A save without the session option section (0x400000) can only come from

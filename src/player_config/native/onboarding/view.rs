@@ -404,24 +404,27 @@ impl Painter<'_> {
             copy::CHOOSE_FOLDER,
             false,
         );
-        let hint = if self.model.drag_over {
-            copy::DROP_ACTIVE
-        } else {
-            copy::DROP_HINT
-        };
-        let hint_w = self.width(hint, 13., false);
-        self.text_centered(
-            CARD_X + CARD_W - PAD - hint_w,
-            button_y + 18.,
-            13.,
-            false,
-            if self.model.drag_over {
-                Palette::GREEN
+        // Where a drop cannot reach the window, no one is asked to try one.
+        if self.model.drops {
+            let hint = if self.model.drag_over {
+                copy::DROP_ACTIVE
             } else {
-                Palette::FAINT
-            },
-            hint,
-        );
+                copy::DROP_HINT
+            };
+            let hint_w = self.width(hint, 13., false);
+            self.text_centered(
+                CARD_X + CARD_W - PAD - hint_w,
+                button_y + 18.,
+                13.,
+                false,
+                if self.model.drag_over {
+                    Palette::GREEN
+                } else {
+                    Palette::FAINT
+                },
+                hint,
+            );
+        }
         y = button_y + 36. + 16.;
         self.line(CARD_X, y, CARD_W);
         y += 1.;
@@ -1117,6 +1120,41 @@ mod tests {
         assert_ne!(card_border(&m), idle);
         let all = texts(&build(&m, &fonts, Pointer::default(), motion()));
         assert!(all.contains(&"Drop it here to use it".to_owned()));
+    }
+
+    #[test]
+    fn the_drop_hint_is_not_shown_where_a_drop_cannot_reach_the_window() {
+        let fonts = Fonts::new();
+        let mut m = model();
+        let all = texts(&build(&m, &fonts, Pointer::default(), motion()));
+        assert!(all.contains(&copy::DROP_HINT.to_owned()));
+        m.drops = false;
+        let all = texts(&build(&m, &fonts, Pointer::default(), motion()));
+        assert!(
+            !all.iter().any(|text| text.contains("drop")),
+            "no drop wording at all: {all:?}"
+        );
+        // The two ways to choose are still there.
+        assert!(all.contains(&copy::CHOOSE_ISO.to_owned()));
+        assert!(all.contains(&copy::CHOOSE_FOLDER.to_owned()));
+    }
+
+    #[test]
+    fn a_chooser_that_cannot_open_gives_a_banner_that_fits_whichever_way_out_it_names() {
+        let fonts = Fonts::new();
+        for drops in [true, false] {
+            let mut m = model();
+            m.drops = drops;
+            m.update(Event::Click(Control::ChooseIso));
+            m.update(Event::PickFailed);
+            let banner = m.banner.clone().expect("a banner");
+            assert_eq!(banner.contains("drop"), drops, "{banner}");
+            let lines = fonts.wrap(&banner, 13., false, CARD_W - 28., 2);
+            assert!(
+                !lines.iter().any(|line| line.ends_with('\u{2026}')),
+                "the whole banner is shown: {lines:?}"
+            );
+        }
     }
 
     #[test]

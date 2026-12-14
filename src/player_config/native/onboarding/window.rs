@@ -33,8 +33,14 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     let proxy = event_loop.create_proxy();
     read_setup_process(proxy.clone());
     let work = worker::spawn(proxy.clone())?;
+    let mut model = Model::new(super::inspect::default_destination());
+    model.drops = drops_reach_window(
+        cfg!(all(unix, not(target_vendor = "apple"))),
+        std::env::var_os("WAYLAND_DISPLAY"),
+        std::env::var_os("WAYLAND_SOCKET"),
+    );
     let mut app = App {
-        model: Model::new(super::inspect::default_destination()),
+        model,
         fonts: Fonts::new(),
         gpu: None,
         frame: Frame::default(),
@@ -53,6 +59,20 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some(error) => Err(error.into()),
         None => Ok(()),
     }
+}
+
+/// Whether a file dropped on this window reaches it. `winit` 0.30 reports
+/// drops on X11, Windows and macOS but not on its native Wayland backend,
+/// which it uses whenever `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` is set (and
+/// not empty) and a backend is not forced; this window never forces one. A
+/// Wayland desktop with XWayland would use X11 only without those variables.
+fn drops_reach_window(
+    desktop_with_wayland_backend: bool,
+    wayland_display: Option<std::ffi::OsString>,
+    wayland_socket: Option<std::ffi::OsString>,
+) -> bool {
+    let set = |value: &Option<std::ffi::OsString>| value.as_ref().is_some_and(|v| !v.is_empty());
+    !(desktop_with_wayland_backend && (set(&wayland_display) || set(&wayland_socket)))
 }
 
 /// What the setup process says arrives as events; when it goes away, the
@@ -121,7 +141,11 @@ impl App {
                     let _ = self.work.send(Work::CheckSpace(path));
                 }
                 Effect::Pick(pick) => self.pick(event_loop, pick),
-                Effect::Send(message) => emit(&message),
+                Effect::Send(message) => {
+                    if !emit(&message) {
+                        self.dispatch(event_loop, Event::SendFailed);
+                    }
+                }
                 Effect::Exit => event_loop.exit(),
             }
         }
@@ -151,8 +175,7 @@ impl App {
                 let _ = proxy.send_event(event);
             });
         if started.is_err() {
-            self.model.picking = false;
-            self.model.banner = Some(copy::PICKER_FAILED.into());
+            self.model.picker_failed();
         }
     }
     fn chosen(&mut self, result: Result<Option<PathBuf>, String>, pick: Pick) -> Event {
@@ -347,6 +370,21 @@ pub(super) fn control_at(
 mod tests {
     use super::super::model::Control;
     use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn drops_are_not_promised_on_a_native_wayland_session() {
+        let set = |value: &str| Some(OsString::from(value));
+        // Wayland socket named: winit picks its Wayland backend, which gets no drops.
+        assert!(!drops_reach_window(true, set("wayland-0"), None));
+        assert!(!drops_reach_window(true, None, set("3")));
+        assert!(!drops_reach_window(true, set("wayland-0"), set("3")));
+        // An empty variable is treated as not set, as winit does.
+        assert!(drops_reach_window(true, set(""), set("")));
+        assert!(drops_reach_window(true, None, None));
+        // X11 (or no Wayland variables), Windows and macOS are unaffected.
+        assert!(drops_reach_window(false, set("wayland-0"), None));
+    }
 
     #[test]
     fn hit_testing_follows_the_screen_density() {

@@ -27,15 +27,20 @@ pub(super) enum Work {
     CheckSpace(PathBuf),
 }
 
-/// Writes one message to the setup process.
-pub(super) fn emit(message: &FromWindow) {
+/// Writes one message to the setup process. `false` when the message could
+/// not be put into words the other side reads, so nothing was sent.
+pub(super) fn emit(message: &FromWindow) -> bool {
     // Tests run inside the test harness, whose output is not a setup process.
     if cfg!(test) {
-        return;
+        return true;
     }
+    let Some(line) = protocol::encode(message) else {
+        return false;
+    };
     let mut out = std::io::stdout().lock();
-    let _ = out.write_all(protocol::encode(message).as_bytes());
+    let _ = out.write_all(line.as_bytes());
     let _ = out.flush();
+    true
 }
 
 const UNREADABLE: &str =

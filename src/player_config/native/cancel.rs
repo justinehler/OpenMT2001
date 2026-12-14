@@ -3,6 +3,9 @@ use super::{
     GamePaths, MessageButtons,
     backend::{Backend, MessageDialog},
 };
+/// How a step that stopped because the person cancelled ends: setup treats an
+/// error that ends with this as a deliberate exit, with nothing saved.
+pub(super) const EXTRACTION_CANCELLED: &str = "Extraction cancelled; configuration unchanged";
 pub(super) fn complete(
     result: Result<Option<GamePaths>, String>,
     backend: &mut impl Backend,

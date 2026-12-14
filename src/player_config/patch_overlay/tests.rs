@@ -97,6 +97,36 @@ fn no_space_cancellation_and_unpublished_drop_leave_no_overlay() {
     assert_eq!(fs::read_dir(data).unwrap().count(), 0);
 }
 #[test]
+fn a_patched_copy_is_marked_the_engines_and_incomplete_until_it_is_kept() {
+    let scratch = crate::fixtures::ScratchDirectory::new("PATCH_OVERLAY");
+    let source = inputs(&scratch.0.join("source"));
+    let patch = patch(&scratch.0);
+    let plan = OverlayPlan::open(&source, &patch).unwrap();
+    let data = scratch.0.join("data");
+    let staged = plan.extract(&data, |_| Ok(u64::MAX), |_| true).unwrap();
+    let copy = staged.paths.assets.clone();
+    let executable = staged.paths.executable.clone();
+    let name = copy.file_name().unwrap().to_str().unwrap();
+    // The marker, the unfinished flag and the generated name together are
+    // what let a later setup clear this folder away; nothing else is.
+    assert!(
+        name.starts_with("patched-") && name.len() == "patched-".len() + 6,
+        "{name}"
+    );
+    let marker = copy.join(crate::player_config::staging::MANAGED_MARKER);
+    assert_eq!(fs::read(&marker).unwrap(), b"");
+    assert!(copy.join(".incomplete").is_file());
+    // Nothing of the source copy's own root is carried over with them.
+    assert!(!copy.join("support.dll").exists());
+    staged.retain();
+    assert!(
+        !copy.join(".incomplete").exists(),
+        "still marked unfinished"
+    );
+    assert!(marker.is_file(), "the engine's marker went with the flag");
+    assert!(executable.is_file());
+}
+#[test]
 fn rejects_traversal_collisions_and_sources_inside_destination() {
     let scratch = crate::fixtures::ScratchDirectory::new("PATCH_OVERLAY");
     let source = inputs(&scratch.0.join("source"));

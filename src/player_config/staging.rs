@@ -6,6 +6,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Written into every game copy the engine makes (`disc-XXXXXX`,
+/// `patched-XXXXXX`). Cleaning up earlier copies removes only a folder that
+/// carries it, never one that merely looks like a copy by its name: a player
+/// can name their own game folder `disc-rip` or `patched-1.4`.
+pub(super) const MANAGED_MARKER: &str = ".openmt2001-managed-copy";
+
 pub(super) struct Directory {
     temporary: Option<tempfile::TempDir>,
     publication: Option<PathBuf>,
