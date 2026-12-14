@@ -1791,17 +1791,14 @@ mod tests {
         for source in [
             "s='x' while 1 do s=s..s end",
             "s='x' t={} i=0 while 1 do s=s..s i=i+1 t[i]=s end",
-            "t={} i=0 while 1 do i=i+1 t[i]=i..'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' end",
+            "p='xxxxxxxxxxxxxxxx' p=p..p p=p..p p=p..p p=p..p t={} i=0 while 1 do i=i+1 t[i]=i..p end",
         ] {
             let mut vm = Runtime::new().unwrap();
             let start = std::time::Instant::now();
             let error = vm
                 .execute("doubling", source.as_bytes(), &mut |_, _| Ok(None))
                 .unwrap_err();
-            assert!(
-                error.contains("memory budget") || error.contains("execution budget"),
-                "{source}: {error}"
-            );
+            assert!(error.contains("memory budget"), "{source}: {error}");
             assert!(
                 start.elapsed() < RUNAWAY_LIMIT * 5,
                 "{source} took {:?}",
