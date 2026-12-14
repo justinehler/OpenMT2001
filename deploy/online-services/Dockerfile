@@ -7,10 +7,19 @@
 FROM rust:1.99-slim-bookworm AS builder
 
 WORKDIR /build
-COPY crates/online-services/Cargo.toml ./Cargo.toml
-COPY crates/online-services/src ./src
+# Cargo.lock belongs to the workspace, so the build needs the workspace
+# manifest and every member's manifest to use it. Only this crate's sources
+# are copied; --locked then builds exactly the dependency versions the
+# repository pins, and fails instead of resolving newer ones.
+COPY Cargo.toml Cargo.lock ./
+COPY crates/frontend/Cargo.toml crates/frontend/Cargo.toml
+COPY crates/game/Cargo.toml crates/game/Cargo.toml
+COPY crates/headless/Cargo.toml crates/headless/Cargo.toml
+COPY crates/online-services/Cargo.toml crates/online-services/Cargo.toml
+COPY crates/online-services/src crates/online-services/src
 
-RUN cargo build --release --bin openmt2001-directory --bin openmt2001-relay
+RUN cargo build --locked --release -p openmt-online-services \
+    --bin openmt2001-directory --bin openmt2001-relay
 
 FROM debian:bookworm-slim AS runtime
 

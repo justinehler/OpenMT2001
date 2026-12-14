@@ -41,6 +41,14 @@ def unchecked_archive(root, target):
     return output
 
 
+def build_environment(**values):
+    """Hide the running CI job's own version and tag ref from version tests."""
+    environment = {name: value for name, value in os.environ.items()
+                   if name not in ("OPENMT_VERSION", "GITHUB_REF")}
+    environment.update(values)
+    return patch.dict(os.environ, environment, clear=True)
+
+
 class PackagingTests(unittest.TestCase):
     def fixture(self, root, windows=False, ffmpeg=True):
         (root / "target/release").mkdir(parents=True)
@@ -129,6 +137,29 @@ class PackagingTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "START HERE.txt"):
                         package.archive(root, target)
                     guide.write_bytes(contents)
+
+    def test_every_licence_path_named_in_the_notices_ships_in_every_package(self):
+        # A reader of THIRD_PARTY_NOTICES.md must find each file it points to in the same download.
+        root = Path(package.__file__).resolve().parents[1]
+        notices = (root / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        references = set(re.findall(r"`((?:licenses|third_party)/[^`\s]+)`", notices))
+        references |= set(re.findall(r"\]\(((?:licenses|third_party)/[^)\s]+)\)", notices))
+        for expected in ("licenses/NotoSans-OFL.txt", "licenses/FFmpeg-LGPL-2.1.txt",
+                         "licenses/ffmpeg/", "third_party/lua4/COPYRIGHT"):
+            self.assertIn(expected, references)
+        for name in package.NOTICE_REFERENCES:
+            self.assertTrue((root / name).is_file(), name)
+        for target in package.TARGETS:
+            required, _ = package.package_files(target)
+            resources = ("OpenMT2001.app/Contents/Resources" if target.startswith("macos-")
+                         else package.package_name(target))
+            for reference in sorted(references):
+                with self.subTest(target=target, reference=reference):
+                    path = f"{resources}/{reference}"
+                    if reference.endswith("/"):
+                        self.assertTrue(any(name.startswith(path) for name in required), path)
+                    else:
+                        self.assertIn(path, required)
 
     def test_start_guide_template_has_no_unresolved_markers(self):
         # A stranger reads this file: no [[TODO]] marker may ship in any archive.
@@ -503,9 +534,52 @@ class PackagingTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         with patch.dict(os.environ, GITHUB_REF="refs/tags/v1.2.3", GITHUB_SHA="a" * 40):
             self.assertEqual(package.identity(root), f"OPENMT_VERSION=1.2.3\nOPENMT_COMMIT={'a' * 40}")
-        with patch.dict(os.environ, GITHUB_REF="refs/tags/v1\nINJECTED=value", GITHUB_SHA="a" * 40):
-            with self.assertRaises(ValueError):
-                package.identity(root)
+        for tag in ("v1\nINJECTED=value", "v1.2.3\nINJECTED=value", "v1.2.3\n", "v", "v1", "v1.2",
+                    "vv1.2.3", "v1.2.3 ", "v1.2.3_4", "v1.2.x", "v\u0661.2.3"):
+            with self.subTest(tag=tag), patch.dict(os.environ, GITHUB_REF="refs/tags/" + tag, GITHUB_SHA="a" * 40):
+                with self.assertRaises(ValueError):
+                    package.identity(root)
+
+    def test_a_tag_ahead_of_the_cargo_version_gives_one_version_to_every_job(self):
+        # v0.1.1 tagged on a commit whose Cargo version is still 0.1.0 must not
+        # split the build: the engine, the checks and the installers all use 0.1.1.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "crates/game").mkdir(parents=True)
+            (root / "crates/game/Cargo.toml").write_text('[package]\nversion = "0.1.0"\n')
+            with build_environment(GITHUB_REF="refs/tags/v0.1.1", GITHUB_SHA="b" * 40):
+                self.assertEqual(package.identity(root), f"OPENMT_VERSION=0.1.1\nOPENMT_COMMIT={'b' * 40}")
+                # A job that never ran `identity` (installer, native packages).
+                self.assertEqual(package.build_version(root), "0.1.1")
+            # The build job after `identity` exported it; also a local build that sets it.
+            with build_environment(OPENMT_VERSION="0.1.1"):
+                self.assertEqual(package.build_version(root), "0.1.1")
+            for ref in ("refs/heads/main", "refs/pull/7/merge", "refs/tags/nightly", ""):
+                with self.subTest(ref=ref), build_environment(GITHUB_REF=ref, GITHUB_SHA="b" * 40):
+                    self.assertEqual(package.build_version(root), "0.1.0")
+                    self.assertEqual(package.identity(root), f"OPENMT_VERSION=0.1.0\nOPENMT_COMMIT={'b' * 40}")
+            with build_environment(GITHUB_REF="refs/tags/v0.2.0-rc.1+build.5"):
+                self.assertEqual(package.build_version(root), "0.2.0-rc.1+build.5")
+                self.assertEqual(package.VERSION.fullmatch(package.build_version(root))[1], "0.2.0")
+            for version in ("1.2", "1.2.3\nINJECTED=value", "latest", " 1.2.3"):
+                with self.subTest(version=version), build_environment(OPENMT_VERSION=version):
+                    with self.assertRaises(ValueError):
+                        package.build_version(root)
+            (root / "crates/game/Cargo.toml").write_text('[package]\nversion = "0.1"\n')
+            with build_environment(), self.assertRaises(ValueError):
+                package.build_version(root)
+
+    def test_the_real_cargo_version_is_a_valid_build_version(self):
+        root = Path(__file__).resolve().parents[1]
+        with build_environment():
+            version = package.build_version(root)
+        self.assertRegex(version, r"\A[0-9]+\.[0-9]+\.[0-9]+")
+        result = subprocess.run([sys.executable, str(Path(package.__file__).resolve()), "version"],
+                                capture_output=True, text=True, cwd=root, check=True,
+                                env={**{name: value for name, value in os.environ.items()
+                                        if name != "OPENMT_VERSION"},
+                                     "GITHUB_REF": "refs/tags/v0.1.1", "PYTHONDONTWRITEBYTECODE": "1"})
+        self.assertEqual(result.stdout, "0.1.1\n")
 
     @unittest.skipUnless(os.name == "posix", "macOS signing uses a POSIX shell")
     def test_macos_signing_shell_syntax(self):

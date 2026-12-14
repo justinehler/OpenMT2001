@@ -58,7 +58,8 @@ START_GUIDE = "START HERE.txt"
 # Preserve the relative destinations referenced by THIRD_PARTY_NOTICES.md.
 NOTICE_REFERENCES = ("third_party/lua4/COPYRIGHT", "third_party/lua4/README.md",
                      "licenses/FFmpeg-LICENSE.md", "licenses/FFmpeg-LGPL-2.1.txt",
-                     "licenses/FFmpeg-SOURCE.txt", "packaging/build-ffmpeg.sh")
+                     "licenses/FFmpeg-SOURCE.txt", "licenses/NotoSans-OFL.txt",
+                     "packaging/build-ffmpeg.sh")
 
 
 def parent_directories(files):
@@ -152,14 +153,42 @@ def check_linux_binaries(game, ffmpeg):
         check_linux_binary(path.read_bytes(), label)
 
 
-def identity(root):
-    version = tomllib.loads((root / "crates/game/Cargo.toml").read_text())["package"]["version"]
+# major.minor.patch with an optional pre-release and build suffix: the one shape
+# the engine, Info.plist, installer and native package versions all accept.
+VERSION = re.compile(r"([0-9]+\.[0-9]+\.[0-9]+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?")
+
+
+def checked_version(version, source):
+    # Environment-file writes must never contain untrusted newlines; fullmatch
+    # with an explicit character set rejects them and every other shape.
+    if not VERSION.fullmatch(version):
+        raise ValueError(f"Invalid build version from {source}: expected major.minor.patch "
+                         "with an optional -prerelease or +build suffix")
+    return version
+
+
+def release_version(root):
+    """A v* tag names the version; every other build uses the game's Cargo version."""
     ref = os.environ.get("GITHUB_REF", "")
     if ref.startswith("refs/tags/v"):
-        version = ref.removeprefix("refs/tags/v")
-    # Environment-file writes must never contain untrusted newlines.
-    if not version or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.+-_" for c in version):
-        raise ValueError("Invalid build version")
+        return checked_version(ref.removeprefix("refs/tags/v"), "the release tag")
+    cargo = tomllib.loads((root / "crates/game/Cargo.toml").read_text(encoding="utf-8"))
+    return checked_version(cargo["package"]["version"], "crates/game/Cargo.toml")
+
+
+def build_version(root):
+    """The version the engine embeds, for every check and package of the same build.
+
+    The build job exports OPENMT_VERSION from `identity`. Jobs that never ran
+    it get the same answer from the tag or Cargo, so a `v0.1.1` tag on a 0.1.0
+    Cargo version gives 0.1.1 to the engine, installers and their checks alike.
+    """
+    version = os.environ.get("OPENMT_VERSION")
+    return checked_version(version, "OPENMT_VERSION") if version else release_version(root)
+
+
+def identity(root):
+    version = release_version(root)
     commit = os.environ["GITHUB_SHA"]
     if len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit):
         raise ValueError("Expected the full build commit SHA")
@@ -527,6 +556,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("identity")
+    commands.add_parser("version", help="print the version this build embeds")
     for name in ("stage", "archive"):
         command = commands.add_parser(name)
         command.add_argument("--target", choices=TARGETS, required=True)
@@ -546,6 +576,8 @@ def main():
     root = Path.cwd()
     if args.command == "identity":
         print(identity(root))
+    elif args.command == "version":
+        print(build_version(root))
     elif args.command == "stage":
         stage(root, args.target)
     elif args.command == "archive":

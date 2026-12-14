@@ -2,8 +2,8 @@
 
 OpenMT2001 includes an opt-in, self-hostable **Public Server Directory** (`openmt2001-directory`) and **Zero-Port-Forwarding Room-Code TCP Relay** (`openmt2001-relay`).
 
-> **Opt-in and disabled in public releases:**
-> All engine client integration lives behind the `online-services` Cargo feature, which is **OFF by default** and **never enabled in public release or nightly alpha builds**. No production or hosted server URLs are hardcoded anywhere in the codebase. To use these services, build with `--features online-services` and supply explicit `--directory-url` and `--relay-url` endpoints.
+> **Opt-in, and not yet connected to the game:**
+> The two servers below are complete and self-hostable. The engine side is a client **library** only ([Engine client library](#engine-client-library)): the `game` executable and the dedicated server have no `--directory-url` or `--relay-url` flag, and no in-game screen lists or joins lobbies through these services yet. The library lives behind the `online-services` Cargo feature of the `openmt2001` crate, which is **OFF by default** and **never enabled in public release or nightly alpha builds**. No production or hosted server URLs are hardcoded anywhere in the codebase.
 
 ## Architecture
 
@@ -51,6 +51,17 @@ A lightweight TCP relay using the **host-accept-channel** model so OpenMT2001's 
 
 Each client gets a standard `TcpStream` on both host and client sides — 100% transparent to `OpenMT2001`'s `network::transport` and `network::codec` wire framing.
 
+### Engine client library
+
+`src/network/online/` is compiled only with `--features online-services`. It is what a future game or dedicated-server integration would call; today only its own tests use it.
+
+| Item | Purpose |
+| --- | --- |
+| `DirectoryClient` | `healthz`, `register_or_heartbeat`, `list_lobbies` and `deregister` against a directory URL |
+| `RelayHost`, `relay_join` | Create a room and accept paired streams as a host; join a room by code as a client |
+| `RelayHostForwarder`, `RelayClientProxy` | Bridge relay streams to and from a local TCP address, so the existing lobby transport is unchanged |
+| `OnlineConfig::from_args` | Parses `--directory-url <URL>` and `--relay-url <HOST:PORT>` from an argument list. No executable passes its arguments to it yet |
+
 ## Running Locally
 
 Start both services on loopback:
@@ -63,8 +74,8 @@ cargo run -p openmt-online-services --bin openmt2001-relay -- --bind 127.0.0.1:2
 Run the server unit tests and feature-gated end-to-end engine tests:
 
 ```bash
-cargo test -p openmt-online-services
-cargo test --lib --features online-services network::online
+cargo test --locked -p openmt-online-services
+cargo test --locked -p openmt2001 --lib --features online-services network::online
 ```
 
 Verify public/default builds compile with `online-services` completely disabled:
@@ -76,7 +87,7 @@ cargo test --lib
 
 ## Self-Hosting with Docker Compose
 
-Build and run both services from the repository root:
+Build and run both services from the repository root. The image is built with `--locked` from the repository's `Cargo.lock`, so it uses the same dependency versions as every other build:
 
 ```bash
 docker compose -f deploy/online-services/docker-compose.yml up --build -d

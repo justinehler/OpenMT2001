@@ -1693,6 +1693,9 @@ mod tests {
         let example = include_str!("../../deploy/server/server.example.toml");
         let parsed_example = ServerConfig::parse_toml(example).unwrap();
         assert_eq!(parsed_example, default_cfg);
+        // The shipped example is the generated default, comments included, so a
+        // comment cannot describe behavior the server no longer has.
+        assert_eq!(example.replace("\r\n", "\n"), rendered);
     }
 
     #[test]

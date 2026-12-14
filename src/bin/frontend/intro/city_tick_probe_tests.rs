@@ -1,6 +1,6 @@
 //! Timing probe for the per-frame work a running city repeats on every logic
 //! tick (relight, water/cloud update, vertex upload). Prints, does not assert.
-//! Run: remote-check test --release --lib city_tick_probe -- --ignored --nocapture
+//! Run: cargo test --release -p openmt-game --features native --bin game city_tick_probe -- --ignored --nocapture
 use super::*;
 use std::time::{Duration, Instant};
 

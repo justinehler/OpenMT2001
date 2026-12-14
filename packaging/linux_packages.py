@@ -12,9 +12,17 @@ MAINTAINER = "OpenMT2001 contributors <noreply@users.noreply.github.com>"
 DEB_DEPENDS = "libc6 (>= 2.35), libgcc-s1, libasound2t64 | libasound2, libxkbcommon0"
 DEB_RECOMMENDS = ("libvulkan1, mesa-vulkan-drivers, libx11-6, libxcursor1, libxi6, "
                   "libwayland-client0, zenity, libxkbcommon-x11-0, libxcb1, libegl1, libdbus-1-3")
-RPM_REQUIRES = "glibc >= 2.35, libgcc, alsa-lib, libxkbcommon"
-RPM_RECOMMENDS = ("vulkan-loader, mesa-vulkan-drivers, libX11, libXcursor, libXi, "
-                  "libwayland-client, zenity, libxkbcommon-x11, libxcb, libglvnd-egl, dbus-libs")
+# Fedora and openSUSE name their library packages differently (alsa-lib and
+# libasound2, libgcc and libgcc_s1), but both provide the same shared-library
+# capabilities, so every library is named by its soname. Only glibc and zenity
+# have one package name on both; mesa-vulkan-drivers is Fedora's name and an
+# unknown recommendation is skipped elsewhere.
+RPM_REQUIRES = ("glibc >= 2.35, libgcc_s.so.1()(64bit), libasound.so.2()(64bit), "
+                "libxkbcommon.so.0()(64bit)")
+RPM_RECOMMENDS = ("libvulkan.so.1()(64bit), mesa-vulkan-drivers, libX11.so.6()(64bit), "
+                  "libXcursor.so.1()(64bit), libXi.so.6()(64bit), libwayland-client.so.0()(64bit), "
+                  "zenity, libxkbcommon-x11.so.0()(64bit), libxcb.so.1()(64bit), "
+                  "libEGL.so.1()(64bit), libdbus-1.so.3()(64bit)")
 BIN_LINK = "../lib/openmt2001/openmt2001"
 DESKTOP = """[Desktop Entry]
 Type=Application
@@ -36,6 +44,14 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || :
 fi
 """
+
+
+def rpm_capabilities(dependencies):
+    return {part.strip() for part in dependencies.split(",")}
+
+
+# Package names that exist on Fedora but not on openSUSE.
+FEDORA_ONLY_NAMES = frozenset({"alsa-lib", "libgcc", "libxkbcommon"})
 
 
 def staged_files():
@@ -132,8 +148,12 @@ def inspect_rpm(path):
         name, mode, user, group, link = parts
         entries.append((name, int(mode), user, group, link))
     files = validate_entries(entries)
-    requires = subprocess.check_output(["rpm", "-qp", "--requires", str(path)], text=True)
-    if not {"alsa-lib", "libxkbcommon", "libgcc", "glibc >= 2.35"}.issubset(requires.splitlines()):
-        raise ValueError("Missing RPM runtime requirements")
+    requires = {line.strip() for line in subprocess.check_output(
+        ["rpm", "-qp", "--requires", str(path)], text=True).splitlines()}
+    if missing := rpm_capabilities(RPM_REQUIRES) - requires:
+        raise ValueError(f"Missing RPM runtime requirements: {sorted(missing)}")
+    # A distribution's own package name would make the RPM uninstallable elsewhere.
+    if foreign := requires & FEDORA_ONLY_NAMES:
+        raise ValueError(f"RPM requires distribution-specific package names: {sorted(foreign)}")
     print(f"{Path(path).name}: x86_64, {len(files)} installed files, root:root")
     return files

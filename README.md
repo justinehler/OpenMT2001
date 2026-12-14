@@ -2,7 +2,7 @@
 
 <p align="center"><em>An open-source engine for playing your copy of Monopoly Tycoon (2001) on modern Windows, Linux, and Apple Silicon Macs.</em></p>
 
-OpenMT2001 is a clean-room, MIT-licensed reimplementation of the 2001 city-building game *Monopoly Tycoon*. Buy blocks, build businesses, set prices, and outmaneuver rival tycoons at native widescreen resolutions and high frame rates.
+OpenMT2001 is an independent, MIT-licensed reimplementation of the 2001 city-building game *Monopoly Tycoon*. Buy blocks, build businesses, set prices, and outmaneuver rival tycoons at native widescreen resolutions and high frame rates.
 
 **Early alpha:** Things will break. If you run into a bug, [let us know](#report-a-bug).
 

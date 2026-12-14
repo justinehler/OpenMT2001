@@ -120,28 +120,28 @@ Export textures and generate `manifest.txt` (mapping each SHA-256 key to its sou
 
 ```bash
 # Dump 1x originals + manifest.txt for hand-painting
-cargo run --release --bin openmt-texture-upscale -- \
+cargo run --locked --release --features texture-upscale --bin openmt-texture-upscale -- \
   --assets /path/to/assets \
   --scene-root /path/to/scene \
   --executable /path/to/mc.exe \
   --dump
 
 # 2x MMPX pixel-art upscale (default)
-cargo run --release --bin openmt-texture-upscale -- \
+cargo run --locked --release --features texture-upscale --bin openmt-texture-upscale -- \
   --assets /path/to/assets \
   --scene-root /path/to/scene \
   --executable /path/to/mc.exe \
   --scaler mmpx
 
 # 2x or 4x Lanczos upscale
-cargo run --release --bin openmt-texture-upscale -- \
+cargo run --locked --release --features texture-upscale --bin openmt-texture-upscale -- \
   --assets /path/to/assets \
   --scene-root /path/to/scene \
   --executable /path/to/mc.exe \
   --scaler lanczos --factor 2
 
 # External local upscaler (no model weights are bundled or downloaded)
-cargo run --release --bin openmt-texture-upscale -- \
+cargo run --locked --release --features texture-upscale --bin openmt-texture-upscale -- \
   --assets /path/to/assets \
   --scene-root /path/to/scene \
   --executable /path/to/mc.exe \

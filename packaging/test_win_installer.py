@@ -125,6 +125,10 @@ class WindowsInstallerTests(unittest.TestCase):
         for directive in ("PrivilegesRequired=lowest", "PrivilegesRequiredOverridesAllowed=dialog",
                           "DefaultDirName={code:DefaultInstallDir}", "AppVersion={#AppVersion}",
                           "VersionInfoTextVersion={#AppVersion} (commit {#AppCommit})",
+                          "VersionInfoProductTextVersion={#AppVersion} (commit {#AppCommit})",
+                          # Binary version resources take numbers only; a tag's suffix stays in the text.
+                          "VersionInfoVersion={#AppNumericVersion}",
+                          "VersionInfoProductVersion={#AppNumericVersion}",
                           "SetupIconFile=OpenMT2001.ico", "UninstallDisplayIcon={app}\\OpenMT2001.ico",
                           "CloseApplications=yes", "OutputBaseFilename=openmt2001-windows-x86_64-setup"):
             self.assertIn(directive, script)

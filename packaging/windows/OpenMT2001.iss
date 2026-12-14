@@ -4,7 +4,10 @@
   #error PackageDir must name the extracted portable package
 #endif
 #ifndef AppVersion
-  #error AppVersion must come from crates/game/Cargo.toml
+  #error AppVersion must be the version the packaged engine reports
+#endif
+#ifndef AppNumericVersion
+  #error AppNumericVersion must be the major.minor.patch part of AppVersion
 #endif
 #ifndef AppCommit
   #error AppCommit must contain the full packaged commit
@@ -18,10 +21,10 @@ AppVerName=OpenMT2001 {#AppVersion} (commit {#AppCommit})
 AppPublisher=OpenMT2001 contributors
 AppPublisherURL=https://github.com/justinehler/OpenMT2001
 AppSupportURL=https://github.com/justinehler/OpenMT2001/issues
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#AppNumericVersion}
 VersionInfoTextVersion={#AppVersion} (commit {#AppCommit})
 VersionInfoProductName=OpenMT2001
-VersionInfoProductVersion={#AppVersion}
+VersionInfoProductVersion={#AppNumericVersion}
 VersionInfoProductTextVersion={#AppVersion} (commit {#AppCommit})
 VersionInfoCompany=OpenMT2001 contributors
 VersionInfoDescription=OpenMT2001 Setup
