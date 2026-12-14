@@ -145,6 +145,38 @@ impl Synchronization {
         }
         Ok(())
     }
+    /// Apply one ingress frame. A frame whose sender row is not its own
+    /// connection's is the sending peer's fault, never the simulation's: it is
+    /// reported as `Admitted::Violation` without touching any state.
+    fn admit(
+        &mut self,
+        owner: &super::Owner,
+        ingress: Ingress,
+        pause: &mut crate::pause::State,
+        tasks: &mut [crate::timers::Task],
+    ) -> std::result::Result<Admitted, String> {
+        let slot = match &ingress.message {
+            Message::Barrier { sender, .. } => *sender,
+            Message::StateSample(sample) => sample.sender,
+            _ => return Err(Error::Tag.to_string()),
+        };
+        match self.sender(owner, &ingress, slot) {
+            Ok(()) => (),
+            Err(Error::Peer) => return Ok(Admitted::Violation),
+            Err(error) => return Err(error.to_string()),
+        }
+        match ingress.message {
+            Message::Barrier { sender, complete } => self
+                .barrier
+                .receive(self.host, sender, complete, pause, tasks)
+                .map(Admitted::Applied),
+            Message::StateSample(sample) if self.host => {
+                self.samples.compare(sample);
+                Ok(Admitted::Applied(false))
+            }
+            _ => Ok(Admitted::Violation),
+        }
+    }
     pub fn receive(
         &mut self,
         owner: &super::Owner,
@@ -152,22 +184,9 @@ impl Synchronization {
         pause: &mut crate::pause::State,
         tasks: &mut [crate::timers::Task],
     ) -> std::result::Result<bool, String> {
-        let slot = match &ingress.message {
-            Message::Barrier { sender, .. } => *sender,
-            Message::StateSample(sample) => sample.sender,
-            _ => return Err(Error::Tag.to_string()),
-        };
-        self.sender(owner, &ingress, slot)
-            .map_err(|e| e.to_string())?;
-        match ingress.message {
-            Message::Barrier { sender, complete } => self
-                .barrier
-                .receive(self.host, sender, complete, pause, tasks),
-            Message::StateSample(sample) if self.host => {
-                self.samples.compare(sample);
-                Ok(false)
-            }
-            _ => Err(Error::Peer.to_string()),
+        match self.admit(owner, ingress, pause, tasks)? {
+            Admitted::Applied(closed) => Ok(closed),
+            Admitted::Violation => Err(Error::Peer.to_string()),
         }
     }
     #[cfg(feature = "lua4")]
@@ -203,8 +222,16 @@ impl Synchronization {
         }
         let mut closed = false;
         while let Some(ingress) = worker.poll_synchronization() {
-            if !self.spectator {
-                closed |= self.receive(worker.gameplay_owner(), ingress, pause, tasks)?;
+            if self.spectator {
+                continue;
+            }
+            let connection = ingress.connection;
+            match self.admit(worker.gameplay_owner(), ingress, pause, tasks)? {
+                Admitted::Applied(done) => closed |= done,
+                // The host keeps simulating: only the offending peer's link
+                // ends, as for a malformed command (see the command ingress).
+                Admitted::Violation if self.host => worker.reject_connection(connection)?,
+                Admitted::Violation => return Err(Error::Peer.to_string()),
             }
         }
         if self.spectator {
@@ -236,6 +263,14 @@ impl Synchronization {
         )?;
         Ok(closed)
     }
+}
+
+/// What one received synchronization frame amounted to.
+enum Admitted {
+    /// Applied; true once a barrier closed and activity time must sync.
+    Applied(bool),
+    /// The sender is not who the frame says: a protocol violation by that peer.
+    Violation,
 }
 
 #[derive(Default)]

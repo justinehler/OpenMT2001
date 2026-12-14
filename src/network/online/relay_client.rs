@@ -2,8 +2,8 @@
 //! transparent loopback bridges for `network::transport::Owner`).
 
 use openmt_online_services::protocol::{
-    HOST_TOKEN_LEN, RelayErrorCode, RelayFrame, normalize_room_code, read_relay_frame,
-    write_relay_frame,
+    HOST_TOKEN_LEN, RelayErrorCode, RelayFrame, RelayFrameReader, normalize_room_code,
+    read_relay_frame, write_relay_frame,
 };
 use openmt_online_services::relay::splice_bidirectional;
 use std::fmt;
@@ -54,6 +54,8 @@ pub struct RelayHost {
     room_code: String,
     host_token: [u8; HOST_TOKEN_LEN],
     control: TcpStream,
+    /// Keeps a control frame that arrived in pieces across short poll timeouts.
+    control_reader: RelayFrameReader,
     io_timeout: Duration,
 }
 
@@ -86,6 +88,7 @@ impl RelayHost {
                     room_code,
                     host_token,
                     control,
+                    control_reader: RelayFrameReader::new(),
                     io_timeout: timeout,
                 })
             }
@@ -114,43 +117,39 @@ impl RelayHost {
     /// Wait for the next joining client and return a standard `TcpStream` spliced to that client.
     pub fn accept_stream(&mut self) -> Result<TcpStream, RelayError> {
         self.control.set_read_timeout(None)?;
-        let pair_id = match read_relay_frame(&mut self.control)? {
-            RelayFrame::IncomingPeer { pair_id } => pair_id,
-            RelayFrame::Error { code } => return Err(RelayError::Rejected(code)),
-            _ => {
-                return Err(RelayError::Protocol(
-                    "unexpected frame on host control stream",
-                ));
+        loop {
+            if let Some(pair_id) = self.next_incoming_peer()? {
+                return self.open_peer_stream(pair_id);
             }
-        };
-        self.open_peer_stream(pair_id)
+        }
     }
 
     /// Wait up to `timeout` for a joining client; returns `Ok(None)` if no peer arrived in time.
+    ///
+    /// A control frame that arrives in pieces is kept for the next call, so a
+    /// short `timeout` never loses the relay's framing.
     pub fn accept_stream_timeout(
         &mut self,
         timeout: Duration,
     ) -> Result<Option<TcpStream>, RelayError> {
         self.control.set_read_timeout(Some(timeout))?;
-        let pair_id = match read_relay_frame(&mut self.control) {
-            Ok(RelayFrame::IncomingPeer { pair_id }) => pair_id,
-            Ok(RelayFrame::Error { code }) => return Err(RelayError::Rejected(code)),
-            Ok(_) => {
-                return Err(RelayError::Protocol(
-                    "unexpected frame on host control stream",
-                ));
-            }
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                return Ok(None);
-            }
-            Err(err) => return Err(RelayError::Io(err)),
-        };
-        self.open_peer_stream(pair_id).map(Some)
+        match self.next_incoming_peer()? {
+            Some(pair_id) => self.open_peer_stream(pair_id).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Read the control stream once: the pair id of the next incoming peer, or
+    /// `None` if the read timed out first.
+    fn next_incoming_peer(&mut self) -> Result<Option<u64>, RelayError> {
+        match self.control_reader.read(&mut self.control)? {
+            Some(RelayFrame::IncomingPeer { pair_id }) => Ok(Some(pair_id)),
+            Some(RelayFrame::Error { code }) => Err(RelayError::Rejected(code)),
+            Some(_) => Err(RelayError::Protocol(
+                "unexpected frame on host control stream",
+            )),
+            None => Ok(None),
+        }
     }
 
     fn open_peer_stream(&self, pair_id: u64) -> Result<TcpStream, RelayError> {
@@ -325,5 +324,74 @@ impl Drop for RelayClientProxy {
         if let Some(handle) = self.join.take() {
             drop(handle);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openmt_online_services::protocol::encode_relay_frame;
+    use std::io::Write;
+    use std::time::Instant;
+
+    /// A relay that sends its control frame a byte at a time, slower than the
+    /// host's poll timeout, as a congested or distant link may.
+    #[test]
+    fn a_control_frame_split_across_poll_timeouts_still_opens_the_peer_stream() {
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let relay_addr = listener.local_addr().unwrap();
+        let token = [7u8; HOST_TOKEN_LEN];
+        let relay = thread::spawn(move || {
+            let (mut control, _) = listener.accept().unwrap();
+            control.set_nodelay(true).unwrap();
+            assert_eq!(
+                read_relay_frame(&mut control).unwrap(),
+                RelayFrame::CreateRoom { max_peers: 0 }
+            );
+            write_relay_frame(
+                &mut control,
+                &RelayFrame::RoomCreated {
+                    room_code: "ABCD-23".to_owned(),
+                    host_token: token,
+                },
+            )
+            .unwrap();
+            for byte in encode_relay_frame(&RelayFrame::IncomingPeer {
+                pair_id: 0x0A0B_0C0D,
+            })
+            .unwrap()
+            {
+                control.write_all(&[byte]).unwrap();
+                control.flush().unwrap();
+                thread::sleep(Duration::from_millis(30));
+            }
+            let (mut data, _) = listener.accept().unwrap();
+            assert_eq!(
+                read_relay_frame(&mut data).unwrap(),
+                RelayFrame::AcceptPeer {
+                    pair_id: 0x0A0B_0C0D,
+                    host_token: token,
+                }
+            );
+            write_relay_frame(&mut data, &RelayFrame::Paired).unwrap();
+            (control, data)
+        });
+
+        let mut host = RelayHost::create_room(relay_addr).unwrap();
+        let started = Instant::now();
+        let mut polls = 0u32;
+        let stream = loop {
+            match host
+                .accept_stream_timeout(Duration::from_millis(5))
+                .unwrap()
+            {
+                Some(stream) => break stream,
+                None => polls += 1,
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "never arrived");
+        };
+        assert!(polls > 3, "the frame was never split across polls");
+        drop(stream);
+        drop(relay.join().unwrap());
     }
 }

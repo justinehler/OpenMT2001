@@ -743,6 +743,10 @@ pub struct Adapter {
     /// pending flags still await release (`release_dropped`).
     dropped: std::collections::VecDeque<Request>,
 }
+/// How long a production host holds a disconnected player's seat before
+/// eliminating them, so they can reconnect mid-match: 60 seconds of 25 Hz
+/// logic ticks.
+pub const RECONNECT_GRACE_TICKS: u32 = 25 * 60;
 /// Retain both commit identities and the publication cursor across errors.
 /// A locally enqueued command must only be published again, never enqueued twice.
 #[cfg(feature = "lua4")]
@@ -866,6 +870,12 @@ impl Adapter {
     /// they can reconnect mid-match. Zero eliminates immediately (default).
     pub fn set_reconnect_grace_ticks(&mut self, ticks: u32) {
         self.reconnect_grace_ticks = ticks;
+    }
+    /// Hold a lost player's seat for [`RECONNECT_GRACE_TICKS`], which every
+    /// production host does: without it a player who loses their connection is
+    /// eliminated on the very next maintenance pass, before Reconnect can work.
+    pub fn hold_seats_for_reconnect(&mut self) {
+        self.set_reconnect_grace_ticks(RECONNECT_GRACE_TICKS);
     }
     /// True while a reconnecting player or spectator is waiting for a snapshot
     /// at the current clean tick boundary.

@@ -464,7 +464,11 @@ fn mid_game_reconnect_resumes_lockstep_with_zero_desyncs() {
     let cb = client.bind_world(2).unwrap();
     let owners = vec![Some(0), Some(client_slot)];
     let mut host_adapter = Adapter::new(hb, true, 0, owners.clone()).unwrap();
-    host_adapter.set_reconnect_grace_ticks(500);
+    // The grace every production host holds a lost seat for: this match runs
+    // well inside it, so the lost player's seat is still theirs on return.
+    host_adapter.hold_seats_for_reconnect();
+    assert_eq!(host_adapter.reconnect_grace_ticks, RECONNECT_GRACE_TICKS);
+    assert_eq!(RECONNECT_GRACE_TICKS, 25 * 60);
     let mut host_sync = Synchronization::new(hb, true, 0, owners.clone()).unwrap();
     let mut client_adapter = Adapter::new(cb, false, client_slot, owners.clone()).unwrap();
     let mut client_sync = Synchronization::new(cb, false, client_slot, owners).unwrap();
@@ -769,9 +773,15 @@ fn reconnect_rejects_occupied_slot_wrong_token_wrong_name_eliminated_seat_and_en
     let hb = host.bind_world(1).unwrap();
     let _cb = client.bind_world(2).unwrap();
 
-    // 1. Occupied slot: valid credentials while Player 1 is STILL connected -> SlotOccupied.
+    // 1. Occupied slot: valid and wrong tokens get the very same answer while
+    // Player 1 is STILL connected, so a stranger cannot tell which was right.
     let dup = Handle::open_isolated(Open::Reconnect(creds.clone()), None).unwrap();
-    assert_eq!(wait_rejected(&dup), RejectReason::SlotOccupied);
+    assert_eq!(wait_rejected(&dup), RejectReason::InvalidToken);
+    drop(dup);
+    let mut wrong_while_occupied = creds.clone();
+    wrong_while_occupied.token[7] ^= 0x40;
+    let dup = Handle::open_isolated(Open::Reconnect(wrong_while_occupied), None).unwrap();
+    assert_eq!(wait_rejected(&dup), RejectReason::InvalidToken);
     drop(dup);
     // Active client and host remain healthy and connected.
     host.validate_binding(hb).unwrap();
@@ -815,6 +825,30 @@ fn reconnect_rejects_occupied_slot_wrong_token_wrong_name_eliminated_seat_and_en
     let attempt = Handle::open_isolated(Open::Reconnect(creds), None).unwrap();
     assert_eq!(wait_rejected(&attempt), RejectReason::MatchEnded);
     drop(attempt);
+}
+
+/// Failed reconnect attempts from one address against one seat run out, after
+/// which even the right token is turned away from that address.
+#[test]
+fn repeated_failed_reconnects_from_one_address_are_turned_away_per_seat() {
+    let (host, _address, _frozen_lobby, client, client_slot, creds) = start_two_human_session();
+    let hb = host.bind_world(1).unwrap();
+    let _cb = client.bind_world(2).unwrap();
+    drop(client);
+    until("host observes disconnect", || {
+        host.gameplay_owner().connections_ended(hb).unwrap()
+    });
+    // The right token still works while the budget lasts (spend it all below).
+    let mut wrong = creds.clone();
+    wrong.token[0] ^= 0xff;
+    for _ in 0..6 {
+        let attempt = Handle::open_isolated(Open::Reconnect(wrong.clone()), None).unwrap();
+        assert_eq!(wait_rejected(&attempt), RejectReason::InvalidToken);
+    }
+    let attempt = Handle::open_isolated(Open::Reconnect(creds), None).unwrap();
+    assert_eq!(wait_rejected(&attempt), RejectReason::InvalidToken);
+    assert!(client_slot > 0);
+    host.validate_binding(hb).unwrap();
 }
 
 #[test]
@@ -1663,5 +1697,75 @@ fn hashed_password_handshake_loopback_players_spectators_and_reconnect() {
     drop(reconnected);
     drop(mid_good_spec);
     drop(spec_lobby);
+    drop(host);
+}
+
+/// The production host's grace, run through the 5 Hz maintenance passes a real
+/// host makes while a player is away: the seat must still be theirs at the end
+/// of the grace minus one tick, and only then become due for elimination.
+#[test]
+fn a_lost_seat_survives_maintenance_passes_for_the_production_grace_and_then_goes() {
+    let bytes = image_bytes();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+
+    let (host, _address, _frozen, client, client_slot, _creds) = start_two_human_session();
+    let hb = host.bind_world(1).unwrap();
+    let _cb = client.bind_world(2).unwrap();
+    let mut adapter = Adapter::new(hb, true, 0, vec![Some(0), Some(client_slot)]).unwrap();
+    adapter.hold_seats_for_reconnect();
+    let mut session = TestSession::new(&image, &board);
+
+    const LOST_AT: u32 = 100;
+    drop(client);
+    until("host observes the player's connection end", || {
+        adapter
+            .pump(
+                &host,
+                LOST_AT,
+                &mut session.queue,
+                &mut session.world.city.categories,
+                Targets::default(),
+                &mut session.world.city.pause,
+                &mut session.tasks,
+            )
+            .unwrap();
+        adapter.connection_ended(1)
+    });
+
+    let mut maintenance_passes = 0;
+    for tick in (LOST_AT..LOST_AT + RECONNECT_GRACE_TICKS).step_by(5) {
+        adapter
+            .pump(
+                &host,
+                tick,
+                &mut session.queue,
+                &mut session.world.city.categories,
+                Targets::default(),
+                &mut session.world.city.pause,
+                &mut session.tasks,
+            )
+            .unwrap();
+        adapter
+            .remove_departed(
+                &host,
+                &session.roster.manager.players,
+                &mut session.queue,
+                &mut session.world.city.categories,
+                tick,
+            )
+            .unwrap();
+        maintenance_passes += 1;
+        assert_eq!(
+            session.roster.manager.players[1].bytes[0x10], 1,
+            "the seat was given up at tick {tick}"
+        );
+        assert!(!adapter.has_due_departures(tick), "tick {tick}");
+        assert!(adapter.pending_departure.is_none(), "tick {tick}");
+    }
+    assert!(maintenance_passes >= 300, "{maintenance_passes}");
+    assert_eq!(adapter.departed_tick[1], Some(LOST_AT));
+    // Out of grace, the seat is due for the ordinary elimination.
+    assert!(adapter.has_due_departures(LOST_AT + RECONNECT_GRACE_TICKS));
     drop(host);
 }

@@ -347,8 +347,17 @@ const KIND_INCOMING_PEER: u8 = 129;
 const KIND_PAIRED: u8 = 130;
 const KIND_ERROR: u8 = 131;
 
-/// Write one bounded relay control frame to `writer`.
+/// Write one bounded relay control frame to `writer` in a single write, so a
+/// reader polling with short timeouts never sees a header without its payload
+/// for longer than one segment.
 pub fn write_relay_frame(writer: &mut impl Write, frame: &RelayFrame) -> io::Result<()> {
+    let bytes = encode_relay_frame(frame)?;
+    writer.write_all(&bytes)?;
+    writer.flush()
+}
+
+/// Encode one bounded relay control frame, header and payload together.
+pub fn encode_relay_frame(frame: &RelayFrame) -> io::Result<Vec<u8>> {
     let mut payload = Vec::with_capacity(32);
     let kind = match frame {
         RelayFrame::CreateRoom { max_peers } => {
@@ -401,23 +410,17 @@ pub fn write_relay_frame(writer: &mut impl Write, frame: &RelayFrame) -> io::Res
 
     let len = u16::try_from(payload.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "relay frame too large"))?;
-    let mut header = [0u8; RELAY_HEADER_LEN];
-    header[..4].copy_from_slice(RELAY_MAGIC);
-    header[4] = RELAY_VERSION;
-    header[5] = kind;
-    header[6..8].copy_from_slice(&len.to_be_bytes());
-
-    writer.write_all(&header)?;
-    if !payload.is_empty() {
-        writer.write_all(&payload)?;
-    }
-    writer.flush()
+    let mut bytes = Vec::with_capacity(RELAY_HEADER_LEN + payload.len());
+    bytes.extend_from_slice(RELAY_MAGIC);
+    bytes.push(RELAY_VERSION);
+    bytes.push(kind);
+    bytes.extend_from_slice(&len.to_be_bytes());
+    bytes.extend_from_slice(&payload);
+    Ok(bytes)
 }
 
-/// Read one bounded relay control frame from `reader`.
-pub fn read_relay_frame(reader: &mut impl Read) -> io::Result<RelayFrame> {
-    let mut header = [0u8; RELAY_HEADER_LEN];
-    reader.read_exact(&mut header)?;
+/// Check a relay header and return its frame kind and payload length.
+fn parse_relay_header(header: &[u8; RELAY_HEADER_LEN]) -> io::Result<(u8, usize)> {
     if &header[..4] != RELAY_MAGIC {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -430,7 +433,6 @@ pub fn read_relay_frame(reader: &mut impl Read) -> io::Result<RelayFrame> {
             "unsupported relay protocol version",
         ));
     }
-    let kind = header[5];
     let payload_len = u16::from_be_bytes([header[6], header[7]]) as usize;
     if payload_len > RELAY_MAX_PAYLOAD {
         return Err(io::Error::new(
@@ -438,11 +440,87 @@ pub fn read_relay_frame(reader: &mut impl Read) -> io::Result<RelayFrame> {
             "relay payload exceeds limit",
         ));
     }
+    Ok((header[5], payload_len))
+}
+
+/// Read one bounded relay control frame from `reader`.
+///
+/// A read timeout in the middle of a frame loses what was already read: use
+/// [`RelayFrameReader`] on a stream that is polled with short timeouts.
+pub fn read_relay_frame(reader: &mut impl Read) -> io::Result<RelayFrame> {
+    let mut header = [0u8; RELAY_HEADER_LEN];
+    reader.read_exact(&mut header)?;
+    let (kind, payload_len) = parse_relay_header(&header)?;
     let mut payload = vec![0u8; payload_len];
     if payload_len > 0 {
         reader.read_exact(&mut payload)?;
     }
+    decode_relay_payload(kind, payload)
+}
 
+/// Reads relay control frames from a stream polled with short read timeouts,
+/// keeping a partly received frame between polls instead of losing sync.
+///
+/// It never reads past the end of a frame, so the bytes that follow `Paired`
+/// stay in the stream for the raw splice.
+#[derive(Debug, Default)]
+pub struct RelayFrameReader {
+    buffered: Vec<u8>,
+}
+
+impl RelayFrameReader {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// True while part of a frame has been received but not all of it.
+    pub fn has_partial_frame(&self) -> bool {
+        !self.buffered.is_empty()
+    }
+
+    /// Return the next complete frame, or `Ok(None)` if the read timed out
+    /// (`WouldBlock` / `TimedOut`) first. The part already received is kept
+    /// for the next call. End of stream is `UnexpectedEof`.
+    pub fn read(&mut self, reader: &mut impl Read) -> io::Result<Option<RelayFrame>> {
+        loop {
+            let wanted = if self.buffered.len() < RELAY_HEADER_LEN {
+                RELAY_HEADER_LEN - self.buffered.len()
+            } else {
+                let header: [u8; RELAY_HEADER_LEN] = self.buffered[..RELAY_HEADER_LEN]
+                    .try_into()
+                    .expect("header length checked");
+                let (_, payload_len) = parse_relay_header(&header)?;
+                (RELAY_HEADER_LEN + payload_len) - self.buffered.len()
+            };
+            if wanted == 0 {
+                let header: [u8; RELAY_HEADER_LEN] = self.buffered[..RELAY_HEADER_LEN]
+                    .try_into()
+                    .expect("header length checked");
+                let (kind, _) = parse_relay_header(&header)?;
+                let payload = self.buffered.split_off(RELAY_HEADER_LEN);
+                self.buffered.clear();
+                return decode_relay_payload(kind, payload).map(Some);
+            }
+            let mut chunk = [0u8; RELAY_HEADER_LEN + RELAY_MAX_PAYLOAD];
+            match reader.read(&mut chunk[..wanted]) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(read) => self.buffered.extend_from_slice(&chunk[..read]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+fn decode_relay_payload(kind: u8, payload: Vec<u8>) -> io::Result<RelayFrame> {
     match kind {
         KIND_CREATE_ROOM => {
             let max_peers = match payload.as_slice() {
@@ -597,5 +675,144 @@ mod tests {
             let decoded = read_relay_frame(&mut buf.as_slice()).unwrap();
             assert_eq!(decoded, frame);
         }
+    }
+    /// A writer that records how many separate writes it received.
+    #[derive(Default)]
+    struct CountingWriter {
+        writes: usize,
+        bytes: Vec<u8>,
+    }
+
+    impl Write for CountingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A stream that hands out a few bytes, then times out, as a socket with a
+    /// short read timeout does when a frame arrives in pieces.
+    struct Trickle {
+        data: Vec<u8>,
+        at: usize,
+        step: usize,
+        times_out_next: bool,
+    }
+
+    impl Read for Trickle {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.at == self.data.len() {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            if self.times_out_next {
+                self.times_out_next = false;
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.times_out_next = true;
+            let take = self.step.min(buf.len()).min(self.data.len() - self.at);
+            buf[..take].copy_from_slice(&self.data[self.at..self.at + take]);
+            self.at += take;
+            Ok(take)
+        }
+    }
+
+    #[test]
+    fn relay_frames_are_written_in_one_piece() {
+        for frame in [
+            RelayFrame::Heartbeat,
+            RelayFrame::IncomingPeer { pair_id: 7 },
+            RelayFrame::JoinRoom {
+                room_code: "ABCD-23".to_owned(),
+            },
+        ] {
+            let mut writer = CountingWriter::default();
+            write_relay_frame(&mut writer, &frame).unwrap();
+            assert_eq!(writer.writes, 1, "{frame:?}");
+            assert_eq!(
+                read_relay_frame(&mut writer.bytes.as_slice()).unwrap(),
+                frame
+            );
+        }
+    }
+
+    #[test]
+    fn a_split_relay_frame_survives_read_timeouts() {
+        let frame = RelayFrame::AcceptPeer {
+            pair_id: 0x0102_0304,
+            host_token: [0x5A; HOST_TOKEN_LEN],
+        };
+        let mut wire = encode_relay_frame(&frame).unwrap();
+        // The next frame follows at once: it must not be consumed early.
+        wire.extend_from_slice(&encode_relay_frame(&RelayFrame::Heartbeat).unwrap());
+        for step in [1, 3, 7] {
+            let mut stream = Trickle {
+                data: wire.clone(),
+                at: 0,
+                step,
+                times_out_next: true,
+            };
+            let mut reader = RelayFrameReader::new();
+            let mut timeouts = 0;
+            let first = loop {
+                match reader.read(&mut stream).unwrap() {
+                    Some(frame) => break frame,
+                    None => {
+                        timeouts += 1;
+                        assert!(reader.has_partial_frame() || stream.at == 0);
+                    }
+                }
+            };
+            assert_eq!(first, frame, "step {step}");
+            assert!(timeouts > 3, "the frame arrived without splitting");
+            assert!(!reader.has_partial_frame());
+            // The second frame is intact and the reader never read past it.
+            let second = loop {
+                if let Some(frame) = reader.read(&mut stream).unwrap() {
+                    break frame;
+                }
+            };
+            assert_eq!(second, RelayFrame::Heartbeat);
+            assert_eq!(stream.at, stream.data.len());
+        }
+    }
+
+    #[test]
+    fn the_buffered_reader_stops_exactly_at_the_end_of_paired() {
+        // Raw bytes follow `Paired` once the relay starts splicing.
+        let mut wire = encode_relay_frame(&RelayFrame::Paired).unwrap();
+        wire.extend_from_slice(b"raw game bytes");
+        let mut cursor = io::Cursor::new(wire);
+        let mut reader = RelayFrameReader::new();
+        assert_eq!(reader.read(&mut cursor).unwrap(), Some(RelayFrame::Paired));
+        let mut rest = Vec::new();
+        cursor.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"raw game bytes");
+    }
+
+    #[test]
+    fn the_buffered_reader_rejects_bad_frames_and_end_of_stream() {
+        let mut bad_magic = encode_relay_frame(&RelayFrame::Heartbeat).unwrap();
+        bad_magic[0] ^= 0xFF;
+        let error = RelayFrameReader::new()
+            .read(&mut bad_magic.as_slice())
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+
+        let mut oversize = encode_relay_frame(&RelayFrame::Heartbeat).unwrap();
+        oversize[6..8].copy_from_slice(&u16::MAX.to_be_bytes());
+        let error = RelayFrameReader::new()
+            .read(&mut oversize.as_slice())
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+
+        let whole = encode_relay_frame(&RelayFrame::IncomingPeer { pair_id: 1 }).unwrap();
+        let error = RelayFrameReader::new()
+            .read(&mut &whole[..whole.len() - 1])
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     }
 }

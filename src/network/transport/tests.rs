@@ -96,6 +96,9 @@ fn pair() -> (Owner, Attempt, Connection, Owner, Attempt, Connection) {
     let hp = hp.unwrap();
     assert_eq!(hp.slot(), 1);
     assert_eq!(client.phase(), Ok(Phase::Lobby));
+    // The lobby worker gives an admitted player a row at once: without a row
+    // an accepted socket meets its join deadline, which these tests are not about.
+    host.claim(hp).unwrap();
     (host, ha, hp, client, ca, cp.unwrap())
 }
 #[test]
@@ -938,7 +941,9 @@ fn a_deaf_peer_that_only_talks_is_dropped() {
         connection = connected(host.pump(ha, None).unwrap());
         connection.is_some()
     });
-    // It keeps asking but never reads, so it never answers.
+    // It keeps asking but never reads, so it never answers. It holds a lobby
+    // row, so the silence limit (not its join deadline) is what ends it.
+    host.claim(connection.unwrap()).unwrap();
     let mut sequence = 0;
     let seconds = seconds_to_drop(&host, ha, connection.unwrap(), || {
         write(&mut raw, &wire(Message::Ping, sequence));
@@ -971,7 +976,9 @@ fn idle_busy_and_stalled_peers_are_never_dropped() {
         (Peer::Reading, Peer::Stalled),
         (Peer::Stalled, Peer::Reading),
     ] {
-        for _ in 0..SILENCE_LIMIT.as_secs() - 5 {
+        // The woken end needs a few passes to drain what piled up before it can
+        // answer, and only answers to a ping count, so leave room for that.
+        for _ in 0..SILENCE_LIMIT.as_secs() - 15 {
             let now = tick(&mut now);
             step(&host, ha, host_does, now);
             step(&client, ca, client_does, now);
@@ -1151,4 +1158,120 @@ fn trailing_gameplay_frame_behind_final_snapshot_chunk_waits_for_world_binding()
         }
         saw_deadline
     });
+}
+
+#[test]
+fn a_pong_that_answers_no_ping_does_not_reset_silence() {
+    let (host, ha, hp, client, ca, cp) = pair();
+    let start = Instant::now();
+    // Half a second on: the host has heard nothing, and has sent no Ping yet.
+    let early = start + Duration::from_millis(500);
+    host.pump_at(ha, None, early).unwrap();
+    let silent_for = host.silence(hp.slot);
+    assert!(silent_for >= Duration::from_millis(400), "{silent_for:?}");
+    // A burst of unasked Pongs proves nothing: the silence stands.
+    for _ in 0..8 {
+        client.send_reliable(cp, Message::Pong).unwrap();
+    }
+    client.flush(ca).unwrap();
+    for _ in 0..50 {
+        host.pump_at(ha, None, early).unwrap();
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(host.silence(hp.slot), silent_for);
+    // A second later the host pings; the client's answer does count.
+    let later = start + Duration::from_millis(1500);
+    host.pump_at(ha, None, later).unwrap();
+    until(|| {
+        client.pump_at(ca, None, later).unwrap();
+        host.pump_at(ha, None, later).unwrap();
+        host.silence(hp.slot) == Duration::ZERO
+    });
+}
+
+#[test]
+fn an_answer_is_counted_once_per_ping() {
+    let (host, ha, hp, client, ca, cp) = pair();
+    let start = Instant::now();
+    // The host's first Ping goes out once a second has passed.
+    let now = start + Duration::from_millis(1100);
+    host.pump_at(ha, None, now).unwrap();
+    // One Ping is waiting, so one Pong counts and the rest do not.
+    for _ in 0..4 {
+        client.send_reliable(cp, Message::Pong).unwrap();
+    }
+    client.flush(ca).unwrap();
+    for _ in 0..50 {
+        host.pump_at(ha, None, now).unwrap();
+        thread::sleep(Duration::from_millis(2));
+    }
+    let transport_pings = host.lock().unwrap().transport.as_ref().unwrap().links
+        [usize::from(hp.slot)]
+    .as_ref()
+    .unwrap()
+    .pings;
+    assert_eq!(transport_pings, 0);
+    assert_eq!(host.silence(hp.slot), Duration::ZERO);
+}
+
+#[test]
+fn the_ping_credit_never_grows_without_bound() {
+    let mut link = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        Link::new(socket, Admission::Hello).unwrap()
+    };
+    let now = Instant::now();
+    for _ in 0..100 {
+        link.keepalive([7; 16], Message::Ping, now).unwrap();
+    }
+    assert_eq!(link.pings, MAX_PING_CREDIT);
+    link.silence = Duration::from_secs(9);
+    for _ in 0..usize::from(MAX_PING_CREDIT) {
+        link.answered();
+    }
+    assert_eq!(link.silence, Duration::ZERO);
+    link.silence = Duration::from_secs(9);
+    link.answered();
+    assert_eq!(link.silence, Duration::from_secs(9));
+}
+
+#[test]
+fn reconnect_limiter_turns_a_failing_address_away_without_locking_out_others() {
+    let mut limiter = ReconnectLimiter::default();
+    let start = Instant::now();
+    let stranger = Some(IpAddr::from([203, 0, 113, 9]));
+    let player = Some(IpAddr::from([198, 51, 100, 2]));
+    for _ in 0..RECONNECT_FAILURE_LIMIT {
+        assert!(limiter.allowed(2, stranger, start));
+        limiter.failed(2, stranger, start);
+    }
+    assert!(!limiter.allowed(2, stranger, start));
+    // The seat's real player, from their own address, is not locked out, and
+    // the stranger still has other seats' budgets untouched.
+    assert!(limiter.allowed(2, player, start));
+    assert!(limiter.allowed(3, stranger, start));
+    // A spent window is forgotten.
+    assert!(limiter.allowed(2, stranger, start + RECONNECT_FAILURE_WINDOW));
+}
+
+#[test]
+fn reconnect_limiter_forgets_the_oldest_records_when_full() {
+    let mut limiter = ReconnectLimiter::default();
+    let start = Instant::now();
+    for index in 0..(MAX_RECONNECT_RECORDS as u8 + 20) {
+        limiter.failed(1, Some(IpAddr::from([10, 0, 0, index])), start);
+    }
+    assert_eq!(limiter.records.len(), MAX_RECONNECT_RECORDS);
+}
+
+#[test]
+fn constant_time_comparison_matches_ordinary_equality() {
+    let token = [0x5a; 16];
+    assert!(constant_time_eq(&token, &token));
+    for index in 0..16 {
+        let mut other = token;
+        other[index] ^= 1;
+        assert!(!constant_time_eq(&token, &other));
+    }
 }

@@ -321,7 +321,8 @@ fn path_traversal_map_names_are_refused() {
         panic!()
     };
     assert!(error.contains("Refused the connected map"), "{error}");
-    wait(&host, |u| matches!(u, Update::Failed(_)));
+    // The host leaves that player out and starts without them.
+    wait(&host, |u| matches!(u, Update::Validated));
     assert!(!client_scripts.0.join("evil.lua").exists());
     assert!(!client_scripts.0.join("MAPS/evil.lua").exists());
 

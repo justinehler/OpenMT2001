@@ -1221,6 +1221,18 @@ pub fn run_dedicated_server<B: MatchBackend>(
                 let _ = out.flush();
                 return Ok(());
             }
+            LobbyOutcome::Failed(error) => {
+                let _ = writeln!(out, "[server] lobby failed: {error}");
+                let _ = out.flush();
+                drop(worker);
+                if config.auto_restart && !shutdown.is_triggered() {
+                    let _ = writeln!(out, "[server] auto_restart enabled; reopening lobby...");
+                    let _ = out.flush();
+                    thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+                return Err(error);
+            }
         };
 
         let _ = writeln!(
@@ -1245,7 +1257,18 @@ pub fn run_dedicated_server<B: MatchBackend>(
             }
         };
 
-        worker.prepared(Ok(content))?;
+        if let Err(error) = worker.prepared(Ok(content)) {
+            let _ = writeln!(out, "[server] failed to stage match: {error}");
+            let _ = out.flush();
+            drop(worker);
+            if config.auto_restart && !shutdown.is_triggered() {
+                let _ = writeln!(out, "[server] auto_restart enabled; reopening lobby...");
+                let _ = out.flush();
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            return Err(error);
+        }
 
         match wait_for_validation(
             &worker,
@@ -1381,6 +1404,9 @@ enum LobbyOutcome {
     Start(Box<Ticket>),
     Restart,
     Shutdown,
+    /// The lobby worker ended. A hosted lobby can lose its worker without the
+    /// operator doing anything, so this is not an exit by itself.
+    Failed(String),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1449,7 +1475,9 @@ fn run_lobby_phase(
                             "[lobby] all {remote} remote human(s) ready; auto-starting match..."
                         );
                         let _ = out.flush();
-                        worker.action(Action::Start)?;
+                        if let Err(error) = worker.action(Action::Start) {
+                            return Ok(LobbyOutcome::Failed(error));
+                        }
                         start_sent = true;
                     }
                 }
@@ -1467,7 +1495,7 @@ fn run_lobby_phase(
                     let _ = writeln!(out, "[lobby] map transfer: {status:?}");
                     let _ = out.flush();
                 }
-                Update::Failed(error) => return Err(error),
+                Update::Failed(error) => return Ok(LobbyOutcome::Failed(error)),
                 Update::Removed => return Ok(LobbyOutcome::Restart),
                 Update::Probed(_) | Update::Validated | Update::Unreachable(_) => {}
             }
@@ -2428,5 +2456,58 @@ lan_discovery = false
         drop(client);
         let result = server_thread.join().expect("server thread joined cleanly");
         assert!(result.is_ok(), "server returned error: {result:?}");
+    }
+    /// A lobby worker that ends on its own is an outcome the server loop can
+    /// answer with `auto_restart`, not an error that ends the server.
+    #[test]
+    fn a_failed_lobby_worker_is_an_outcome_not_an_exit() {
+        let config = ServerConfig {
+            bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            lan_discovery: false,
+            auto_restart: true,
+            ..ServerConfig::default()
+        };
+        let settings = settings_from_config(&config, Release::V1_4).unwrap();
+        let token_names = default_token_names();
+        let snapshot = config
+            .build_initial_snapshot(settings, &token_names)
+            .unwrap();
+        let worker = Handle::open_isolated(
+            Open::Host {
+                address: config.bind,
+                snapshot: snapshot.clone(),
+                token_names,
+            },
+            None,
+        )
+        .unwrap();
+        // Staged content with no start under way ends the worker with an error.
+        worker
+            .prepared(Ok(Content {
+                level: 300001,
+                parameter_bits: 10000f32.to_bits(),
+                difficulty: 0,
+                map_checksum: 0,
+                fingerprint: [1; 32],
+            }))
+            .unwrap();
+        let (_console_tx, console) = ConsoleReader::channel();
+        let shutdown = ShutdownSignal::new();
+        let mut out = SharedOutput::default();
+        let mut bind = config.bind;
+        let outcome = run_lobby_phase(
+            &worker,
+            &config,
+            &mut bind,
+            Instant::now(),
+            1,
+            snapshot,
+            &console,
+            &shutdown,
+            &mut out,
+            |_| {},
+        )
+        .expect("a lobby failure is an outcome");
+        assert!(matches!(outcome, LobbyOutcome::Failed(error) if !error.is_empty()));
     }
 }

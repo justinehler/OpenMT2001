@@ -18,6 +18,7 @@ pub mod commands;
 pub mod dedicated;
 pub mod directory;
 pub mod discovery;
+pub(crate) mod entropy;
 pub mod lobby;
 pub mod map_transfer;
 #[cfg(feature = "online-services")]

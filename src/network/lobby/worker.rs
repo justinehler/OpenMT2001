@@ -1090,7 +1090,9 @@ fn run(
     let mut spectator_sent_revisions = [None; network::MAX_SPECTATORS];
     let mut synced_players = [false; SLOTS];
     let mut reconnect_tokens: [Option<[u8; 16]>; SLOTS] = [None; SLOTS];
-    let mut next_token_nonce = 1u64;
+    // Peers refused a seat. They are told why first, then disconnected on the
+    // following pass, once the refusal has left on the wire.
+    let mut refused: Vec<Connection> = Vec::new();
     let mut snapshot_receiver: Option<network::snapshot_transfer::Receiver> = None;
     let mut notified_lobby_spectators = false;
     // Admitted peers whose connection ended; sends to them are dropped, as
@@ -1180,6 +1182,9 @@ fn run(
         } else {
             owner.pump(attempt, binding).map_err(|e| e.to_string())?
         };
+        for connection in std::mem::take(&mut refused) {
+            owner.reject(connection).map_err(|e| e.to_string())?;
+        }
         let mut removed = false;
         for event in events {
             match event {
@@ -1464,7 +1469,10 @@ fn run(
                             && !roster.settings.release.plays_with(*release)
                         {
                             // Not admitted: no row, so Start never counts this peer.
+                            // It is disconnected once told, so one peer cannot
+                            // repeat the refusal for as long as it likes.
                             reply(owner, connection, Message::LobbyDenied)?;
+                            refused.push(connection);
                             deliver(
                                 publish,
                                 cancel,
@@ -1483,6 +1491,9 @@ fn run(
                                     next_rank.checked_add(1).ok_or("Admission rank exhausted")?;
                             }
                             if let Some(row_idx) = roster.local_row(connection.slot()) {
+                                // The seat now belongs to a lobby row, so it no
+                                // longer has a join deadline to meet.
+                                owner.claim(connection).map_err(|e| e.to_string())?;
                                 let assigned_name = roster.rows[row_idx].player.name.clone();
                                 if let Some(token) = reconnect_tokens[slot] {
                                     owner
@@ -1494,30 +1505,34 @@ fn run(
                                         )
                                         .map_err(|e| e.to_string())?;
                                 } else if matches!(request, Request::Join { .. }) {
-                                    let host_session = session(owner, attempt)?;
-                                    let token = mint_reconnect_token(
-                                        host_session,
-                                        connection.slot(),
-                                        next_token_nonce,
-                                    );
-                                    next_token_nonce = next_token_nonce.wrapping_add(1);
-                                    reconnect_tokens[slot] = Some(token);
-                                    owner
-                                        .register_reconnect_seat(
-                                            attempt,
-                                            connection.slot(),
-                                            assigned_name,
-                                            token,
-                                        )
-                                        .map_err(|e| e.to_string())?;
-                                    reply(
-                                        owner,
-                                        connection,
-                                        Message::ReconnectToken {
-                                            slot: connection.slot(),
-                                            token,
-                                        },
-                                    )?;
+                                    // Without secure randomness no token is
+                                    // issued: this player simply cannot rejoin
+                                    // a running match.
+                                    match mint_reconnect_token() {
+                                        Ok(token) => {
+                                            reconnect_tokens[slot] = Some(token);
+                                            owner
+                                                .register_reconnect_seat(
+                                                    attempt,
+                                                    connection.slot(),
+                                                    assigned_name,
+                                                    token,
+                                                )
+                                                .map_err(|e| e.to_string())?;
+                                            reply(
+                                                owner,
+                                                connection,
+                                                Message::ReconnectToken {
+                                                    slot: connection.slot(),
+                                                    token,
+                                                },
+                                            )?;
+                                        }
+                                        Err(error) => eprintln!(
+                                            "No reconnect token for peer {}: {error}",
+                                            connection.slot()
+                                        ),
+                                    }
                                 }
                             }
                             changed = true;
@@ -1710,12 +1725,24 @@ fn run(
                             owner.reject(connection).map_err(|e| e.to_string())?;
                             continue;
                         }
-                        standby_addresses[connection.slot() as usize] = Some(
-                            owner
-                                .standby_address(connection, standby_port)
-                                .map_err(|e| e.to_string())?,
-                        );
-                        ready[connection.slot() as usize] = true;
+                        match owner.standby_address(connection, standby_port) {
+                            Ok(address) => {
+                                standby_addresses[connection.slot() as usize] = Some(address);
+                                ready[connection.slot() as usize] = true;
+                            }
+                            // The peer closed in the same receive pass as its
+                            // StartReady (or reported an unusable port): that is
+                            // the loss of this one peer, which the start commits
+                            // without, never a failure of the host.
+                            Err(
+                                network::transport::Error::Protocol(network::Error::Peer)
+                                | network::transport::Error::Io(_),
+                            ) => {
+                                owner.reject(connection).map_err(|e| e.to_string())?;
+                                retain_loss(connection, &mut peers, &mut departed, &mut losses);
+                            }
+                            Err(error) => return Err(error.to_string()),
+                        }
                     }
                     Message::Directory { entries }
                         if !host && prepared && !committed && !directory_received =>
@@ -1749,14 +1776,46 @@ fn run(
                         committed = true;
                         pending = Some(Update::Validated);
                     }
+                    // A seated peer that cannot validate the startup content
+                    // leaves the start alone: the others commit without it.
                     Message::StartFailure
                         if host
-                            && (starting.is_none()
-                                || snapshot
-                                    .as_ref()
-                                    .and_then(|s| s.local_row(connection.slot()))
-                                    .is_none()) =>
+                            && prepared
+                            && !committed
+                            && starting.as_ref().is_some_and(|ticket| {
+                                ticket.view.snapshot.local_row(connection.slot()).is_some()
+                            }) =>
                     {
+                        let name = starting
+                            .as_ref()
+                            .and_then(|ticket| {
+                                let snapshot = &ticket.view.snapshot;
+                                let row = snapshot.local_row(connection.slot())?;
+                                Some(
+                                    String::from_utf8_lossy(&snapshot.rows[row].player.name)
+                                        .into_owned(),
+                                )
+                            })
+                            .unwrap_or_default();
+                        eprintln!(
+                            "Multiplayer peer {} could not validate connected startup content; \
+                             starting without it.",
+                            connection.slot()
+                        );
+                        deliver(
+                            publish,
+                            cancel,
+                            Update::Notice(format!(
+                                "{name} was left out of the start: their game files differ from this host's."
+                            )),
+                        );
+                        owner.reject(connection).map_err(|e| e.to_string())?;
+                        retain_loss(connection, &mut peers, &mut departed, &mut losses);
+                    }
+                    // Anywhere else (lobby, content still staging, or play) a
+                    // peer's StartFailure is a protocol violation that costs
+                    // only that peer its link. Its loss follows from the link.
+                    Message::StartFailure if host => {
                         owner.reject(connection).map_err(|e| e.to_string())?;
                     }
                     Message::StartFailure => {
@@ -2729,23 +2788,19 @@ fn deliver(publish: &SyncSender<Update>, cancel: &AtomicBool, update: Update) {
     }
 }
 
-fn mint_reconnect_token(session: [u8; 16], slot: u8, nonce: u64) -> [u8; 16] {
-    use sha2::{Digest, Sha256};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let mut hasher = Sha256::new();
-    hasher.update(session);
-    hasher.update([slot]);
-    hasher.update(nonce.to_le_bytes());
-    hasher.update(nanos.to_le_bytes());
-    let digest = hasher.finalize();
+/// A reconnect token: 128 bits from the operating system's secure random
+/// source, never derived from anything another player could see or guess.
+fn mint_reconnect_token() -> Result<[u8; 16], String> {
     let mut token = [0u8; 16];
-    token.copy_from_slice(&digest[..16]);
+    network::entropy::fill(&mut token)?;
+    // The wire format reserves the all-zero token as invalid.
+    if token == [0; 16] {
+        network::entropy::fill(&mut token)?;
+    }
     if token == [0; 16] {
         token[0] = 1;
     }
-    token
+    Ok(token)
 }
 
 fn depart_reconnect_seat(

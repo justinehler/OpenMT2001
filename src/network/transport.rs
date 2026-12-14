@@ -19,7 +19,7 @@ use std::{
     collections::{VecDeque, hash_map::RandomState},
     hash::{BuildHasher, Hasher},
     io,
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, SocketAddr, TcpListener, TcpStream},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -33,9 +33,9 @@ pub fn auth_digest(nonce: [u8; 16], password: &[u8]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-fn constant_time_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
+fn constant_time_eq<const N: usize>(a: &[u8; N], b: &[u8; N]) -> bool {
     let mut diff = 0u8;
-    for i in 0..32 {
+    for i in 0..N {
         diff |= a[i] ^ b[i];
     }
     diff == 0
@@ -98,6 +98,24 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
 const SILENCE_STEP: Duration = Duration::from_secs(1);
 /// Maximum concurrent unauthenticated mid-game or overflow handshakes held.
 const MAX_PENDING_HANDSHAKES: usize = 8;
+/// How long an accepted lobby socket may hold its seat without claiming a
+/// lobby row (handshake, `Welcome` and the first `Join` together). A client
+/// joins within moments of connecting, so this only ever ends a socket that is
+/// holding a seat for nothing.
+pub const JOIN_DEADLINE: Duration = Duration::from_secs(10);
+/// The most seats and handshake slots one remote address may hold before it
+/// has claimed a lobby row, so a single address cannot starve the lobby.
+const MAX_UNCLAIMED_PER_IP: usize = 3;
+/// The most keepalive `Ping`s a link counts as waiting for an answer. Each
+/// answering `Pong` consumes one; a `Pong` with none waiting proves nothing.
+const MAX_PING_CREDIT: u8 = 4;
+/// Reconnect attempts that fail (wrong token or name, or a seat that cannot be
+/// taken) from one address for one seat within `RECONNECT_FAILURE_WINDOW`
+/// before that address is turned away without its token being looked at.
+const RECONNECT_FAILURE_LIMIT: u8 = 6;
+const RECONNECT_FAILURE_WINDOW: Duration = Duration::from_secs(60);
+/// Failure records kept at once; the oldest is forgotten first.
+const MAX_RECONNECT_RECORDS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -218,6 +236,14 @@ struct Link {
     kept_alive: Instant,
     /// A received ping waiting until the current buffered ingress drains.
     pong_pending: bool,
+    /// Keepalive `Ping`s sent that no counted `Pong` has answered yet.
+    pings: u8,
+    /// The remote address, for per-address limits.
+    ip: Option<IpAddr>,
+    /// Whether the host has given this link a lobby row (or it needs none).
+    /// An accepted lobby socket starts unclaimed and is ended at its deadline
+    /// if it never claims one.
+    claimed: bool,
     /// A construction-time flush failure, reported after ingress on the next pump.
     write_failure: Option<Error>,
     /// Reliable application frames waiting behind the bounded write window.
@@ -231,6 +257,7 @@ struct Link {
 impl Link {
     fn new(socket: TcpStream, admission: Admission) -> Result<Self, Error> {
         let now = Instant::now();
+        let socket_ip = socket.peer_addr().ok().map(|a| a.ip().to_canonical());
         Ok(Self {
             stream: Stream::new(socket)?,
             admission,
@@ -239,6 +266,9 @@ impl Link {
             listened: now,
             kept_alive: now,
             pong_pending: false,
+            pings: 0,
+            ip: socket_ip,
+            claimed: true,
             next_out: 0,
             write_failure: None,
             pending: VecDeque::new(),
@@ -286,7 +316,21 @@ impl Link {
         now: Instant,
     ) -> Result<(), Error> {
         self.kept_alive = now;
-        self.queue(session, message, true)
+        let ping = message == Message::Ping;
+        self.queue(session, message, true)?;
+        if ping {
+            self.pings = (self.pings + 1).min(MAX_PING_CREDIT);
+        }
+        Ok(())
+    }
+    /// A received `Pong` shows the other end is alive only when it answers a
+    /// `Ping` this link sent: unasked ones are ignored, so a peer cannot hold a
+    /// link open by sending them in bulk.
+    fn answered(&mut self) {
+        if self.pings > 0 {
+            self.pings -= 1;
+            self.silence = Duration::ZERO;
+        }
     }
     fn keepalive_due(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.kept_alive) >= KEEPALIVE_INTERVAL
@@ -330,6 +374,15 @@ impl Link {
     }
 }
 
+/// What a `ReconnectRequest` frame claims: the session, the seat, the token
+/// and the player name.
+struct ReconnectClaim<'a> {
+    session: [u8; 16],
+    slot: u8,
+    token: [u8; 16],
+    name: &'a [u8],
+}
+
 pub(super) struct Transport {
     attempt: Attempt,
     listener: Option<TcpListener>,
@@ -343,6 +396,56 @@ pub(super) struct Transport {
     password: Option<Vec<u8>>,
     pub(in crate::network) silence_limit: Duration,
     silence_notice_delay: Duration,
+    /// How long an accepted lobby socket may go without claiming a row.
+    join_deadline: Duration,
+    /// Unclaimed sockets one remote address may hold at once.
+    unclaimed_per_ip: usize,
+    /// Which addresses keep failing to take a reconnect seat.
+    reconnect_limiter: ReconnectLimiter,
+}
+/// Failed reconnect attempts by one address against one seat.
+struct ReconnectFailures {
+    slot: u8,
+    ip: Option<IpAddr>,
+    count: u8,
+    since: Instant,
+}
+/// Bounds how often one address may fail to take one reconnect seat. The
+/// budget belongs to the pair of seat and address, so a stranger who spends it
+/// cannot lock the seat's real player out from their own address.
+#[derive(Default)]
+struct ReconnectLimiter {
+    records: Vec<ReconnectFailures>,
+}
+impl ReconnectLimiter {
+    /// Whether `ip` may try `slot` again now, forgetting spent windows.
+    fn allowed(&mut self, slot: u8, ip: Option<IpAddr>, now: Instant) -> bool {
+        self.records.retain(|record| {
+            now.saturating_duration_since(record.since) < RECONNECT_FAILURE_WINDOW
+        });
+        !self.records.iter().any(|record| {
+            record.slot == slot && record.ip == ip && record.count >= RECONNECT_FAILURE_LIMIT
+        })
+    }
+    fn failed(&mut self, slot: u8, ip: Option<IpAddr>, now: Instant) {
+        if let Some(record) = self
+            .records
+            .iter_mut()
+            .find(|record| record.slot == slot && record.ip == ip)
+        {
+            record.count = record.count.saturating_add(1);
+            return;
+        }
+        if self.records.len() >= MAX_RECONNECT_RECORDS {
+            self.records.remove(0);
+        }
+        self.records.push(ReconnectFailures {
+            slot,
+            ip,
+            count: 1,
+            since: now,
+        });
+    }
 }
 impl Transport {
     fn issue_auth_challenge(
@@ -445,14 +548,18 @@ impl Transport {
         Ok(Some(idx))
     }
     fn admit_reconnect_handshake(
-        &self,
+        &mut self,
         state: &State,
         link: &mut Link,
-        frame_session: [u8; 16],
-        slot: u8,
-        token: [u8; 16],
-        name: &[u8],
+        claim: ReconnectClaim<'_>,
+        now: Instant,
     ) -> Result<Option<usize>, Error> {
+        let ReconnectClaim {
+            session: frame_session,
+            slot,
+            token,
+            name,
+        } = claim;
         if state.phase != Phase::Playing {
             self.reject_link(state, link, RejectReason::NotPlaying)?;
             return Ok(None);
@@ -467,11 +574,23 @@ impl Transport {
             return Ok(None);
         }
         let index = usize::from(slot);
+        // An address that keeps failing against one seat is turned away
+        // without the token being compared, so it learns nothing further.
+        if !self.reconnect_limiter.allowed(slot, link.ip, now) {
+            self.reject_link(state, link, RejectReason::InvalidToken)?;
+            return Ok(None);
+        }
         let Some(seat) = state.reconnect_seats.get(index).and_then(Option::as_ref) else {
+            self.reconnect_limiter.failed(slot, link.ip, now);
             self.reject_link(state, link, RejectReason::InvalidToken)?;
             return Ok(None);
         };
-        if seat.token != token || seat.name != name {
+        // Both comparisons always run, and the token comparison does not stop
+        // at the first differing byte.
+        let token_matches = constant_time_eq(&seat.token, &token);
+        let name_matches = seat.name == name;
+        if !(token_matches && name_matches) {
+            self.reconnect_limiter.failed(slot, link.ip, now);
             self.reject_link(state, link, RejectReason::InvalidToken)?;
             return Ok(None);
         }
@@ -480,7 +599,10 @@ impl Transport {
             return Ok(None);
         }
         if state.peers[index].is_some() || self.links[index].is_some() {
-            self.reject_link(state, link, RejectReason::SlotOccupied)?;
+            // A seat that is still held answers exactly as a wrong token does,
+            // so the answer never tells a stranger that a token was right.
+            self.reconnect_limiter.failed(slot, link.ip, now);
+            self.reject_link(state, link, RejectReason::InvalidToken)?;
             return Ok(None);
         }
         link.stream.enqueue(codec::encode(&Frame {
@@ -510,15 +632,35 @@ impl Transport {
                 break;
             }
             match listener.accept() {
-                Ok((socket, _)) => {
+                Ok((socket, address)) => {
+                    // One address cannot hold every seat and handshake slot:
+                    // sockets that have not claimed a lobby row count against
+                    // it. Surplus ones are closed at once, unanswered.
+                    let ip = address.ip().to_canonical();
+                    let held = self
+                        .links
+                        .iter()
+                        .flatten()
+                        .filter(|link| !link.claimed && link.ip == Some(ip))
+                        .count()
+                        + self
+                            .pending_handshakes
+                            .iter()
+                            .filter(|link| link.ip == Some(ip))
+                            .count();
+                    if held >= self.unclaimed_per_ip {
+                        continue;
+                    }
                     let admission = if lobby_slot.is_some() {
                         Admission::Hello
                     } else {
                         Admission::Incoming
                     };
                     match Link::new(socket, admission) {
-                        Ok(link) => {
+                        Ok(mut link) => {
                             if let Some(slot) = lobby_slot {
+                                link.claimed = false;
+                                link.deadline = Instant::now() + self.join_deadline;
                                 self.links[slot] = Some(link);
                             } else {
                                 self.pending_handshakes.push(link);
@@ -557,14 +699,13 @@ impl Transport {
                     Admission::Incoming => match codec::decode(&bytes) {
                         Ok(frame) => match frame.message {
                             Message::ReconnectRequest { slot, token, name } => {
-                                match self.admit_reconnect_handshake(
-                                    state,
-                                    &mut link,
-                                    frame.session,
+                                let claim = ReconnectClaim {
+                                    session: frame.session,
                                     slot,
                                     token,
-                                    &name,
-                                ) {
+                                    name: &name,
+                                };
+                                match self.admit_reconnect_handshake(state, &mut link, claim, now) {
                                     Ok(Some(index)) => {
                                         moved_player = Some(index);
                                         break;
@@ -732,7 +873,7 @@ impl Transport {
                     Admission::Connected(connection) => {
                         match state.receive(connection, binding, &bytes) {
                             Ok(Message::Ping) => pinged = true,
-                            Ok(Message::Pong) => link.silence = Duration::ZERO,
+                            Ok(Message::Pong) => link.answered(),
                             Ok(message) => events.push(Event::Message {
                                 connection,
                                 message: Box::new(message),
@@ -817,6 +958,10 @@ impl Transport {
                 });
                 continue;
             }
+            // An admitted socket that never claimed a lobby row is not
+            // holding a seat for a player: end it as a lost link.
+            let unclaimed_expired =
+                link.connection().is_some() && !link.claimed && now >= link.deadline;
             let (mut frames, mut terminal) = if !link.deferred_rx.is_empty() {
                 (
                     std::mem::take(&mut link.deferred_rx),
@@ -830,7 +975,9 @@ impl Transport {
                 )
             };
             let mut failure = link.write_failure.take().or_else(|| {
-                if matches!(link.admission, Admission::WelcomePending) {
+                if unclaimed_expired {
+                    Some(Error::Timeout)
+                } else if matches!(link.admission, Admission::WelcomePending) {
                     state.phase(Phase::Lobby).err().map(Error::from)
                 } else if matches!(link.admission, Admission::ReconnectWelcomePending { .. }) {
                     state.phase(Phase::Playing).err().map(Error::from)
@@ -1236,7 +1383,7 @@ impl Transport {
             }
             Admission::Connected(connection) => match state.receive(connection, binding, bytes)? {
                 Message::Ping => return Ok(true),
-                Message::Pong => link.silence = Duration::ZERO,
+                Message::Pong => link.answered(),
                 message => events.push(Event::Message {
                     connection,
                     message: Box::new(message),
@@ -1350,6 +1497,9 @@ impl Owner {
             password: normalize_password(password),
             silence_limit: SILENCE_LIMIT,
             silence_notice_delay: SILENCE_NOTICE_DELAY,
+            join_deadline: JOIN_DEADLINE,
+            unclaimed_per_ip: MAX_UNCLAIMED_PER_IP,
+            reconnect_limiter: ReconnectLimiter::default(),
         });
         Ok(address)
     }
@@ -1508,6 +1658,9 @@ impl Owner {
             password: normalize_password(password),
             silence_limit: SILENCE_LIMIT,
             silence_notice_delay: SILENCE_NOTICE_DELAY,
+            join_deadline: JOIN_DEADLINE,
+            unclaimed_per_ip: MAX_UNCLAIMED_PER_IP,
+            reconnect_limiter: ReconnectLimiter::default(),
         });
         Ok(())
     }
@@ -1680,6 +1833,22 @@ impl Owner {
         }
         Ok(())
     }
+    /// The host has given this connection a lobby row: it no longer needs to
+    /// claim one before its join deadline.
+    pub(crate) fn claim(&self, connection: Connection) -> Result<(), Error> {
+        let mut state = self.lock()?;
+        state.attempt(connection.attempt)?;
+        if let Some(link) = state
+            .transport
+            .as_mut()
+            .and_then(|transport| transport.links.get_mut(usize::from(connection.slot)))
+            .and_then(Option::as_mut)
+            .filter(|link| link.connection() == Some(connection))
+        {
+            link.claimed = true;
+        }
+        Ok(())
+    }
     /// Reject an application-level protocol violation on this captured link.
     /// Pump reports its loss after already received frames, as for write errors.
     pub(crate) fn reject(&self, connection: Connection) -> Result<(), Error> {
@@ -1843,6 +2012,24 @@ impl Owner {
             .as_mut()
             .unwrap()
             .silence_notice_delay = delay;
+    }
+    /// Shorten how long an accepted socket may go without claiming a row.
+    pub(crate) fn join_deadline(&self, deadline: Duration) {
+        self.lock()
+            .unwrap()
+            .transport
+            .as_mut()
+            .unwrap()
+            .join_deadline = deadline;
+    }
+    /// Change how many unclaimed sockets one address may hold.
+    pub(crate) fn unclaimed_per_ip(&self, limit: usize) {
+        self.lock()
+            .unwrap()
+            .transport
+            .as_mut()
+            .unwrap()
+            .unclaimed_per_ip = limit;
     }
     /// How long the link in `slot` has been listened to without an answer.
     pub(crate) fn silence(&self, slot: u8) -> Duration {
