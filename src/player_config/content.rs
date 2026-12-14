@@ -126,7 +126,7 @@ pub fn missing(paths: &GamePaths, patch_may_repair: bool) -> Vec<Missing> {
             list.push(item.path);
         }
     }
-    for (name, repairable) in language_content() {
+    for (name, repairable) in language_content(&paths.language) {
         let found = if name.ends_with(".tga") {
             discovery::loading_image(&paths.assets, &paths.language, name).is_file()
         } else {
@@ -180,15 +180,17 @@ pub fn fatal_gaps(paths: &GamePaths) -> Vec<String> {
         .collect()
 }
 
-/// Language files and whether a patch can supply them: the patch ships the
-/// text banks of every language, not the loading pictures.
-pub fn language_content() -> [(&'static str, bool); 4] {
-    [
-        ("tycoon.off", true),
-        ("tycoon.bin", true),
-        ("Warning.tga", false),
-        ("loading.tga", false),
-    ]
+/// The files of the language in the folder `language` and whether a patch can
+/// supply them: the patch ships the text banks of every language, not the
+/// loading pictures. Only the language that shows the legal notice needs its
+/// picture.
+pub fn language_content(language: &Path) -> Vec<(&'static str, bool)> {
+    let mut files = vec![("tycoon.off", true), ("tycoon.bin", true)];
+    if discovery::shows_warning(language) {
+        files.push(("Warning.tga", false));
+    }
+    files.push(("loading.tga", false));
+    files
 }
 
 /// The report line for optional files that are absent.

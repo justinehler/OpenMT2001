@@ -80,10 +80,18 @@ pub(super) fn validate(paths: &GamePaths) -> Result<(), String> {
     crate::pcm_audio::mono16(&read(&sound)?).map_err(|e| damaged(&sound, e))?;
     #[cfg(feature = "native")]
     for path in [
-        discovery::asset_file(&paths.assets, "Screens/DeepRed.tga"),
-        discovery::loading_image(&paths.assets, &paths.language, "Warning.tga"),
-        discovery::loading_image(&paths.assets, &paths.language, "loading.tga"),
-    ] {
+        Some(discovery::asset_file(&paths.assets, "Screens/DeepRed.tga")),
+        discovery::shows_warning(&paths.language)
+            .then(|| discovery::loading_image(&paths.assets, &paths.language, "Warning.tga")),
+        Some(discovery::loading_image(
+            &paths.assets,
+            &paths.language,
+            "loading.tga",
+        )),
+    ]
+    .into_iter()
+    .flatten()
+    {
         image::open(&path).map_err(|e| damaged(&path, e))?;
     }
     Ok(())

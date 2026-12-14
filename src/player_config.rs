@@ -15,6 +15,7 @@ use std::{
 pub mod content;
 pub mod disc;
 mod discovery;
+mod language;
 pub mod nearby;
 pub mod patch_overlay;
 pub mod plain_error;
@@ -22,7 +23,9 @@ pub mod problem;
 pub mod setup_report;
 mod staging;
 pub(crate) mod validation;
-pub use discovery::{VersionNotice, discover, languages, loading_image, version_notice};
+pub use discovery::{
+    VersionNotice, discover, languages, loading_image, shows_warning, version_notice,
+};
 pub use validation::validate_profile_textures;
 #[cfg(feature = "native")]
 mod asset_view;

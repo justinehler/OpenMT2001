@@ -295,6 +295,31 @@ impl StagedOverlay {
     pub fn record(&self, config: &mut Config) {
         config.extensions.insert("patch_overlay".into(), serde_json::json!({"patch": self.patch_file, "source": self.source, "assets": self.paths.assets}));
     }
+    /// The same for a patch read from the disc itself: its file was a private
+    /// copy that is gone once setup ends, so only its name is kept, and a
+    /// later setup reads it from the disc again.
+    #[cfg(feature = "native")]
+    pub(super) fn record_from_disc(&self, config: &mut Config) {
+        config.extensions.insert(
+            "patch_overlay".into(),
+            serde_json::json!({"patch_from_disc": self.patch_name(), "source": self.source, "assets": self.paths.assets}),
+        );
+    }
+    #[cfg(feature = "native")]
+    pub(super) fn report_from_disc(&self) -> String {
+        format!(
+            "Patch: '{}' from the disc, verified in a private copy.",
+            self.patch_name()
+        )
+    }
+    #[cfg(feature = "native")]
+    fn patch_name(&self) -> String {
+        self.patch_file
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    }
     pub fn retain(self) {
         let _ = fs::remove_file(self.directory.path().join(".incomplete"));
         let _ = self.directory.keep();

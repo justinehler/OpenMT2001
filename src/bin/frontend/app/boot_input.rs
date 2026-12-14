@@ -5,6 +5,7 @@ use winit::{event::MouseButton, keyboard::NamedKey};
 /// The last boot stage: the 3D intro and the menu. Stages 0..3 are the
 /// publisher movie (0), the studio logo (1) and the legal notice (2).
 const INTRO_STAGE: usize = 3;
+const NOTICE_STAGE: usize = 2;
 
 pub(super) enum Event {
     Key(NamedKey),
@@ -29,6 +30,17 @@ pub(super) fn next(stage: usize, event: Event) -> usize {
         Event::Key(key) if stage < INTRO_STAGE && is_skip_key(key) => INTRO_STAGE,
         Event::Click if stage < INTRO_STAGE => INTRO_STAGE,
         Event::Key(_) | Event::Click => stage,
+    }
+}
+
+/// The original shows the legal notice only when the game runs in the
+/// language `usa`; in every other language the studio logo is followed at
+/// once by the loading picture. `stage` is where the boot would go next.
+pub(super) fn skip_absent_notice(stage: usize, has_notice: bool) -> usize {
+    if stage == NOTICE_STAGE && !has_notice {
+        INTRO_STAGE
+    } else {
+        stage
     }
 }
 
@@ -161,6 +173,25 @@ mod tests {
         for key in SKIP_KEYS {
             assert_eq!(next(INTRO_STAGE, Event::Key(key)), INTRO_STAGE);
         }
+    }
+
+    #[test]
+    fn a_language_without_the_legal_notice_goes_from_the_logo_to_loading() {
+        // `usa` keeps all four stages.
+        assert_eq!(
+            skip_absent_notice(next(1, Event::Completed), true),
+            NOTICE_STAGE
+        );
+        // Every other language: the movie, the logo, then loading.
+        assert_eq!(skip_absent_notice(next(0, Event::Completed), false), 1);
+        assert_eq!(
+            skip_absent_notice(next(1, Event::Completed), false),
+            INTRO_STAGE
+        );
+        assert_eq!(
+            skip_absent_notice(next(0, Event::Click), false),
+            INTRO_STAGE
+        );
     }
 
     #[test]

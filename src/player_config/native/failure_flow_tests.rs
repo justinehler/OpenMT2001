@@ -216,8 +216,10 @@ fn a_folder_holding_only_a_disc_image_offers_it_and_the_offer_is_taken() {
 #[test]
 fn declining_the_offer_returns_to_the_chooser_and_cancel_closes_setup() {
     let temp = tempfile::tempdir().unwrap();
+    // Further down than setup looks by itself (three folders below the chosen
+    // one), so the folder is offered instead of used.
     let outer = temp.path().join("outer");
-    synthetic(&outer.join("inner"));
+    synthetic(&outer.join("inner/second/third"));
     let elsewhere = discovery::tests::tree(&temp.path().join("elsewhere"));
     // Choose another: the person's second pick is used instead.
     let mut flow = Flow::picking(&[&outer, &elsewhere.assets]);
@@ -342,7 +344,12 @@ fn a_shortcut_in_a_disc_folder_is_named() {
     let temp = tempfile::tempdir().unwrap();
     let disc = temp.path().join("disc");
     synthetic(&disc);
+    // A shortcut nobody needs is left out of the reading, as a stray file is.
     std::os::unix::fs::symlink(temp.path(), disc.join("monopoly tycoon/max/my shortcut")).unwrap();
+    // One in the place of a file the game needs is named.
+    let needed = disc.join("monopoly tycoon/max/archive.bin");
+    fs::remove_file(&needed).unwrap();
+    std::os::unix::fs::symlink(temp.path(), &needed).unwrap();
     let mut flow = Flow::picking(&[&disc]);
     assert!(run(&mut flow, temp.path()).is_none());
     let text = &flow.retries[0];
@@ -350,7 +357,8 @@ fn a_shortcut_in_a_disc_folder_is_named() {
         text.contains("shortcut (link) that setup cannot read"),
         "{text}"
     );
-    assert!(text.contains("'my shortcut'"), "{text}");
+    assert!(text.contains("'archive.bin'"), "{text}");
+    assert!(!text.contains("my shortcut"), "{text}");
     assert!(!text.contains("symlink"), "{text}");
 }
 

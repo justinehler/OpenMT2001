@@ -83,14 +83,18 @@ fn look_inside(folder: &Path, usable: impl Fn(&Path) -> bool) -> Option<Nearby> 
         };
         if kind.is_dir() {
             folders.push(path);
-        } else if kind.is_file() && has_extension(&path, "iso") {
+        } else if kind.is_file() && super::disc::is_disc_image_name(&path) {
             images.push(path);
         } else if kind.is_file() && is_patch(&name) && patch.is_none() {
             patch = Some(name);
         }
     }
     let mut candidates: Vec<(PathBuf, Found)> = Vec::new();
-    candidates.extend(images.into_iter().map(|p| (p, Found::DiscImage)));
+    candidates.extend(
+        one_per_image(images)
+            .into_iter()
+            .map(|p| (p, Found::DiscImage)),
+    );
     candidates.extend(folders.into_iter().map(|p| (p, Found::Folder)));
     let mut usable_ones = candidates.into_iter().filter(|(path, _)| usable(path));
     match (usable_ones.next(), usable_ones.next()) {
@@ -99,6 +103,34 @@ fn look_inside(folder: &Path, usable: impl Fn(&Path) -> bool) -> Option<Nearby> 
         (Some(_), Some(_)) => None,
         (None, _) => patch.map(Nearby::PatchInside),
     }
+}
+
+/// A disc image can come as several files (`.cue` beside its `.bin`, `.ccd`
+/// beside `.img`, `.mds` beside `.mdf`); the descriptor stands for the pair, so
+/// the data file next to one is the same disc and is not offered again.
+fn one_per_image(images: Vec<PathBuf>) -> Vec<PathBuf> {
+    let described = |image: &Path, data: &[&str], descriptors: &[&str]| {
+        data.iter().any(|d| has_extension(image, d))
+            && descriptors.iter().any(|descriptor| {
+                images.iter().any(|other| {
+                    has_extension(other, descriptor)
+                        && other.file_stem().is_some_and(|stem| {
+                            image
+                                .file_stem()
+                                .is_some_and(|mine| stem.eq_ignore_ascii_case(mine))
+                        })
+                })
+            })
+    };
+    images
+        .iter()
+        .filter(|image| {
+            !described(image, &["bin"], &["cue"])
+                && !described(image, &["img"], &["ccd"])
+                && !described(image, &["mdf"], &["mds"])
+        })
+        .cloned()
+        .collect()
 }
 
 const NEXT_FOR_PATCH: &str = "A patch needs the full game first. Choose your installed game, its disc folder or an ISO file; setup asks for the patch later.";
@@ -171,6 +203,37 @@ mod tests {
         );
         // A disc image that does not pass the check is not offered.
         assert_eq!(look(temp.path(), |_| false), None);
+    }
+
+    #[test]
+    fn a_sheet_or_descriptor_stands_for_the_image_files_beside_it() {
+        for (data, descriptor) in [("bin", "cue"), ("img", "ccd"), ("mdf", "mds")] {
+            let temp = tempfile::tempdir().unwrap();
+            touch(&temp.path().join(format!("Disc.{data}")));
+            touch(
+                &temp
+                    .path()
+                    .join(format!("Disc.{}", descriptor.to_uppercase())),
+            );
+            // One disc, however many files it comes in.
+            assert_eq!(
+                look(temp.path(), |_| true),
+                Some(Nearby::Use {
+                    path: temp
+                        .path()
+                        .join(format!("Disc.{}", descriptor.to_uppercase())),
+                    what: Found::DiscImage
+                }),
+                "{data}"
+            );
+        }
+        // A data file with no descriptor is a disc on its own; two unrelated
+        // discs are two choices, so nothing is offered.
+        let temp = tempfile::tempdir().unwrap();
+        touch(&temp.path().join("One.bin"));
+        assert!(look(temp.path(), |_| true).is_some());
+        touch(&temp.path().join("Two.mdf"));
+        assert_eq!(look(temp.path(), |_| true), None);
     }
 
     #[test]

@@ -92,9 +92,16 @@ fn prepare_failed(path: &Path, error: impl std::fmt::Display) -> String {
     )
 }
 fn build_view(source: &Path, view: &Path) -> Result<(), String> {
-    for name in ["parameters", "scripts", "profiles", "US"] {
+    for name in ["parameters", "scripts", "profiles"] {
         let target = source.content_join(name);
         if target.is_dir() {
+            link_directory(&target, &view.join(name))?;
+        }
+    }
+    // Every group that carries its own language folder (`US` on the US disc,
+    // `English`, `Dutch`, ... on a multi-language one) keeps its own name.
+    for target in super::language::language_groups(source) {
+        if let Some(name) = target.file_name() {
             link_directory(&target, &view.join(name))?;
         }
     }
@@ -277,6 +284,37 @@ mod tests {
         prepare(&mut paths, &temp.path().join("config")).unwrap();
         assert_eq!(paths.assets, view);
         assert!(!source.join("Standard").exists());
+    }
+
+    #[test]
+    fn every_group_with_its_own_language_folder_is_linked_by_its_own_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("game");
+        let write = |name: &str, bytes: &[u8]| {
+            let path = source.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        };
+        write("gamedata/screens/a.tga", b"synthetic one");
+        write("English/language/gb/tycoon.off", b"english");
+        write("Dutch/language/hol/tycoon.off", b"dutch");
+        write("Extras/readme.txt", b"synthetic two");
+        let mut paths = GamePaths {
+            assets: source,
+            ..GamePaths::default()
+        };
+        prepare(&mut paths, &temp.path().join("config")).unwrap();
+        let view = paths.assets;
+        for (name, expected) in [
+            ("English/language/gb/tycoon.off", "english"),
+            ("Dutch/language/hol/tycoon.off", "dutch"),
+        ] {
+            assert_eq!(
+                fs::read(view.content_join(name)).unwrap(),
+                expected.as_bytes()
+            );
+        }
+        assert!(!view.join("Extras").exists());
     }
 
     #[test]

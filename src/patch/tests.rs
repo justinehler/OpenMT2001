@@ -390,7 +390,7 @@ fn original_patch_payloads_match_preserved_files() {
         for group in patch
             .file_groups()
             .iter()
-            .filter(|group| runtime(&group.name))
+            .filter(|group| runtime(&patch.cabinet, group))
         {
             let mut pending = vec![expected.join(&group.name)];
             while let Some(directory) = pending.pop() {

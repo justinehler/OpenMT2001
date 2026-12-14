@@ -15,6 +15,9 @@ pub(super) const FOUND_HERE: &str = "Found on this computer";
 
 pub(super) const FOLDER_READY: &str = "Ready to play";
 pub(super) const CHANGE: &str = "Change...";
+/// Beside the language of a copy that holds several: each press moves to the
+/// next one, in place.
+pub(super) const CHANGE_LANGUAGE: &str = "Change language";
 pub(super) const ADD_PATCH: &str = "Add patch...";
 pub(super) const LOOKING_FOR_PATCH: &str = "Looking for a patch...";
 pub(super) const SPACE_TOO_SMALL_HINT: &str = "Choose a folder on a disk with more room.";

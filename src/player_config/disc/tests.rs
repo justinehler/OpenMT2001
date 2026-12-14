@@ -23,10 +23,98 @@ fn common(b: &mut [u8]) {
     put32(b, 4, 0x0100600c);
 }
 
+type Groups<'a> = &'a [(&'a str, &'a [&'a str])];
+
+/// The files the engine reads from the top of the game folder.
+const SCENE: [&str; 4] = [
+    "mc.exe",
+    "max/archive.DIR",
+    "max/archive.bin",
+    "max/BuildEditorModels/BuildFile.dat",
+];
+/// The language of a disc made for one region: inside the regional group.
+const REGIONAL: Groups = &[(
+    "US",
+    &[
+        "language/usa/tycoon.off",
+        "language/usa/tycoon.bin",
+        "language/usa/Warning.tga",
+        "language/usa/loading.tga",
+    ],
+)];
+/// A disc in several languages: one group for each, under a name of its own,
+/// and no legal-notice picture. English is deliberately not the first group.
+const BY_LANGUAGE: Groups = &[
+    (
+        "Invented Second Tongue",
+        &[
+            "language/f/tycoon.off",
+            "language/f/tycoon.bin",
+            "language/f/loading.tga",
+        ],
+    ),
+    (
+        "Invented First Tongue",
+        &[
+            "language/gb/tycoon.off",
+            "language/gb/tycoon.bin",
+            "language/gb/loading.tga",
+        ],
+    ),
+    (
+        "Invented Third Tongue",
+        &[
+            "language/hol/tycoon.off",
+            "language/hol/tycoon.bin",
+            "language/hol/loading.tga",
+        ],
+    ),
+];
+
+/// How a made-up disc is laid out.
+#[derive(Clone, Copy)]
+pub(crate) struct Layout<'a> {
+    /// The groups that hold language files.
+    pub languages: Groups<'a>,
+    /// Further groups: installer support groups (`<...>`) setup must leave on
+    /// the disc, and any other game data.
+    pub more: Groups<'a>,
+    /// The folder of the source that holds `data1.hdr`.
+    pub folder: &'a str,
+    /// The folder that holds the program and the scene archive loose; none
+    /// when the edition packs them into the cabinet (put them in `more`).
+    pub loose: Option<&'a str>,
+    /// Whether the publisher movie is on the disc.
+    pub movie: bool,
+}
+impl<'a> Layout<'a> {
+    pub(crate) const REGIONAL: Layout<'static> = Layout {
+        languages: REGIONAL,
+        more: &[],
+        folder: "monopoly tycoon",
+        loose: Some("monopoly tycoon"),
+        movie: true,
+    };
+}
+
 /// Entirely made-up cabinet and ISO payloads, generated rather than shipped.
 pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    synthetic_with(root, Layout::REGIONAL)
+}
+/// The same made-up disc in several languages (see `BY_LANGUAGE`).
+pub(crate) fn synthetic_by_language(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    synthetic_with(
+        root,
+        Layout {
+            languages: BY_LANGUAGE,
+            ..Layout::REGIONAL
+        },
+    )
+}
+/// Returns the files a copy must hold, by their place in the copy.
+pub(crate) fn synthetic_with(root: &Path, layout: Layout) -> BTreeMap<String, Vec<u8>> {
     let mut expected = BTreeMap::new();
-    let listed: &[(&str, &[&str])] = &[
+    let shared: Groups = &[
         (
             "Standard",
             &[
@@ -36,15 +124,6 @@ pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
                 "fonts/example.tab",
                 "fonts/tahoma12bldnoantip.tab",
                 "fonts/tahoma10bldnoantip.tab",
-            ],
-        ),
-        (
-            "US",
-            &[
-                "language/usa/tycoon.off",
-                "language/usa/tycoon.bin",
-                "language/usa/Warning.tga",
-                "language/usa/loading.tga",
             ],
         ),
         (
@@ -79,14 +158,20 @@ pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
                 "DEFAULT/sound.lua",
             ],
         ),
-        ("Installer", &["never-run.exe"]),
+        ("<Support>Installer", &["never-run.exe"]),
     ];
-    let mut groups: Vec<(String, Vec<String>)> = listed
+    let mut groups: Vec<(String, Vec<String>)> = shared
         .iter()
+        .chain(layout.languages)
+        .chain(layout.more)
         .map(|(group, files)| {
             (
                 (*group).to_owned(),
-                files.iter().map(|file| (*file).to_owned()).collect(),
+                files
+                    .iter()
+                    .filter(|file| layout.movie || !file.ends_with(".mpg"))
+                    .map(|file| (*file).to_owned())
+                    .collect(),
             )
         })
         .collect();
@@ -95,6 +180,9 @@ pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
         let Some((group, name)) = item.path.split_once('/') else {
             continue;
         };
+        if !layout.movie && item.optional {
+            continue;
+        }
         if let Some((_, files)) = groups.iter_mut().find(|(known, _)| known == group)
             && !files.iter().any(|file| file.eq_ignore_ascii_case(name))
         {
@@ -143,8 +231,13 @@ pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
             put16(&mut table, at + 62, index as u16);
             put16(&mut table, at + 85, 1);
             volume.extend_from_slice(&payload);
-            if group != "Installer" {
-                expected.insert(path, payload);
+            // Groups the installer reserves for itself start with `<`; every
+            // other group is game data.
+            if !group.starts_with('<') {
+                // A program or scene file packed into the cabinet is copied to
+                // the place the engine reads it.
+                let packed = SCENE.iter().find(|place| place.eq_ignore_ascii_case(name));
+                expected.insert(packed.map_or(path, |place| (*place).to_owned()), payload);
             }
             index += 1;
         }
@@ -157,21 +250,19 @@ pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
     put32(&mut header, 16, descriptor.len() as u32);
     header.extend(descriptor);
     header.extend(table);
-    let disc = root.join("monopoly tycoon");
+    let disc = root.join(layout.folder);
     fs::create_dir_all(&disc).unwrap();
     fs::write(disc.join("data1.hdr"), header).unwrap();
     fs::write(disc.join("data1.cab"), volume).unwrap();
-    for path in [
-        "mc.exe",
-        "max/archive.DIR",
-        "max/archive.bin",
-        "max/BuildEditorModels/BuildFile.dat",
-    ] {
-        let payload = crate::player_config::validation::tests::bytes(path);
-        let output = disc.join(path);
-        fs::create_dir_all(output.parent().unwrap()).unwrap();
-        fs::write(output, &payload).unwrap();
-        expected.insert(path.into(), payload);
+    if let Some(loose) = layout.loose {
+        let loose = root.join(loose);
+        for path in SCENE {
+            let payload = crate::player_config::validation::tests::bytes(path);
+            let output = loose.join(path);
+            fs::create_dir_all(output.parent().unwrap()).unwrap();
+            fs::write(output, &payload).unwrap();
+            expected.insert(path.into(), payload);
+        }
     }
     fs::write(disc.join("setup.exe"), b"never execute this synthetic file").unwrap();
     expected
@@ -692,4 +783,626 @@ fn copy_confirmation_uses_player_words_and_readable_space_units() {
     assert!(text.contains("original files stay unchanged"));
     assert!(!text.contains("five game paths"));
     assert!(!text.contains("exactly"));
+}
+
+/// Copies the plan to a private place and returns the files it holds there,
+/// without the marker of an unfinished copy.
+fn copied(plan: &DiscPlan, scratch: &Path, name: &str) -> (StagedGame, BTreeMap<String, Vec<u8>>) {
+    let staged = plan
+        .extract(&scratch.join(name), |_| Ok(u64::MAX), |_| true)
+        .unwrap();
+    let mut files = walk(&staged.paths.assets);
+    assert!(files.remove(".incomplete").is_some(), "not published yet");
+    assert!(
+        files
+            .remove(crate::player_config::staging::MANAGED_MARKER)
+            .is_some(),
+        "the copy is marked as the engine's"
+    );
+    (staged, files)
+}
+fn english() -> crate::player_config::language::Pretend {
+    crate::player_config::language::Pretend::computer_speaks("en_US")
+}
+
+#[test]
+fn a_disc_in_several_languages_copies_each_one_and_starts_in_english() {
+    let _english = english();
+    let scratch = crate::fixtures::ScratchDirectory::new("DISC_BY_LANGUAGE");
+    let folder = scratch.0.join("source");
+    let expected = synthetic_by_language(&folder);
+    let originals = walk(&folder);
+    let iso = scratch.0.join("disc.iso");
+    synthetic_iso(&folder, &iso);
+    for (index, source) in [&folder, &iso].into_iter().enumerate() {
+        let plan = plan(source);
+        // English first although its group is not the first on the disc, then
+        // the others by folder name.
+        assert_eq!(plan.locales(), ["gb", "f", "hol"]);
+        assert_eq!(plan.file_count(), expected.len());
+        let (staged, files) = copied(&plan, &scratch.0, &format!("data-{index}"));
+        // Every group is copied as the cabinet names it; a language is found
+        // by its files, not by the name of the group that holds it.
+        assert_eq!(files, expected);
+        assert_eq!(
+            staged.paths.language,
+            staged
+                .paths
+                .assets
+                .join("Invented First Tongue/language/gb")
+        );
+        // No language here shows the legal notice, so the copy is complete
+        // without that picture.
+        assert!(!expected.keys().any(|name| name.contains("Warning")));
+        staged.paths.validate().unwrap();
+        assert!(crate::player_config::content::missing(&staged.paths, false).is_empty());
+        // Finished, the copy is itself a folder setup accepts.
+        fs::remove_file(staged.paths.assets.join(".incomplete")).unwrap();
+        let Detected::Installed(again) = detect(&staged.paths.assets).ok().unwrap() else {
+            panic!("a finished copy is an installed folder");
+        };
+        assert_eq!(again.language, staged.paths.language);
+    }
+    assert_eq!(walk(&folder), originals);
+}
+/// A plain image written as raw CD sectors (sync, header, data, padding).
+fn as_raw_sectors(plain: &[u8]) -> Vec<u8> {
+    const SYNC: [u8; 12] = [0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0];
+    let mut raw = Vec::new();
+    for (number, sector) in plain.chunks(2048).enumerate() {
+        let mut physical = vec![0u8; 2352];
+        physical[..12].copy_from_slice(&SYNC);
+        physical[12..16].copy_from_slice(&[0, 2, number as u8, 1]);
+        physical[16..16 + sector.len()].copy_from_slice(sector);
+        raw.extend(physical);
+    }
+    raw
+}
+#[test]
+fn a_cue_sheet_or_descriptor_opens_the_disc_it_describes() {
+    let scratch = crate::fixtures::ScratchDirectory::new("DISC_DESCRIPTORS");
+    let folder = scratch.0.join("source");
+    let expected = synthetic_by_language(&folder);
+    let plain = scratch.0.join("plain.iso");
+    synthetic_iso(&folder, &plain);
+    let raw = as_raw_sectors(&fs::read(&plain).unwrap());
+    let cases = [
+        (
+            "Game.bin",
+            "Game.cue",
+            "FILE \"game.BIN\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n",
+        ),
+        ("Game.img", "Game.ccd", "[CloneCD]\nVersion=3\n"),
+        ("Game.mdf", "Game.mds", "MEDIA DESCRIPTOR"),
+    ];
+    for (index, (data, descriptor, text)) in cases.into_iter().enumerate() {
+        let place = scratch.0.join(format!("disc-{index}"));
+        fs::create_dir_all(&place).unwrap();
+        fs::write(place.join(data), &raw).unwrap();
+        fs::write(place.join(descriptor), text).unwrap();
+        // The description opens the disc, and so does the data file.
+        for source in [place.join(descriptor), place.join(data)] {
+            let plan = plan(&source);
+            assert_eq!(plan.file_count(), expected.len(), "{descriptor}");
+            let (_, files) = copied(&plan, &scratch.0, &format!("raw-{index}"));
+            assert_eq!(files, expected, "{descriptor}");
+        }
+    }
+    // A sheet that names nothing beside it is refused in plain words.
+    let lost = scratch.0.join("lost");
+    fs::create_dir_all(&lost).unwrap();
+    fs::write(lost.join("Lost.cue"), "FILE \"gone.bin\" BINARY\n").unwrap();
+    let error = DiscPlan::open(&lost.join("Lost.cue")).err().unwrap();
+    assert!(error.to_string().contains("disc image file"), "{error}");
+}
+#[test]
+fn the_language_the_computer_speaks_is_the_default_when_the_disc_has_it() {
+    let scratch = crate::fixtures::ScratchDirectory::new("DISC_OS_LANGUAGE");
+    let folder = scratch.0.join("source");
+    synthetic_by_language(&folder);
+    for (tag, first) in [
+        ("fr_CA.UTF-8", "f"),
+        ("nl-NL", "hol"),
+        ("en_GB", "gb"),
+        // Languages the disc lacks leave English.
+        ("de_DE", "gb"),
+        ("ja_JP", "gb"),
+    ] {
+        let _computer = crate::player_config::language::Pretend::computer_speaks(tag);
+        let plan = plan(&folder);
+        assert_eq!(plan.locales()[0], first, "{tag}");
+        assert_eq!(plan.locales().len(), 3, "{tag}");
+        let (staged, _) = copied(&plan, &scratch.0, &format!("data-{tag}"));
+        assert_eq!(
+            staged.paths.language.file_name().unwrap().to_string_lossy(),
+            first,
+            "{tag}"
+        );
+    }
+}
+#[test]
+fn a_disc_for_one_region_keeps_its_layout_and_its_one_language() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("source");
+    let expected = synthetic(&folder);
+    let plan = plan(&folder);
+    assert_eq!(plan.locales(), ["usa"]);
+    assert!(expected.contains_key("US/language/usa/Warning.tga"));
+    assert_eq!(plan.file_count(), expected.len());
+}
+#[test]
+fn any_folder_with_both_text_banks_is_a_language_whatever_it_is_called() {
+    let _english = english();
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("source");
+    let more: Groups = &[
+        (
+            "Euro Pack",
+            &[
+                "Language/Nederlands/TYCOON.OFF",
+                "Language/Nederlands/Tycoon.Bin",
+                "Language/Nederlands/loading.tga",
+            ],
+        ),
+        // One bank is not a language; neither is a folder too deep.
+        ("Half", &["language/zz/tycoon.bin"]),
+        (
+            "Deep",
+            &[
+                "language/ita/more/tycoon.off",
+                "language/ita/more/tycoon.bin",
+            ],
+        ),
+        // A group the installer keeps for itself.
+        (
+            "<Support>Languages",
+            &["language/spa/tycoon.off", "language/spa/tycoon.bin"],
+        ),
+    ];
+    let expected = synthetic_with(
+        &folder,
+        Layout {
+            more,
+            ..Layout::REGIONAL
+        },
+    );
+    let plan = plan(&folder);
+    assert_eq!(plan.locales(), ["usa", "Nederlands"]);
+    assert_eq!(plan.file_count(), expected.len());
+    let (staged, files) = copied(&plan, temp.path(), "data");
+    assert_eq!(files, expected);
+    assert!(!files.keys().any(|name| name.contains("spa/")));
+    // Setup reads the copy's languages the same way. The unknown name is only
+    // a label; a folder named for a language the game shipped in (`ita`) is
+    // kept as one a patch may still fill in, but a folder with one bank and
+    // an unknown name (`zz`) is not a language.
+    let names: Vec<String> = crate::player_config::language::folders(&staged.paths.assets, None)
+        .iter()
+        .map(|folder| folder.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["usa", "ita", "Nederlands"]);
+}
+#[test]
+fn the_installer_header_may_be_a_few_folders_down_with_the_program_above_it() {
+    let _english = english();
+    let scratch = crate::fixtures::ScratchDirectory::new("DISC_NESTED");
+    for (name, layout, found) in [
+        // An installer in its own folder, the program and scene at the top.
+        (
+            "setup",
+            Layout {
+                folder: "Setup/Disk1",
+                loose: Some(""),
+                ..Layout::REGIONAL
+            },
+            true,
+        ),
+        // A short 8.3 name three folders down.
+        (
+            "short",
+            Layout {
+                folder: "Game/Disc/MONOPO~1",
+                loose: Some("Game/Disc/MONOPO~1"),
+                ..Layout::REGIONAL
+            },
+            true,
+        ),
+        // Four folders down is too far.
+        (
+            "deep",
+            Layout {
+                folder: "a/b/c/d",
+                loose: Some("a/b/c/d"),
+                ..Layout::REGIONAL
+            },
+            false,
+        ),
+    ] {
+        let folder = scratch.0.join(name);
+        let expected = synthetic_with(&folder, layout);
+        let iso = scratch.0.join(format!("{name}.iso"));
+        synthetic_iso(&folder, &iso);
+        for source in [&folder, &iso] {
+            match (found, detect(source)) {
+                (true, Ok(Detected::Disc(plan))) => {
+                    assert_eq!(plan.file_count(), expected.len(), "{name}");
+                    let (_, files) = copied(&plan, &scratch.0, &format!("{name}-data"));
+                    assert_eq!(files, expected, "{name}");
+                }
+                (false, Err(problem)) => {
+                    assert!(
+                        problem.technical.contains("data1.hdr was not found"),
+                        "{}",
+                        problem.technical
+                    );
+                }
+                (_, other) => panic!("{name}: {:?}", other.err().map(|p| p.technical)),
+            }
+        }
+    }
+}
+#[test]
+fn the_folder_named_for_the_game_wins_over_a_neighbouring_installer() {
+    let scratch = crate::fixtures::ScratchDirectory::new("DISC_NEIGHBOURS");
+    let folder = scratch.0.join("source");
+    let expected = synthetic_with(
+        &folder,
+        Layout {
+            folder: "Monopoly Tycoon Disc",
+            loose: Some("Monopoly Tycoon Disc"),
+            ..Layout::REGIONAL
+        },
+    );
+    // Another installer's header beside it, as bad as can be.
+    fs::create_dir_all(folder.join("Aaa Other Game")).unwrap();
+    fs::write(folder.join("Aaa Other Game/data1.hdr"), b"not a header").unwrap();
+    let plan = plan(&folder);
+    assert_eq!(plan.file_count(), expected.len());
+}
+#[test]
+fn an_edition_that_packs_the_program_and_scene_files_into_the_cabinet_is_copied_whole() {
+    let scratch = crate::fixtures::ScratchDirectory::new("DISC_PACKED");
+    let folder = scratch.0.join("source");
+    let more: Groups = &[(
+        "Program Files",
+        &[
+            "mc.exe",
+            "max/archive.DIR",
+            "max/archive.bin",
+            "max/BuildEditorModels/BuildFile.dat",
+        ],
+    )];
+    let expected = synthetic_with(
+        &folder,
+        Layout {
+            more,
+            loose: None,
+            ..Layout::REGIONAL
+        },
+    );
+    for name in SCENE {
+        assert!(expected.contains_key(name), "{name}");
+    }
+    let iso = scratch.0.join("disc.iso");
+    synthetic_iso(&folder, &iso);
+    for (index, source) in [&folder, &iso].into_iter().enumerate() {
+        let plan = plan(source);
+        let (staged, files) = copied(&plan, &scratch.0, &format!("data-{index}"));
+        assert_eq!(files, expected);
+        staged.paths.validate().unwrap();
+        // The program can be read in place from the cabinet to name its release.
+        #[cfg(feature = "native")]
+        assert_eq!(plan.release(), "unrecognized");
+    }
+}
+#[test]
+fn a_disc_without_the_publisher_movie_is_as_good_as_an_installed_folder_without_it() {
+    let scratch = crate::fixtures::ScratchDirectory::new("DISC_NO_MOVIE");
+    let folder = scratch.0.join("source");
+    let expected = synthetic_with(
+        &folder,
+        Layout {
+            movie: false,
+            ..Layout::REGIONAL
+        },
+    );
+    assert!(!expected.keys().any(|name| name.ends_with(".mpg")));
+    let iso = scratch.0.join("disc.iso");
+    synthetic_iso(&folder, &iso);
+    for (index, source) in [&folder, &iso].into_iter().enumerate() {
+        let plan = plan(source);
+        let (staged, files) = copied(&plan, &scratch.0, &format!("data-{index}"));
+        assert_eq!(files, expected);
+        staged.paths.validate().unwrap();
+        // The report says so, and does not call the copy broken.
+        let gaps = crate::player_config::content::missing(&staged.paths, false);
+        assert_eq!(gaps.len(), 1);
+        assert!(!gaps[0].fatal);
+        assert_eq!(gaps[0].files, ["Standard/infogrames.mpg"]);
+    }
+}
+#[test]
+fn a_disc_that_holds_the_game_already_unpacked_is_copied_without_an_installer() {
+    let _english = english();
+    let scratch = crate::fixtures::ScratchDirectory::new("DISC_UNPACKED");
+    let tree = scratch.0.join("source/Monopoly Tycoon");
+    let paths = crate::player_config::discovery::tests::tree(&tree);
+    // What an uninstaller and a player leave beside the game stays behind.
+    fs::create_dir_all(tree.join("save")).unwrap();
+    fs::write(tree.join("save/slot1.sav"), b"invented").unwrap();
+    fs::write(
+        tree.join("unins000.exe"),
+        b"never execute this synthetic file",
+    )
+    .unwrap();
+    // A group's own language folder is kept too.
+    let group = tree.join("English/language/gb");
+    fs::create_dir_all(&group).unwrap();
+    for name in ["tycoon.off", "tycoon.bin", "loading.tga"] {
+        fs::write(group.join(name), b"invented").unwrap();
+    }
+    let originals = walk(&scratch.0.join("source"));
+    let iso = scratch.0.join("disc.iso");
+    synthetic_iso(&scratch.0.join("source"), &iso);
+    let Detected::Disc(plan) = detect(&iso).ok().unwrap() else {
+        panic!("an image holding an unpacked game is a disc to copy");
+    };
+    assert_eq!(plan.locales(), ["usa", "gb"]);
+    let (staged, files) = copied(&plan, &scratch.0, "data");
+    assert!(files.contains_key("mc.exe"));
+    assert!(files.contains_key("gamedata/infogrames.mpg"));
+    assert!(files.contains_key("English/language/gb/tycoon.bin"));
+    assert!(
+        files
+            .keys()
+            .all(|name| !name.starts_with("save/") && !name.contains("unins"))
+    );
+    assert_eq!(files.len(), walk(&paths.assets).len() - 2);
+    staged.paths.validate().unwrap();
+    assert!(crate::player_config::content::missing(&staged.paths, false).is_empty());
+    assert_eq!(walk(&scratch.0.join("source")), originals);
+}
+#[test]
+fn a_folder_setup_unpacked_before_or_an_extractor_made_is_accepted_but_not_a_half_copy() {
+    let _english = english();
+    let scratch = crate::fixtures::ScratchDirectory::new("DISC_UNSHIELD");
+    let folder = scratch.0.join("source");
+    synthetic_by_language(&folder);
+    let plan = plan(&folder);
+    let (staged, files) = copied(&plan, &scratch.0, "data");
+    // While copying, the folder is marked unfinished and is not a game.
+    let unfinished = detect(&staged.paths.assets).err().unwrap();
+    assert!(
+        unfinished.technical.contains("did not finish"),
+        "{}",
+        unfinished.technical
+    );
+    fs::remove_file(staged.paths.assets.join(".incomplete")).unwrap();
+    let Detected::Installed(found) = detect(&staged.paths.assets).ok().unwrap() else {
+        panic!("a finished copy is a game folder");
+    };
+    assert_eq!(found.assets, staged.paths.assets.canonicalize().unwrap());
+    assert!(found.validate().is_ok());
+    assert_eq!(files.len(), plan.file_count());
+    // Installer or patch pieces without the parameters and scripts are not.
+    let pieces = scratch.0.join("pieces");
+    fs::create_dir_all(pieces.join("Standard")).unwrap();
+    assert!(
+        detect(&pieces)
+            .err()
+            .unwrap()
+            .technical
+            .contains("installer or patch pieces")
+    );
+}
+#[test]
+fn stray_files_in_a_disc_folder_do_not_stop_setup_reading_the_rest() {
+    let scratch = crate::fixtures::ScratchDirectory::new("DISC_STRAY");
+    let folder = scratch.0.join("source");
+    let expected = synthetic(&folder);
+    let disc = folder.join("monopoly tycoon");
+    // The marker a folder with a custom icon holds, a thumbnail cache and a name
+    // with a character no disc could hold.
+    // (Not every file system can hold every one of these, which is no matter.)
+    let _ = fs::write(disc.join("Icon\r"), b"");
+    let _ = fs::write(disc.join("max/Thumbs.db."), b"x");
+    let _ = fs::write(disc.join("max/CON.txt"), b"x");
+    // Two names that differ only in letter case.
+    let _ = fs::write(disc.join("README.TXT"), b"x");
+    let _ = fs::write(disc.join("readme.txt"), b"y");
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = disc.join(std::ffi::OsStr::from_bytes(b"max/\xff\xfe broken"));
+        let _ = fs::write(odd, b"x");
+        std::os::unix::fs::symlink("/", disc.join("Applications")).unwrap();
+        std::os::unix::fs::symlink(disc.join("setup.exe"), disc.join("max/shortcut")).unwrap();
+    }
+    let plan = plan(&folder);
+    assert_eq!(plan.file_count(), expected.len());
+    let (staged, files) = copied(&plan, &scratch.0, "data");
+    assert_eq!(files, expected);
+    staged.paths.validate().unwrap();
+    // A link in the place of something the game needs is still named.
+    #[cfg(unix)]
+    {
+        fs::remove_file(disc.join("mc.exe")).unwrap();
+        std::os::unix::fs::symlink(disc.join("setup.exe"), disc.join("mc.exe")).unwrap();
+        let problem = detect(&folder).err().unwrap();
+        assert!(problem.message.contains("mc.exe"), "{}", problem.message);
+        assert!(
+            problem.message.to_lowercase().contains("shortcut")
+                || problem.message.to_lowercase().contains("link"),
+            "{}",
+            problem.message
+        );
+    }
+}
+#[test]
+fn a_drive_the_system_will_not_resolve_is_still_a_source() {
+    fn refuses(_: &Path) -> io::Result<PathBuf> {
+        Err(io::Error::from_raw_os_error(1))
+    }
+    let scratch = crate::fixtures::ScratchDirectory::new("DISC_DRIVE_ROOT");
+    let folder = scratch.0.join("source");
+    synthetic(&folder);
+    // The disc's root is a folder the system refuses to canonicalize, as the
+    // root of an optical drive can be on Windows.
+    let media = Media::open_with(&folder, refuses).unwrap();
+    assert!(
+        media
+            .list("monopoly tycoon")
+            .unwrap()
+            .iter()
+            .any(|entry| entry.name == "data1.hdr")
+    );
+    assert!(media.open_file("monopoly tycoon/mc.exe").is_ok());
+}
+#[test]
+fn a_disc_without_a_complete_language_says_which_file_is_missing() {
+    let temp = tempfile::tempdir().unwrap();
+    // No language at all: the text bank is what is missing.
+    let none = temp.path().join("none");
+    synthetic_with(
+        &none,
+        Layout {
+            languages: &[],
+            ..Layout::REGIONAL
+        },
+    );
+    let problem = detect(&none).err().unwrap();
+    assert!(
+        problem
+            .technical
+            .contains("Incomplete disc: missing language/usa/tycoon.bin"),
+        "{}",
+        problem.technical
+    );
+    assert!(!problem.message.contains("usa/"), "{}", problem.message);
+    // The language the copy would start in lacks its loading picture.
+    let partial = temp.path().join("partial");
+    let short: Groups = &[(
+        "Invented Only Tongue",
+        &["language/ger/tycoon.off", "language/ger/tycoon.bin"],
+    )];
+    synthetic_with(
+        &partial,
+        Layout {
+            languages: short,
+            ..Layout::REGIONAL
+        },
+    );
+    let problem = detect(&partial).err().unwrap();
+    assert!(
+        problem
+            .technical
+            .contains("Incomplete disc: missing language/loading.tga"),
+        "{}",
+        problem.technical
+    );
+    assert!(
+        problem.message.contains("loading.tga"),
+        "{}",
+        problem.message
+    );
+    // The legal notice is asked only of the language that shows it.
+    let notice = temp.path().join("notice");
+    let american: Groups = &[(
+        "US",
+        &[
+            "language/usa/tycoon.off",
+            "language/usa/tycoon.bin",
+            "language/usa/loading.tga",
+        ],
+    )];
+    synthetic_with(
+        &notice,
+        Layout {
+            languages: american,
+            ..Layout::REGIONAL
+        },
+    );
+    let problem = detect(&notice).err().unwrap();
+    assert!(
+        problem.technical.contains("missing language/Warning.tga"),
+        "{}",
+        problem.technical
+    );
+    // A language that is whole is offered even beside one that is not.
+    let mixed = temp.path().join("mixed");
+    let both: Groups = &[
+        (
+            "Whole",
+            &[
+                "language/gb/tycoon.off",
+                "language/gb/tycoon.bin",
+                "language/gb/loading.tga",
+            ],
+        ),
+        ("Cut", &["language/f/tycoon.off", "language/f/tycoon.bin"]),
+    ];
+    synthetic_with(
+        &mixed,
+        Layout {
+            languages: both,
+            ..Layout::REGIONAL
+        },
+    );
+    assert_eq!(plan(&mixed).locales(), ["gb"]);
+}
+
+/// Puts a made-up patch on a made-up disc, two folders down beside the game.
+#[cfg(feature = "native")]
+pub(crate) fn carry_patch(disc: &Path, name: &str) -> PathBuf {
+    let folder = disc.join("invented bonus/updates");
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(name);
+    crate::patch::tests::synthetic_patch(&path);
+    path
+}
+#[cfg(feature = "native")]
+#[test]
+fn the_patches_a_disc_carries_are_copied_out_to_be_read_and_nothing_else_is() {
+    let scratch = crate::fixtures::ScratchDirectory::new("DISC_CARRIED_PATCH");
+    let folder = scratch.0.join("source");
+    synthetic_by_language(&folder);
+    assert!(
+        plan(&folder)
+            .copy_carried_patches(&scratch.0.join("none"))
+            .is_empty(),
+        "a disc without a patch has none"
+    );
+    let first = carry_patch(&folder, "invented-patch-1.exe");
+    let second = carry_patch(&folder, "Invented-Patch-2.exe");
+    carry_patch(&folder, "invented-patch-0.exe");
+    // Not patches by name, size or place.
+    let updates = folder.join("invented bonus/updates");
+    fs::write(updates.join("patch notes.txt"), vec![7; 4096]).unwrap();
+    fs::write(updates.join("tiny patch.exe"), b"small").unwrap();
+    fs::write(updates.join("installer.exe"), vec![7; 4096]).unwrap();
+    let deep = updates.join("too/deep");
+    fs::create_dir_all(&deep).unwrap();
+    fs::copy(&first, deep.join("zz-patch-9.exe")).unwrap();
+    let originals = walk(&folder);
+    let iso = scratch.0.join("disc.iso");
+    synthetic_iso(&folder, &iso);
+    for (index, source) in [&folder, &iso].into_iter().enumerate() {
+        let out = scratch.0.join(format!("out-{index}"));
+        let copies = plan(source).copy_carried_patches(&out);
+        // The two whose names sort last, the later one first, each a whole copy.
+        let names: Vec<_> = copies
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["Invented-Patch-2.exe", "invented-patch-1.exe"]);
+        assert_eq!(fs::read(&copies[0]).unwrap(), fs::read(&second).unwrap());
+        assert_eq!(fs::read(&copies[1]).unwrap(), fs::read(&first).unwrap());
+        assert!(copies.iter().all(|path| path.starts_with(&out)));
+        for copy in &copies {
+            crate::patch::Patch::open(copy).unwrap();
+        }
+    }
+    // The game itself is planned exactly as without them.
+    assert_eq!(plan(&folder).locales(), ["gb", "f", "hol"]);
+    assert_eq!(walk(&folder), originals);
 }

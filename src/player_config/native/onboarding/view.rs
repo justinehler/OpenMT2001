@@ -506,7 +506,21 @@ impl Painter<'_> {
                 } else {
                     details
                 };
-                let details = self.fonts.fit(&details, 13., false, text_w);
+                // A copy in several languages: the way to switch sits at the
+                // end of the same line, and the line shows the one chosen.
+                let mut details_w = text_w;
+                if info.offers_languages() {
+                    let link_w = self.width(copy::CHANGE_LANGUAGE, 13., false);
+                    details_w -= link_w + 24.;
+                    self.link(
+                        Control::Language,
+                        text_x + text_w - link_w,
+                        top + 36. - CAP_HALF * 13.,
+                        copy::CHANGE_LANGUAGE,
+                        13.,
+                    );
+                }
+                let details = self.fonts.fit(&details, 13., false, details_w);
                 self.text_at(text_x, top + 36., 13., false, Palette::MUTED, &details);
                 44.
             }
@@ -782,8 +796,16 @@ mod tests {
             name: "MonopolyTycoon.iso".into(),
             version: "1.0".into(),
             locale: "usa".into(),
+            locales: vec!["usa".into()],
             bytes: 97 << 20,
             copy_bytes: 2 << 30,
+        }
+    }
+    fn several_languages(kind: Kind, locale: &str) -> SourceInfo {
+        SourceInfo {
+            locale: locale.into(),
+            locales: ["gb", "f", "ger", "hol", "spa"].map(String::from).to_vec(),
+            ..info(kind)
         }
     }
     fn patch() -> PatchInfo {
@@ -853,6 +875,19 @@ mod tests {
             );
             all.push(full);
         }
+        // A copy in several languages, found by the search: the longest line.
+        for (kind, locale) in [(Kind::Iso, "gb"), (Kind::Installed, "spa")] {
+            let mut several = model();
+            several.source = SourceState::Ready {
+                info: several_languages(kind, locale),
+                found: true,
+            };
+            several.patch = PatchState::Found {
+                info: patch(),
+                enabled: true,
+            };
+            all.push(several);
+        }
         let mut rejected = model();
         rejected.source = SourceState::Rejected {
             name: "mtpatch1_4.exe".into(),
@@ -920,6 +955,69 @@ mod tests {
         assert!(all.contains("Ready to play") && all.contains("Play"));
         assert!(!all.contains("Install & Play") && !all.contains("Install to:"));
         assert!(!all.contains("patch") && !all.contains("Patch"), "{all}");
+    }
+
+    #[test]
+    fn a_copy_in_several_languages_names_the_one_chosen_and_switches_on_the_same_line() {
+        let fonts = Fonts::new();
+        let mut m = model();
+        m.source = SourceState::Ready {
+            info: several_languages(Kind::Iso, "gb"),
+            found: false,
+        };
+        let frame = build(&m, &fonts, Pointer::default(), motion());
+        let details = |frame: &Frame| {
+            frame
+                .shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    Shape::Text {
+                        x, baseline, text, ..
+                    } if text.starts_with("Version 1.0") => Some((*x, *baseline, text.clone())),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (x, baseline, text) = details(&frame);
+        assert_eq!(text, "Version 1.0 \u{b7} English (UK) \u{b7} 97.0 MB");
+        let link = frame
+            .shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Text {
+                    x, baseline, text, ..
+                } if text == "Change language" => Some((*x, *baseline)),
+                _ => None,
+            })
+            .expect("the switch is drawn");
+        assert!((link.1 - baseline).abs() < 0.01, "on the same line");
+        assert!(
+            x + fonts.width(&text, 13., false) < link.0,
+            "after the words"
+        );
+        let hit = frame.rect_of(Control::Language).expect("it can be pressed");
+        assert_eq!(
+            frame.control_at(hit.x + hit.w / 2., hit.y + hit.h / 2.),
+            Some(Control::Language)
+        );
+        // Pressing it changes the words in place; nothing else appears.
+        let before = frame.hits.len();
+        m.update(Event::Click(Control::Language));
+        let frame = build(&m, &fonts, Pointer::default(), motion());
+        assert_eq!(
+            details(&frame).2,
+            "Version 1.0 \u{b7} French \u{b7} 97.0 MB"
+        );
+        assert_eq!(frame.hits.len(), before);
+        // A copy in one language shows its language and no switch.
+        m.source = SourceState::Ready {
+            info: info(Kind::Iso),
+            found: false,
+        };
+        let frame = build(&m, &fonts, Pointer::default(), motion());
+        assert!(texts(&frame).join("\n").contains("English (US)"));
+        assert!(!texts(&frame).contains(&"Change language".to_owned()));
+        assert!(frame.rect_of(Control::Language).is_none());
     }
 
     #[test]

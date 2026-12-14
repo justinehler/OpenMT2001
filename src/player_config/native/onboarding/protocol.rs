@@ -46,6 +46,9 @@ pub(in crate::player_config::native) enum FromWindow {
         patch: Option<PathBuf>,
         #[serde(with = "lossless_path::optional", default)]
         destination: Option<PathBuf>,
+        /// The language folder chosen in the window ("gb"), when it shows one.
+        #[serde(default)]
+        locale: Option<String>,
     },
     /// Technical text for `setup.log`, never for the screen.
     Log { text: String },
@@ -195,10 +198,23 @@ mod tests {
             source: "/games/Monopoly Tycoon.iso".into(),
             patch: Some("/games/mtpatch1_4.exe".into()),
             destination: None,
+            locale: Some("gb".into()),
         };
         let line = encode(&install).unwrap();
         assert_eq!(line.matches('\n').count(), 1);
         assert_eq!(decode::<FromWindow>(line.trim()), Some(install));
+        // A line without a language is still a decision: the copy's own is used.
+        assert_eq!(
+            decode::<FromWindow>(
+                "{\"t\":\"install\",\"source\":\"/g\",\"patch\":null,\"destination\":null}"
+            ),
+            Some(FromWindow::Install {
+                source: "/g".into(),
+                patch: None,
+                destination: None,
+                locale: None,
+            })
+        );
         let progress = ToWindow::Progress {
             done: 5,
             total: 9,
@@ -231,6 +247,7 @@ mod tests {
                 &[b"/patches/".as_slice(), b"p1", &[0x80], b".exe"].concat()
             )),
             destination: Some(odd(&[b"/data/caf".as_slice(), &[0xe9], b"/game"].concat())),
+            locale: None,
         };
         let line = encode(&install).expect("a path that is not text is still a message");
         assert!(
@@ -251,6 +268,7 @@ mod tests {
             source: "/games/Monopoly Tycoon.iso".into(),
             patch: None,
             destination: None,
+            locale: None,
         };
         let line = encode(&install).unwrap();
         assert!(
@@ -266,6 +284,7 @@ mod tests {
                 source: "/g.iso".into(),
                 patch: None,
                 destination: None,
+                locale: None,
             })
         );
         // A path spelled for another system is dropped, not guessed at.

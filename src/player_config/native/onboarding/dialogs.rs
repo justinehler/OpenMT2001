@@ -13,7 +13,7 @@ use crate::player_config::{
     disc::{self, Progress},
     native::{
         Backend, CopyOffer, Dialogs, NativeDialogs, Offer, PatchChoice, cancel, destination,
-        found::FoundSource,
+        found::FoundSource, language_choice,
     },
     patch_overlay::{OverlayPlan, StagedOverlay},
     setup_report::SetupReport,
@@ -27,6 +27,8 @@ use std::{
 struct Decision {
     patch: Option<PathBuf>,
     destination: Option<PathBuf>,
+    /// The language folder name chosen in the window.
+    locale: Option<String>,
 }
 
 enum Window {
@@ -234,8 +236,13 @@ impl<B: Backend> Dialogs for Adaptive<'_, B> {
                     source,
                     patch,
                     destination,
+                    locale,
                 })) => {
-                    self.decision = Some(Decision { patch, destination });
+                    self.decision = Some(Decision {
+                        patch,
+                        destination,
+                        locale,
+                    });
                     return Some(source);
                 }
                 Some(Some(FromWindow::Cancel)) => {
@@ -248,8 +255,16 @@ impl<B: Backend> Dialogs for Adaptive<'_, B> {
     }
     fn choose_language(&mut self, paths: &mut GamePaths) -> Result<bool, String> {
         if self.is_open() {
-            // The copy's own language is used; a copy with several keeps the
-            // one setup found first.
+            // The language chosen in the window, when the copy has it; else
+            // the copy's own, which is the one setup found first.
+            let chosen = self
+                .decision
+                .as_ref()
+                .and_then(|decision| decision.locale.as_deref())
+                .and_then(|code| language_choice(paths, code));
+            if let Some(folder) = chosen {
+                paths.language = folder;
+            }
             return Ok(true);
         }
         self.classic.choose_language(paths)
@@ -425,6 +440,7 @@ mod tests {
             source: source.into(),
             patch: patch.map(Into::into),
             destination: destination.map(Into::into),
+            locale: None,
         }
     }
 
@@ -474,6 +490,44 @@ mod tests {
         assert!(ui.classic.backend.messages.is_empty(), "no alert was shown");
         assert!(ui.classic.backend.pickers.is_empty());
         assert!(ui.classic.launch.picker_opened);
+    }
+
+    #[test]
+    fn the_language_chosen_in_the_window_is_used_without_another_question() {
+        let temp = tempfile::tempdir().unwrap();
+        for code in ["gb", "hol"] {
+            std::fs::create_dir_all(temp.path().join("language").join(code)).unwrap();
+        }
+        let detected = || GamePaths {
+            assets: temp.path().into(),
+            language: temp.path().join("language/gb"),
+            ..GamePaths::default()
+        };
+        for (chosen, expected) in [
+            (Some("HOL"), "hol"),
+            // A language the copy does not have, or none: the copy's own.
+            (Some("swe"), "gb"),
+            (None, "gb"),
+        ] {
+            let script = Rc::new(RefCell::new(Script::default()));
+            script.borrow_mut().incoming.push_back(FromWindow::Install {
+                source: "/games/Monopoly.iso".into(),
+                patch: None,
+                destination: None,
+                locale: chosen.map(str::to_owned),
+            });
+            let mut launch = launch();
+            let mut ui = adaptive!(launch, script, FakeBackend::default());
+            ui.pick_folder().unwrap();
+            let mut paths = detected();
+            assert!(ui.choose_language(&mut paths).unwrap());
+            assert_eq!(
+                paths.language,
+                temp.path().join("language").join(expected),
+                "{chosen:?}"
+            );
+            assert!(ui.classic.backend.messages.is_empty(), "no alert was shown");
+        }
     }
 
     #[test]

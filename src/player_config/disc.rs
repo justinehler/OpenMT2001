@@ -4,14 +4,15 @@ use super::nearby::{self, Nearby};
 use super::problem::{self, Cause, Problem};
 use super::{Config, GamePaths};
 use crate::content_path::ContentPath as _;
-use crate::installshield::{Cabinet, Selection, Source};
+use crate::installshield::{Cabinet, Selection};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs,
-    io::{self, Read, SeekFrom, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
+mod layout;
 mod media;
 #[cfg(feature = "native")]
 pub mod progress;
@@ -20,7 +21,39 @@ use media::{CabinetSource, Media, join};
 pub(super) mod tests;
 
 const MAX_BYTES: u64 = 32 << 30;
-const GROUPS: &[&str] = &["Standard", "US", "EURO1", "EURO2", "parameters", "scripts"];
+
+/// Whether a path is named like a disc image (or a sheet or descriptor that
+/// points at one) rather than a game folder.
+pub(super) fn is_disc_image_name(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            IMAGE_EXTENSIONS
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+}
+/// The file types a disc image comes as: a plain image, raw sector dumps
+/// (`bin`, `img`, `mdf`) and the sheets or descriptors that go with them.
+pub(super) const IMAGE_EXTENSIONS: [&str; 7] = ["iso", "img", "bin", "mdf", "cue", "ccd", "mds"];
+
+/// How far into a disc setup looks for a patch the disc carries: a couple of
+/// folders down, a bounded number of entries, files of a patch's size.
+#[cfg(feature = "native")]
+const CARRIED_PATCH_DEPTH: usize = 2;
+#[cfg(feature = "native")]
+const CARRIED_PATCH_ENTRIES: usize = 2000;
+#[cfg(feature = "native")]
+const CARRIED_PATCH_BYTES: std::ops::RangeInclusive<u64> = 512..=64 << 20;
+#[cfg(feature = "native")]
+const CARRIED_PATCHES: usize = 2;
+
+/// Whether a file is named the way the game's patches are.
+#[cfg(feature = "native")]
+pub(super) fn named_like_a_patch(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("patch") || lower.contains("mtp") || lower.contains("update")
+}
 
 pub(super) fn display_size(bytes: u64) -> String {
     if bytes >= 1024 * 1024 * 1024 {
@@ -126,10 +159,19 @@ pub fn detect_with_hint(path: &Path) -> Result<Detected, Rejected> {
 }
 
 pub struct DiscPlan {
-    cabinet: Cabinet<CabinetSource>,
+    backing: Backing,
     source: PathBuf,
     items: Vec<Item>,
+    /// The language folders the copy will hold, complete ones only, the
+    /// default first.
+    languages: Vec<PathBuf>,
     pub total_bytes: u64,
+}
+/// Where the files come from besides the loose files of the disc.
+enum Backing {
+    Cabinet(Cabinet<CabinetSource>),
+    /// The game was already unpacked on the source.
+    Tree(Media),
 }
 struct Item {
     path: PathBuf,
@@ -149,84 +191,40 @@ pub struct Progress {
 impl DiscPlan {
     pub fn open(path: &Path) -> io::Result<Self> {
         let media = Media::open(path)?;
-        let mut roots = vec![String::new()];
-        roots.extend(
-            media
-                .list("")?
-                .into_iter()
-                .filter(|e| e.directory && e.name.eq_ignore_ascii_case("Monopoly Tycoon"))
-                .map(|e| e.name),
-        );
-        let root = roots
-            .into_iter()
-            .find(|root| {
-                media.list(root).is_ok_and(|es| {
-                    es.iter()
-                        .any(|e| !e.directory && e.name.eq_ignore_ascii_case("data1.hdr"))
-                })
-            })
-            .ok_or_else(|| invalid("Unknown or incomplete source: data1.hdr was not found"))?;
-        let cabinet = Cabinet::open(CabinetSource {
-            media,
-            root: root.clone(),
-        })?;
-        let groups: Vec<_> = cabinet
-            .file_groups()
-            .iter()
-            .filter(|g| GROUPS.contains(&g.name.as_str()))
-            .map(|g| g.name.as_str())
-            .collect();
-        let plan = cabinet.plan(Selection::Groups(&groups))?;
         let mut items = Vec::new();
-        for file in plan.files {
-            items.push(Item {
-                path: file.relative_path,
-                bytes: cabinet.files()[file.index].expanded_bytes,
-                input: Input::Cabinet(file.index),
-            });
-        }
-        // Cabinet metadata lists these as external files; only the disc has them.
-        let provider = &cabinet.source_ref().media;
-        let max = provider.list(&join(&root, "max"))?;
-        let mut entries_left = 100_000usize;
-        let mut path_bytes_left = 16 * 1024 * 1024usize;
-        let mut pending = vec![(join(&root, "max"), PathBuf::from("max"), max, 0)];
-        while let Some((source, target, entries, depth)) = pending.pop() {
-            if depth > 64 {
-                return Err(invalid("Disc directory nesting limit exceeded"));
-            }
-            for entry in entries {
-                entries_left = entries_left
-                    .checked_sub(1)
-                    .ok_or_else(|| invalid("Disc entry count limit exceeded"))?;
-                path_bytes_left = path_bytes_left
-                    .checked_sub(source.len() + target.as_os_str().len() + 2 * entry.name.len())
-                    .ok_or_else(|| invalid("Disc path storage limit exceeded"))?;
-                let input = join(&source, &entry.name);
-                let name = canonical_scene_name(&entry.name);
-                let output = target.join(name);
-                if entry.directory {
-                    pending.push((input.clone(), output, provider.list(&input)?, depth + 1));
-                } else {
+        let mut budget = layout::Budget::default();
+        let backing = match layout::locate(&media)? {
+            layout::Found::Cabinet(folder) => {
+                let cabinet = Cabinet::open(CabinetSource {
+                    media,
+                    root: folder.clone(),
+                })?;
+                let groups = layout::data_groups(&cabinet);
+                let names: Vec<&str> = groups.iter().map(String::as_str).collect();
+                let plan = cabinet.plan(Selection::Groups(&names))?;
+                for file in plan.files {
                     items.push(Item {
-                        path: output,
-                        bytes: entry.bytes,
-                        input: Input::Loose(input),
+                        path: file.relative_path,
+                        bytes: cabinet.files()[file.index].expanded_bytes,
+                        input: Input::Cabinet(file.index),
                     });
                 }
-                if items.len() > 100_000 {
-                    return Err(invalid("Disc file count limit exceeded"));
-                }
+                // Cabinet metadata lists the program and the scene archive as
+                // external files; only the disc has them.
+                layout::add_loose(
+                    &cabinet.source_ref().media,
+                    &folder,
+                    &mut items,
+                    &mut budget,
+                )?;
+                layout::relocate_scene_files(&mut items);
+                Backing::Cabinet(cabinet)
             }
-        }
-        let mut executable = provider.open_file(&join(&root, "mc.exe"))?;
-        let bytes = executable.seek(SeekFrom::End(0))?;
-        drop(executable);
-        items.push(Item {
-            path: "mc.exe".into(),
-            bytes,
-            input: Input::Loose(join(&root, "mc.exe")),
-        });
+            layout::Found::Tree(folder) => {
+                layout::add_tree(&media, &folder, &mut items, &mut budget)?;
+                Backing::Tree(media)
+            }
+        };
         let mut seen = HashSet::new();
         let mut total_bytes = 0u64;
         for item in &items {
@@ -248,36 +246,91 @@ impl DiscPlan {
                 return Err(invalid("Disc file/directory collision"));
             }
         }
-        // Required engine inputs are checked before allocating any data directory.
-        // A disc must hold every file, including the ones an installed copy may
-        // lack: a disc without them is cut short or damaged.
+        // Required engine inputs are checked before allocating any data
+        // directory. A disc must hold every file an installed copy needs; the
+        // files the engine skips when they are absent (the publisher movie)
+        // may be missing from a disc rip, as from an installed folder.
+        let has = |path: &str| {
+            let key = path.to_lowercase();
+            seen.contains(&key)
+                || key
+                    .strip_prefix("standard/")
+                    .is_some_and(|rest| seen.contains(&format!("gamedata/{rest}")))
+        };
         let mut missing: Vec<String> = super::content::engine_content()
             .into_iter()
+            .filter(|item| !item.optional)
             .map(|item| item.path)
-            .filter(|path| !seen.contains(&path.to_lowercase()))
+            .filter(|path| !has(path))
             .collect();
-        match language_path(&items) {
-            Some(language) => missing.extend(
-                super::content::language_content()
+        let folders =
+            super::language::planned_folders(items.iter().map(|i| i.path.as_path()), None);
+        let lacks = |folder: &Path| -> Vec<&'static str> {
+            super::content::language_content(folder)
+                .iter()
+                .map(|(name, _)| *name)
+                .filter(|name| !seen.contains(&path_key(&folder.join(name))))
+                .collect()
+        };
+        let mut languages: Vec<PathBuf> = Vec::new();
+        for (folder, banks) in &folders {
+            let name = folder.file_name().map(|name| name.to_ascii_lowercase());
+            if *banks
+                && lacks(folder).is_empty()
+                && !languages
                     .iter()
-                    .map(|(name, _)| *name)
-                    .filter(|name| !seen.contains(&path_key(&language.join(name))))
-                    .map(|name| format!("language/{name}")),
-            ),
-            None => missing.push("language/usa/tycoon.bin".into()),
+                    .any(|held| held.file_name().map(|held| held.to_ascii_lowercase()) == name)
+            {
+                languages.push(folder.clone());
+            }
+        }
+        if languages.is_empty() {
+            match folders.first() {
+                Some((folder, _)) => {
+                    missing.extend(
+                        lacks(folder)
+                            .into_iter()
+                            .map(|name| format!("language/{name}")),
+                    );
+                }
+                None => missing.push("language/usa/tycoon.bin".into()),
+            }
         }
         if !missing.is_empty() {
+            let media = match &backing {
+                Backing::Cabinet(cabinet) => &cabinet.source_ref().media,
+                Backing::Tree(media) => media,
+            };
+            // A link left out of a listing is why a file seems to be missing
+            // when it has the name of one that is: say so.
+            if let Some(link) = media.skipped_links().into_iter().find(|link| {
+                missing
+                    .iter()
+                    .any(|path| path.split('/').any(|part| part.eq_ignore_ascii_case(link)))
+            }) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    super::problem::Link(link),
+                ));
+            }
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 super::problem::MissingFiles(missing),
             ));
         }
         Ok(Self {
-            cabinet,
+            backing,
             source: path.to_owned(),
             items,
+            languages,
             total_bytes,
         })
+    }
+    fn media(&self) -> &Media {
+        match &self.backing {
+            Backing::Cabinet(cabinet) => &cabinet.source_ref().media,
+            Backing::Tree(media) => media,
+        }
     }
     pub fn file_count(&self) -> usize {
         self.items.len()
@@ -290,9 +343,9 @@ impl DiscPlan {
             .items
             .iter()
             .find(|item| item.path == Path::new("mc.exe"))
-            .and_then(|item| match &item.input {
-                Input::Loose(name) => {
-                    let mut source = self.cabinet.source_ref().media.open_file(name).ok()?;
+            .and_then(|item| match (&item.input, &self.backing) {
+                (Input::Loose(name), _) => {
+                    let mut source = self.media().open_file(name).ok()?;
                     let mut hash = Sha256::new();
                     let mut bytes = [0; 65536];
                     loop {
@@ -304,17 +357,93 @@ impl DiscPlan {
                     }
                     Some(format!("{:x}", hash.finalize()))
                 }
-                Input::Cabinet(_) => None,
+                // An edition that packs its program into the cabinet.
+                (Input::Cabinet(index), Backing::Cabinet(cabinet)) => {
+                    let mut hash = DigestWriter(Sha256::new());
+                    cabinet.extract_file(*index, &mut hash).ok()?;
+                    Some(format!("{:x}", hash.0.finalize()))
+                }
+                (Input::Cabinet(_), Backing::Tree(_)) => None,
             })
             .unwrap_or_default();
         super::discovery::executable_version(&digest)
     }
-    /// The language folder name the disc's text comes from ("usa", "f", ...).
+    /// The language folder name the disc's text comes from unless another is
+    /// chosen ("usa", "gb", "f", ...): English when the disc has it.
     #[cfg(feature = "native")]
     pub fn locale(&self) -> Option<String> {
-        language_path(&self.items)?
-            .file_name()
+        self.locales().into_iter().next()
+    }
+    /// Every language the disc holds (a folder with both text banks and the
+    /// pictures the game needs), by folder name, the default first: the
+    /// language the computer speaks if the disc has it, else English, else
+    /// the first by name.
+    pub fn locales(&self) -> Vec<String> {
+        self.languages
+            .iter()
+            .filter_map(|folder| folder.file_name())
             .map(|name| name.to_string_lossy().into_owned())
+            .collect()
+    }
+    /// Copies the patches the disc carries beside the game into `folder`, to
+    /// be read there as data (a disc image has no file to point at). The ones
+    /// whose names sort last come first, which puts a later release ahead of
+    /// an earlier one. Nothing on the disc is run or changed; a disc without
+    /// one, or one that cannot be read, gives an empty list.
+    #[cfg(feature = "native")]
+    pub fn copy_carried_patches(&self, folder: &Path) -> Vec<PathBuf> {
+        let media = self.media();
+        let mut found: Vec<(String, String, u64)> = Vec::new();
+        let mut pending = vec![(String::new(), 0)];
+        let mut left = CARRIED_PATCH_ENTRIES;
+        while let Some((at, depth)) = pending.pop() {
+            let Ok(entries) = media.list(&at) else {
+                continue;
+            };
+            for entry in entries {
+                let Some(remaining) = left.checked_sub(1) else {
+                    break;
+                };
+                left = remaining;
+                let inside = join(&at, &entry.name);
+                if entry.directory {
+                    if depth < CARRIED_PATCH_DEPTH {
+                        pending.push((inside, depth + 1));
+                    }
+                } else if entry.name.to_ascii_lowercase().ends_with(".exe")
+                    && named_like_a_patch(&entry.name)
+                    && CARRIED_PATCH_BYTES.contains(&entry.bytes)
+                    && safe_name(&entry.name).is_ok()
+                {
+                    found.push((entry.name, inside, entry.bytes));
+                }
+            }
+        }
+        found.sort_by_key(|(name, inside, _)| {
+            std::cmp::Reverse((name.to_lowercase(), inside.to_lowercase()))
+        });
+        found.truncate(CARRIED_PATCHES);
+        let mut copies = Vec::new();
+        for (index, (name, inside, bytes)) in found.into_iter().enumerate() {
+            let copy = || -> io::Result<PathBuf> {
+                let directory = folder.join(index.to_string());
+                fs::create_dir_all(&directory)?;
+                let output = directory.join(&name);
+                let mut source = media.open_file(&inside)?;
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&output)?;
+                if io::copy(&mut source.by_ref().take(bytes), &mut file)? != bytes {
+                    return Err(invalid("Source truncated during extraction"));
+                }
+                Ok(output)
+            };
+            if let Ok(output) = copy() {
+                copies.push(output);
+            }
+        }
+        copies
     }
     pub fn description(&self, data: &Path) -> String {
         format!(
@@ -343,7 +472,7 @@ impl DiscPlan {
         mut progress: impl FnMut(Progress) -> bool,
     ) -> Result<StagedGame, String> {
         let run = || -> io::Result<StagedGame> {
-            self.cabinet.source_ref().check_destination(data)?;
+            self.media().check_destination(data)?;
             let data = resolve_destination(data)?;
             let ancestor = existing_ancestor(&data)?;
             let free = available(&ancestor)?;
@@ -385,9 +514,14 @@ impl DiscPlan {
                     digest: Sha256::new(),
                 };
                 match &item.input {
-                    Input::Cabinet(index) => self.cabinet.extract_file(*index, &mut writer)?,
+                    Input::Cabinet(index) => match &self.backing {
+                        Backing::Cabinet(cabinet) => cabinet.extract_file(*index, &mut writer)?,
+                        Backing::Tree(_) => {
+                            return Err(invalid("Planned cabinet file without a cabinet"));
+                        }
+                    },
                     Input::Loose(name) => {
-                        let mut source = self.cabinet.source_ref().media.open_file(name)?;
+                        let mut source = self.media().open_file(name)?;
                         if io::copy(&mut source.by_ref().take(item.bytes), &mut writer)?
                             != item.bytes
                         {
@@ -438,8 +572,11 @@ impl DiscPlan {
             scene_root: root.content_join("max"),
             executable: root.content_join("mc.exe"),
             intro_map: root.content_join("scripts/MAPS/intromap.lua"),
-            language: root
-                .content_join(language_path(&self.items).ok_or_else(|| invalid("No language"))?),
+            language: root.content_join(
+                self.languages
+                    .first()
+                    .ok_or_else(|| invalid("No language"))?,
+            ),
         })
     }
 }
@@ -510,24 +647,23 @@ impl<F: FnMut(Progress) -> bool> Write for ProgressWriter<'_, F> {
         self.file.flush()
     }
 }
-fn language_path(items: &[Item]) -> Option<PathBuf> {
-    let mut languages = super::languages().collect::<Vec<_>>();
-    languages.sort_by_key(|locale| (*locale != "usa", *locale));
-    languages
-        .into_iter()
-        .flat_map(|locale| {
-            ["US", "EURO1", "EURO2"]
-                .map(move |group| PathBuf::from(group).join("language").join(locale))
-        })
-        .find(|dir| {
-            let bank = path_key(&dir.join("tycoon.bin"));
-            items.iter().any(|i| path_key(&i.path) == bank)
-        })
+/// Hashes what a cabinet file expands to without keeping it.
+#[cfg(feature = "native")]
+struct DigestWriter(Sha256);
+#[cfg(feature = "native")]
+impl Write for DigestWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 fn path_key(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/").to_lowercase()
 }
-fn canonical_scene_name(name: &str) -> &str {
+pub(super) fn canonical_scene_name(name: &str) -> &str {
     [
         "archive.DIR",
         "archive.bin",
@@ -571,7 +707,7 @@ pub(super) fn existing_ancestor(path: &Path) -> io::Result<PathBuf> {
 pub(super) fn resolve_destination(path: &Path) -> io::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
     let ancestor = existing_ancestor(&absolute)?;
-    let mut resolved = ancestor.canonicalize()?;
+    let mut resolved = crate::path_resolve::canonicalize(&ancestor)?;
     for component in absolute
         .strip_prefix(&ancestor)
         .map_err(io::Error::other)?
@@ -586,7 +722,7 @@ pub(super) fn resolve_destination(path: &Path) -> io::Result<PathBuf> {
             _ => return Err(invalid("Invalid destination path")),
         }
         if resolved.try_exists()? {
-            resolved = resolved.canonicalize()?;
+            resolved = crate::path_resolve::canonicalize(&resolved)?;
         }
     }
     Ok(resolved)

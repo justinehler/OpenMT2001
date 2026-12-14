@@ -30,15 +30,30 @@ impl Dialogs for ConsoleDialogs {
     }
     fn choose_language(&mut self, paths: &mut GamePaths) -> Result<bool, String> {
         if let Some(code) = &self.locale {
-            paths.language = language_choices(paths)
-                .into_iter()
-                .find(|p| {
-                    p.file_name()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(code))
-                })
-                .ok_or_else(|| format!("Language '{code}' was not found in this source"))?;
+            paths.language = language_choice(paths, code).ok_or_else(|| {
+                let held: Vec<String> = language_choices(paths)
+                    .iter()
+                    .filter_map(|folder| folder.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .collect();
+                language_not_found(code, &held)
+            })?;
         }
         Ok(true)
+    }
+    fn disc_languages(&mut self, codes: &[String]) -> Result<(), String> {
+        match &self.locale {
+            Some(code) if !codes.iter().any(|held| held.eq_ignore_ascii_case(code)) => {
+                // Said as it is: the sentence already names what to ask for.
+                let message = language_not_found(code, codes);
+                Err(super::super::problem::Problem {
+                    technical: message.clone(),
+                    message,
+                }
+                .into_error())
+            }
+            _ => Ok(()),
+        }
     }
     fn pick_patch(&mut self, source: &str) -> PatchChoice {
         eprintln!("{source}");
@@ -419,6 +434,183 @@ mod tests {
         let config = Config::load(&file).unwrap();
         assert_eq!(config.game, Some(paths));
         assert_eq!(config.extensions["setup_report"]["patch_applied"], true);
+    }
+    /// Unattended setup of the made-up disc in several languages.
+    fn by_language(
+        temp: &Path,
+        locale: Option<&str>,
+    ) -> (Result<Option<GamePaths>, String>, PathBuf, PathBuf) {
+        let source = temp.join("disc");
+        if !source.exists() {
+            crate::player_config::disc::tests::synthetic_by_language(&source);
+        }
+        let file = temp.join("config/config.json");
+        let data = temp.join("data");
+        let result = resolve_source_at(
+            &[],
+            true,
+            Options {
+                source: Some(source),
+                data_dir: Some(data.clone()),
+                non_interactive: true,
+                locale: locale.map(str::to_owned),
+                ..Options::default()
+            },
+            &file,
+        );
+        (result, file, data)
+    }
+    #[test]
+    fn a_disc_in_several_languages_starts_in_english_or_in_the_one_asked_for() {
+        for (asked, expected) in [(None, "gb"), (Some("hol"), "hol"), (Some("F"), "f")] {
+            let temp = tempfile::tempdir().unwrap();
+            let (result, file, _) = by_language(temp.path(), asked);
+            let paths = result.unwrap().unwrap();
+            paths.validate().unwrap();
+            // The language lies where the disc's own group keeps it.
+            assert!(paths.language.starts_with(&paths.assets), "{asked:?}");
+            assert!(
+                paths
+                    .language
+                    .ends_with(std::path::Path::new("language").join(expected)),
+                "{asked:?}: {}",
+                paths.language.display()
+            );
+            let config = Config::load(&file).unwrap();
+            assert_eq!(config.game, Some(paths));
+            assert_eq!(config.extensions["setup_source"]["locale"], expected);
+            assert_eq!(
+                config.extensions["setup_report"]["source"]["locale"],
+                expected
+            );
+        }
+    }
+    #[test]
+    fn a_language_the_disc_lacks_is_refused_before_anything_is_copied() {
+        let temp = tempfile::tempdir().unwrap();
+        let (result, file, data) = by_language(temp.path(), Some("ita"));
+        let error = result.unwrap_err();
+        assert_eq!(
+            error,
+            "Language 'ita' was not found in this source. It has: gb (English (UK)), f (French), hol (Dutch)."
+        );
+        assert!(!data.exists(), "nothing was copied");
+        assert!(!file.exists(), "nothing was saved");
+        // The language can then be given, with the same source.
+        let (result, _, _) = by_language(temp.path(), Some("gb"));
+        assert!(result.unwrap().is_some());
+    }
+    #[test]
+    fn a_disc_whose_program_is_not_a_known_release_is_patched_from_the_disc_itself() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("disc");
+        crate::player_config::disc::tests::synthetic_by_language(&source);
+        crate::player_config::disc::tests::carry_patch(&source, "invented-patch.exe");
+        let (result, file, data) = by_language(temp.path(), Some("hol"));
+        let paths = result.unwrap().unwrap();
+        paths.validate().unwrap();
+        assert!(paths.assets.starts_with(data.canonicalize().unwrap()));
+        assert_eq!(paths.language.file_name().unwrap(), "hol");
+        let config = Config::load(&file).unwrap();
+        assert_eq!(config.extensions["setup_report"]["patch_applied"], true);
+        assert_eq!(
+            config.extensions["setup_report"]["source"]["version"],
+            "unrecognized"
+        );
+        let overlay = &config.extensions["patch_overlay"];
+        assert_eq!(overlay["patch_from_disc"], "invented-patch.exe");
+        // The private copy of the patch is gone, so no path to it is kept.
+        assert!(overlay.get("patch").is_none());
+        let findings = config.extensions["setup_report"]["findings"].to_string();
+        assert!(
+            findings.contains("'invented-patch.exe' from the disc"),
+            "{findings}"
+        );
+        // Setting up again from the saved source reads it from the disc again.
+        let again = resolve_source_at(
+            &[],
+            true,
+            Options {
+                data_dir: Some(data),
+                non_interactive: true,
+                ..Options::default()
+            },
+            &file,
+        )
+        .unwrap()
+        .unwrap();
+        again.validate().unwrap();
+        assert_eq!(again.language.file_name().unwrap(), "hol");
+        let config = Config::load(&file).unwrap();
+        assert_eq!(config.extensions["setup_report"]["patch_applied"], true);
+    }
+    #[test]
+    fn a_patch_the_person_gives_is_used_instead_of_the_one_on_the_disc() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("disc");
+        crate::player_config::disc::tests::synthetic_by_language(&source);
+        crate::player_config::disc::tests::carry_patch(&source, "invented-patch.exe");
+        let chosen = temp.path().join("chosen.exe");
+        crate::patch::tests::synthetic_patch(&chosen);
+        let file = temp.path().join("config/config.json");
+        resolve_source_at(
+            &[],
+            true,
+            Options {
+                source: Some(source),
+                patch: Some(chosen.clone()),
+                data_dir: Some(temp.path().join("data")),
+                non_interactive: true,
+                ..Options::default()
+            },
+            &file,
+        )
+        .unwrap()
+        .unwrap();
+        let overlay = &Config::load(&file).unwrap().extensions["patch_overlay"];
+        assert_eq!(
+            overlay["patch"],
+            serde_json::to_value(chosen.canonicalize().unwrap()).unwrap()
+        );
+        assert!(overlay.get("patch_from_disc").is_none());
+    }
+    #[test]
+    fn a_file_on_the_disc_that_only_looks_like_a_patch_is_passed_over_quietly() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("disc");
+        crate::player_config::disc::tests::synthetic_by_language(&source);
+        let folder = source.join("invented bonus/updates");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("not-a-patch.exe"), vec![3; 4096]).unwrap();
+        let (result, file, _) = by_language(temp.path(), None);
+        let paths = result.unwrap().unwrap();
+        paths.validate().unwrap();
+        let config = Config::load(&file).unwrap();
+        assert_eq!(config.extensions["setup_report"]["patch_applied"], false);
+        assert!(!config.extensions.contains_key("patch_overlay"));
+    }
+    #[test]
+    fn a_language_missing_from_an_installed_game_names_the_ones_it_has() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut paths = crate::player_config::discovery::tests::tree(&temp.path().join("source"));
+        std::fs::create_dir_all(paths.assets.join("language/ger")).unwrap();
+        let before = paths.language.clone();
+        let mut ui = ConsoleDialogs {
+            source: None,
+            patch: None,
+            error: None,
+            save: false,
+            locale: Some("swe".into()),
+        };
+        assert_eq!(
+            ui.choose_language(&mut paths).unwrap_err(),
+            "Language 'swe' was not found in this source. It has: usa (English (US)), ger (German)."
+        );
+        assert_eq!(paths.language, before);
+        assert_eq!(
+            language_not_found("swe", &[]),
+            "Language 'swe' was not found in this source"
+        );
     }
     #[test]
     fn unattended_bad_source_records_one_actionable_error_without_a_picker() {

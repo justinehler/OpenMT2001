@@ -187,6 +187,12 @@ trait Dialogs {
     fn choose_language(&mut self, _paths: &mut GamePaths) -> Result<bool, String> {
         Ok(true)
     }
+    /// The languages a disc holds (folder names, the default first), before
+    /// anything is copied: a language asked for that the disc lacks is
+    /// refused here, not after the copy.
+    fn disc_languages(&mut self, _codes: &[String]) -> Result<(), String> {
+        Ok(())
+    }
     fn retry(&mut self, message: &str) -> bool;
     /// The technical text behind a failure message: for the terminal and
     /// `setup.log`, never for a dialog.
@@ -374,7 +380,7 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
                 MessageDialogResult::Custom(choice) if choice == "ISO file" => self
                     .chooser()
                     .set_title("Choose an ISO image of your original game disc")
-                    .add_filter("ISO disc image", &["iso"])
+                    .add_filter("Disc image", &super::disc::IMAGE_EXTENSIONS)
                     .pick_file(&mut self.backend),
                 _ => return None,
             };
@@ -597,7 +603,8 @@ fn may_clean(data: &Path, file: &Path) -> bool {
     config_path().is_ok_and(|own| own == file)
 }
 fn same_folder(a: &Path, b: &Path) -> bool {
-    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    a == b
+        || matches!((crate::path_resolve::canonicalize(a), crate::path_resolve::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 /// The game-data folder a settings file belongs to: the player's own folder
 /// for the player's own settings file, otherwise a `game-data` folder beside
@@ -710,13 +717,61 @@ fn finish(
     Ok(Some(paths))
 }
 
+/// The languages a game folder holds, the default first (see `language`).
+/// A selected patch may repair missing language files, so a folder named for a
+/// language the game shipped in counts even before its banks are there: final
+/// validation happens after that step; selecting a locale must not preempt it.
 fn language_choices(paths: &GamePaths) -> Vec<PathBuf> {
-    super::languages()
-        .flat_map(|code| super::discovery::language_directories(&paths.assets, code))
-        // A selected patch may repair missing language files. Final validation
-        // happens after that step; selecting a locale must not preempt it.
-        .filter(|p| p.is_dir())
-        .collect()
+    super::language::folders(&paths.assets, None)
+}
+/// The detected language folder named `code`, whatever its letter case.
+fn language_choice(paths: &GamePaths, code: &str) -> Option<PathBuf> {
+    super::language::folder_named(&paths.assets, code)
+}
+/// Why a language that was asked for cannot be used, naming the ones the
+/// source does hold (`codes` are language folder names).
+fn language_not_found(code: &str, codes: &[String]) -> String {
+    let mut held: Vec<String> = Vec::new();
+    for known in codes {
+        let name = super::setup_report::language_name(known);
+        let entry = if name == known {
+            known.clone()
+        } else {
+            format!("{known} ({name})")
+        };
+        if !held.contains(&entry) {
+            held.push(entry);
+        }
+    }
+    if held.is_empty() {
+        format!("Language '{code}' was not found in this source")
+    } else {
+        format!(
+            "Language '{code}' was not found in this source. It has: {}.",
+            held.join(", ")
+        )
+    }
+}
+
+/// The patches a disc carries, copied out to a private folder that is removed
+/// when the returned guard is dropped, for a disc whose own game program is
+/// not a release the engine reads. Such a copy cannot start as it is, and the
+/// patch the disc ships beside the game brings it to a release that can, so
+/// it is used when the person chooses no other. A disc with a release the
+/// engine reads is left to the person's own choice of patch.
+fn carried_patches(
+    plan: &super::disc::DiscPlan,
+    source: &SourceSpec,
+) -> Option<(tempfile::TempDir, Vec<PathBuf>)> {
+    if source.version != "unrecognized" {
+        return None;
+    }
+    let folder = tempfile::Builder::new()
+        .prefix("openmt2001-disc-patch-")
+        .tempdir()
+        .ok()?;
+    let patches = plan.copy_carried_patches(folder.path());
+    (!patches.is_empty()).then_some((folder, patches))
 }
 
 /// Stage all changes before saving config. Dropping a cancelled/failed stage
@@ -728,14 +783,37 @@ fn optional_patch(
     dialogs: &mut impl Dialogs,
     data_directory: &impl Fn() -> Result<PathBuf, String>,
     source: SourceSpec,
+    carried: &[PathBuf],
 ) -> Result<Option<GamePaths>, String> {
     // After a patch fails, the problem dialog hands back the next choice.
     let mut next_choice: Option<PatchChoice> = None;
+    let mut carried = carried.iter();
+    // The patch in hand is one the disc carries, not one the person chose.
+    let mut from_disc = false;
     loop {
         let choice = match next_choice.take() {
             Some(choice) => choice,
             None if dialogs.offers_patch(&source.version) => dialogs.pick_patch(&source.summary()),
             None => PatchChoice::Skip,
+        };
+        // No patch chosen, and the disc carries one its game needs (see
+        // `carried_patches`): that one is used.
+        let choice = match choice {
+            PatchChoice::Skip => match carried.next() {
+                Some(patch) => {
+                    from_disc = true;
+                    dialogs.technical(&format!(
+                        "The game program on this disc is not a version OpenMT2001 reads; using the patch the disc carries ({}).",
+                        patch.file_name().unwrap_or_default().to_string_lossy()
+                    ));
+                    PatchChoice::File(patch.clone())
+                }
+                None => PatchChoice::Skip,
+            },
+            choice => {
+                from_disc = false;
+                choice
+            }
         };
         match choice {
             PatchChoice::Cancel => return Ok(None),
@@ -753,7 +831,11 @@ fn optional_patch(
                 return finish(paths.clone(), config, file, true, Some(report), dialogs);
             }
             PatchChoice::File(patch) => {
-                let busy = dialogs.working("Checking the selected patch");
+                let busy = dialogs.working(if from_disc {
+                    "Checking the patch on the disc"
+                } else {
+                    "Checking the selected patch"
+                });
                 let plan_paths = paths.clone();
                 let plan_patch = patch.clone();
                 let planned = planning::run(busy, move || {
@@ -765,8 +847,13 @@ fn optional_patch(
                     Err(error) => {
                         let problem = super::problem::explain_patch(&patch, &error);
                         dialogs.technical(&problem.technical);
-                        next_choice =
-                            Some(dialogs.patch_problem(&problem.message, &source.summary()));
+                        // A patch nobody chose is not a problem to put to
+                        // them: the copy is used as it is.
+                        next_choice = Some(if from_disc {
+                            PatchChoice::Skip
+                        } else {
+                            dialogs.patch_problem(&problem.message, &source.summary())
+                        });
                         continue;
                     }
                 };
@@ -796,14 +883,21 @@ fn optional_patch(
                     Err(error) => {
                         let problem = super::problem::Problem::from_error(&error);
                         dialogs.technical(&problem.technical);
-                        next_choice =
-                            Some(dialogs.patch_problem(&problem.message, &source.summary()));
+                        next_choice = Some(if from_disc {
+                            PatchChoice::Skip
+                        } else {
+                            dialogs.patch_problem(&problem.message, &source.summary())
+                        });
                         continue;
                     }
                 };
                 staged.watch_publication(file);
                 let mut updated = config.clone();
-                staged.record(&mut updated);
+                if from_disc {
+                    staged.record_from_disc(&mut updated);
+                } else {
+                    staged.record(&mut updated);
+                }
                 let busy = dialogs.working("Checking files for the setup report");
                 let report_paths = staged.paths.clone();
                 let report_source = source.clone();
@@ -813,7 +907,11 @@ fn optional_patch(
                 else {
                     return Ok(None);
                 };
-                report.findings.push(staged.report());
+                report.findings.push(if from_disc {
+                    staged.report_from_disc()
+                } else {
+                    staged.report()
+                });
                 report.patch_applied = true;
                 let result = finish(
                     staged.paths.clone(),
@@ -1112,8 +1210,15 @@ fn resolve_workflow(
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into();
-                let result =
-                    optional_patch(paths, &mut updated, path, dialogs, &data_directory, source);
+                let result = optional_patch(
+                    paths,
+                    &mut updated,
+                    path,
+                    dialogs,
+                    &data_directory,
+                    source,
+                    &[],
+                );
                 if result.as_ref().is_ok_and(|paths| paths.is_some()) {
                     *config = updated;
                 }
@@ -1121,6 +1226,7 @@ fn resolve_workflow(
             }
             super::disc::Detected::Disc(plan) => {
                 let mut import = || -> Result<Option<GamePaths>, String> {
+                    dialogs.disc_languages(&plan.locales())?;
                     let describe = |data: &Path| plan.description(data);
                     let Some(data) = dialogs.copy_place(
                         &data_directory()?,
@@ -1165,6 +1271,7 @@ fn resolve_workflow(
                         serde_json::json!({"assets": staged.paths.assets}),
                     );
                     updated.extensions.remove("patch_overlay");
+                    let carried = carried_patches(&plan, &source);
                     let result = optional_patch(
                         staged.paths.clone(),
                         &mut updated,
@@ -1172,6 +1279,9 @@ fn resolve_workflow(
                         dialogs,
                         &data_directory,
                         source,
+                        carried
+                            .as_ref()
+                            .map_or(&[], |(_, patches)| patches.as_slice()),
                     );
                     match result {
                         Ok(paths) => {

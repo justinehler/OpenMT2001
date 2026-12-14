@@ -56,7 +56,7 @@ On first launch, OpenMT2001 scans common locations (installed folders, Wine/Cros
 - **CD / mounted disc:** insert the disc and pick the drive or disc folder directly.
 - **ISO image:** pick the `.iso` file directly (no mounting needed).
 
-If your copy includes multiple languages, pick the one you want. You can also apply your own `1.2`, `1.3`, or `1.4` patch `.exe` (or choose **Skip patch**). On Windows, dialog buttons are labeled **Yes**, **No**, and **Cancel**, and the prompt explains what each does.
+If your copy includes multiple languages, pick the one you want: setup starts in English when the copy has it, and **Change language** in the setup window switches in place. You can also apply your own `1.2`, `1.3`, or `1.4` patch `.exe` (or choose **Skip patch**). A disc whose own game program is a build OpenMT2001 doesn't recognize is brought up to date with the patch that disc carries, if it carries one and you choose no other. On Windows, dialog buttons are labeled **Yes**, **No**, and **Cancel**, and the prompt explains what each does.
 
 Setup leaves your original files untouched. Installed folders are referenced in place, so don't move or uninstall them; discs and patches are extracted into OpenMT2001's private data folder. Run with `--setup` anytime to switch game sources.
 

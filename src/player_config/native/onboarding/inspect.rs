@@ -3,7 +3,7 @@
 //! chosen source is, whether a patch lies beside it, and how much room a disk
 //! has. Nothing here writes to the player's files or runs any of them.
 use super::model::{Kind, PatchInfo, Rejection, SourceInfo};
-use crate::player_config::{disc, setup_report::SourceSpec};
+use crate::player_config::{GamePaths, disc, language, setup_report::SourceSpec};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -49,6 +49,7 @@ pub(super) fn inspect_source(path: &Path) -> Result<SourceInfo, (Rejection, Stri
                 kind: Kind::Installed,
                 name: name_of(path),
                 version: spec.version,
+                locales: installed_locales(&paths, &spec.locale),
                 locale: spec.locale,
                 bytes: 0,
                 copy_bytes: 0,
@@ -66,6 +67,7 @@ pub(super) fn inspect_source(path: &Path) -> Result<SourceInfo, (Rejection, Stri
                 name: name_of(path),
                 version: plan.release().to_owned(),
                 locale: plan.locale().unwrap_or_default(),
+                locales: plan.locales(),
                 bytes: if is_image {
                     fs::metadata(path).map_or(plan.total_bytes, |meta| meta.len())
                 } else {
@@ -82,6 +84,23 @@ pub(super) fn inspect_source(path: &Path) -> Result<SourceInfo, (Rejection, Stri
             rejected.problem.technical,
         )),
     }
+}
+
+/// The languages an installed game can run in as it stands (both text files
+/// are there), the one setup found first, then the language the computer
+/// speaks, English and the others.
+fn installed_locales(paths: &GamePaths, current: &str) -> Vec<String> {
+    let mut codes: Vec<String> = Vec::new();
+    for folder in language::folders(&paths.assets, Some(current)) {
+        let Some(code) = folder.file_name().map(|name| name.to_string_lossy()) else {
+            continue;
+        };
+        let usable = language::is_complete(&folder) || code.eq_ignore_ascii_case(current);
+        if usable && !codes.iter().any(|known| known.eq_ignore_ascii_case(&code)) {
+            codes.push(code.into_owned());
+        }
+    }
+    codes
 }
 
 /// A rejection reads "You chose 'x'. <what is wrong> <what to do>" in a
@@ -129,8 +148,7 @@ pub(super) fn version_from_name(name: &str) -> Option<&'static str> {
     })
 }
 fn looks_like_a_patch(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.contains("patch") || lower.contains("mtp") || lower.contains("update")
+    disc::named_like_a_patch(name)
 }
 
 /// Reads a file as a patch, without running it. `Err` is a plain reason.
@@ -305,6 +323,46 @@ mod tests {
         );
         assert_eq!(inline_words("One sentence."), "One sentence.");
         assert_eq!(inline_words("You chose 'y'."), "You chose 'y'.");
+    }
+
+    #[test]
+    fn a_disc_in_several_languages_is_read_with_all_of_them_and_english_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("disc");
+        crate::player_config::disc::tests::synthetic_by_language(&folder);
+        let image = temp.path().join("disc.iso");
+        crate::player_config::disc::tests::synthetic_iso(&folder, &image);
+        for (source, kind) in [(&folder, Kind::DiscFolder), (&image, Kind::Iso)] {
+            let info = inspect_source(source).unwrap();
+            assert_eq!(info.kind, kind);
+            assert_eq!(info.locale, "gb");
+            assert_eq!(info.locales, ["gb", "f", "hol"]);
+            assert!(info.offers_languages());
+        }
+        let one = temp.path().join("one");
+        crate::player_config::disc::tests::synthetic(&one);
+        let info = inspect_source(&one).unwrap();
+        assert_eq!((info.locale.as_str(), info.locales.len()), ("usa", 1));
+        assert!(!info.offers_languages());
+    }
+
+    #[test]
+    fn an_installed_game_offers_the_languages_it_can_run_in_as_it_stands() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = crate::player_config::discovery::tests::tree(temp.path());
+        // A complete second language, and one a patch would still have to fill.
+        for (code, files) in [("ger", &["tycoon.off", "tycoon.bin"][..]), ("f", &[][..])] {
+            let folder = paths.assets.join("language").join(code);
+            fs::create_dir_all(&folder).unwrap();
+            for file in files {
+                fs::write(folder.join(file), b"invented").unwrap();
+            }
+        }
+        assert_eq!(installed_locales(&paths, "usa"), ["usa", "ger"]);
+        let info = inspect_source(temp.path()).unwrap();
+        assert_eq!(info.kind, Kind::Installed);
+        assert_eq!(info.locale, "usa");
+        assert_eq!(info.locales, ["usa", "ger"]);
     }
 
     #[test]

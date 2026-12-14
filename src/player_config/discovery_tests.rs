@@ -251,3 +251,53 @@ fn only_a_recognised_complete_copy_is_an_ordinary_difference_from_1_4() {
     }
     assert!(!is_ordinary_difference("unrecognized", 0));
 }
+
+/// An installed copy in other languages only: no `usa` folder and no
+/// legal-notice picture anywhere.
+fn tree_without_american_english(root: &Path, codes: &[&str]) {
+    tree(root);
+    fs::remove_dir_all(root.join("language/usa")).unwrap();
+    for code in codes {
+        for name in ["tycoon.off", "tycoon.bin", "loading.tga"] {
+            let relative = format!("language/{code}/{name}");
+            let path = root.join(&relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, super::super::validation::tests::bytes(&relative)).unwrap();
+        }
+    }
+}
+#[test]
+fn a_copy_in_several_languages_starts_in_english_unless_another_is_asked_for() {
+    let temp = tempfile::tempdir().unwrap();
+    tree_without_american_english(temp.path(), &["f", "gb", "hol"]);
+    let code = |locale: Option<&str>| {
+        let paths = discover(temp.path(), locale).unwrap();
+        paths.language.file_name().unwrap().to_owned()
+    };
+    assert_eq!(code(None), "gb");
+    assert_eq!(code(Some("hol")), "hol");
+    // A language the copy lacks falls back to English, not to the first folder.
+    assert_eq!(code(Some("swe")), "gb");
+}
+#[test]
+fn only_american_english_shows_and_needs_the_legal_notice() {
+    assert!(shows_warning(Path::new("anywhere/language/usa")));
+    assert!(shows_warning(Path::new("US/language/USA")));
+    for other in ["language/gb", "language/f", "language", ""] {
+        assert!(!shows_warning(Path::new(other)), "{other}");
+    }
+    let temp = tempfile::tempdir().unwrap();
+    tree_without_american_english(temp.path(), &["gb"]);
+    let paths = discover(temp.path(), None).unwrap();
+    paths.validate().unwrap();
+    assert!(super::super::content::missing(&paths, false).is_empty());
+    // The same copy in the language that shows the notice must have it.
+    let american = tempfile::tempdir().unwrap();
+    let paths = tree(american.path());
+    fs::remove_file(paths.language.join("Warning.tga")).unwrap();
+    assert!(paths.validate().unwrap_err().contains("Warning.tga"));
+    assert_eq!(
+        super::super::content::fatal_gaps(&paths),
+        ["language/usa/Warning.tga"]
+    );
+}
