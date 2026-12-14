@@ -404,7 +404,11 @@ impl Bus {
     pub fn mixer(&mut self) -> Option<&Mixer> {
         if self.mixer.is_none()
             && let Some(output) = self.output.poll_on_device_thread(|| {
-                let stream = rodio::OutputStreamBuilder::open_default_stream().ok()?;
+                let mut stream = rodio::OutputStreamBuilder::open_default_stream().ok()?;
+                // The device is dropped on purpose when the app exits or the
+                // output changes; rodio's "Dropping OutputStream" notice would
+                // only fill stderr.
+                stream.log_on_drop(false);
                 let output = OpenedOutput {
                     mixer: stream.mixer().clone(),
                     channels: stream.config().channel_count(),

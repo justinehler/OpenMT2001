@@ -15,6 +15,7 @@ impl Intro {
                 &self.renderer,
                 &format!("Press Enter or Escape to return to the menu. {error}"),
             )?);
+            self.release_held_input();
         }
         Ok(())
     }
@@ -43,6 +44,7 @@ impl Intro {
                 None,
             )?);
             self.notice_armed = Some(false);
+            self.release_held_input();
         }
         Ok(())
     }

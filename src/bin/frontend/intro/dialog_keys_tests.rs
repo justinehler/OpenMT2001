@@ -587,3 +587,20 @@ fn callback_allocation_resets_panel_arming_even_with_an_existing_successor() {
     h.event1(true);
     assert_eq!(h.prompts.take_dialog_replies()[0].context, 29);
 }
+
+#[test]
+fn return_released_while_the_world_loads_cannot_swallow_the_next_press() {
+    let mut h = Harness::new();
+    h.key(KeyCode::Enter, true, false);
+    // Starting a game takes the process custody; Return comes up during the load.
+    let custody = h.process.borrow_mut().take_custody(false).unwrap();
+    h.key(KeyCode::Enter, false, false);
+    h.process.borrow_mut().return_custody(custody).unwrap();
+    // The next dialog sees a fresh Return as a press, not a key still held.
+    h.open(2);
+    h.event1(true);
+    h.no_reply();
+    h.key(KeyCode::Enter, true, false);
+    h.event1(true);
+    assert_eq!(h.prompts.take_dialog_replies().len(), 1);
+}

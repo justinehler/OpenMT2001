@@ -41,6 +41,9 @@ pub struct PhysicalInput {
     alt_held: [bool; 2],
     /// Smooth wheel zoom impulse remaining (positive = zoom in, negative = zoom out).
     wheel_zoom_pending: i32,
+    /// The window has input focus. An unfocused window still hears the pointer
+    /// sliding over it, but that must never pan its camera from the screen edge.
+    focused: bool,
 }
 
 impl Default for PhysicalInput {
@@ -64,6 +67,7 @@ impl Default for PhysicalInput {
             middle_button: false,
             alt_held: [false; 2],
             wheel_zoom_pending: 0,
+            focused: true,
         }
     }
 }
@@ -158,9 +162,10 @@ impl PhysicalInput {
     }
 
     /// Update screen-edge pan flags from window pointer coordinates and size.
-    /// Always suppressed when `edge_scroll` or `modern_camera` is false.
+    /// Always suppressed when `edge_scroll` or `modern_camera` is false, and
+    /// while the window is unfocused.
     pub fn set_edge_pointer(&mut self, pointer: Option<[f64; 2]>, size: [u32; 2]) {
-        if !self.modern_camera || !self.edge_scroll {
+        if !self.focused || !self.modern_camera || !self.edge_scroll {
             self.edge_pan = [false; 4];
             return;
         }
@@ -445,7 +450,22 @@ impl PhysicalInput {
         self.wheel_zoom_pending -= step;
     }
 
+    /// Follow the window's real focus. Losing it also drops any edge pan.
+    pub fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+        if !focused {
+            self.edge_pan = [false; 4];
+        }
+    }
+
     pub fn unfocus(&mut self) {
+        self.focused = false;
+        self.release_held();
+    }
+
+    /// Forget every held key, button, modifier and pending motion while the
+    /// window keeps its focus, as a modal takes input away from the camera.
+    pub fn release_held(&mut self) {
         self.left_shift = false;
         self.held = [false; 8];
         self.taps = [false; 8];
@@ -922,5 +942,47 @@ mod modern_camera_tests {
         let (_, buttons, delta) = input.camera_snapshot(false, false).unwrap();
         assert_eq!(buttons, [false, true]);
         assert_eq!(delta, [8, 2]);
+    }
+
+    #[test]
+    fn an_unfocused_window_never_edge_pans_until_focus_returns() {
+        let mut input = PhysicalInput::default();
+        input.set_modern_camera(true);
+        input.set_edge_pointer(Some([2.0, 240.0]), [1280, 720]);
+        assert_eq!(
+            input.camera_snapshot(false, false).unwrap().0,
+            [false, true, false, false]
+        );
+        // Focus loss drops the pan at once, and the pointer sliding over the
+        // window while another application has focus cannot start one.
+        input.unfocus();
+        assert_eq!(input.camera_snapshot(false, false).unwrap().0, [false; 4]);
+        input.set_edge_pointer(Some([2.0, 240.0]), [1280, 720]);
+        assert_eq!(input.camera_snapshot(false, false).unwrap().0, [false; 4]);
+        assert_eq!(input.modern_pan_keys(false), [false; 4]);
+        input.set_focused(true);
+        input.set_edge_pointer(Some([2.0, 240.0]), [1280, 720]);
+        assert_eq!(
+            input.camera_snapshot(false, false).unwrap().0,
+            [false, true, false, false]
+        );
+    }
+
+    #[test]
+    fn releasing_held_input_for_a_modal_keeps_the_window_focused() {
+        let mut input = PhysicalInput::default();
+        input.set_modern_camera(true);
+        input.key(PhysicalKey::Code(KeyCode::ArrowRight), true);
+        input.key(PhysicalKey::Code(KeyCode::Comma), true);
+        input.button(MouseButton::Right, true);
+        input.release_held();
+        assert_eq!(input.snapshot().unwrap(), ([false; 4], [false; 2], [0; 2]));
+        assert_eq!(input.district_keys(), [false; 4]);
+        // The window never lost focus, so edge scroll still works afterwards.
+        input.set_edge_pointer(Some([2.0, 240.0]), [1280, 720]);
+        assert_eq!(
+            input.camera_snapshot(false, false).unwrap().0,
+            [false, true, false, false]
+        );
     }
 }

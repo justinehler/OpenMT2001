@@ -134,10 +134,16 @@ fn physical_suffix_preserves_fences_and_foreground_admission_and_cancels_overflo
     for _ in 0..256 {
         p.sample(window, key, 3, 2).unwrap();
     }
-    assert!(p.sample(window, key, 3, 2).is_err());
-    assert_eq!(p.phase, Phase::Failed);
-    assert_eq!(p.cancelled_samples, 256);
-    assert!(p.take_samples().is_empty());
+    // One more than the suffix holds cancels it and releases everything held,
+    // and the session lives on.
+    p.sample(window, key, 3, 2).unwrap();
+    assert_ne!(p.phase, Phase::Failed);
+    assert_eq!(p.cancelled_samples, 257);
+    assert!(matches!(&p.take_samples()[..], [PhysicalSample::Unfocus]));
+    p.complete_physical(3);
+    assert!(p.take_samples().is_empty(), "the cancelled suffix is gone");
+    p.sample(window, key, 4, 3).unwrap();
+    assert_eq!(p.physical.len(), 1, "later input queues normally");
 }
 #[test]
 fn move_only_cut_loading_and_join_return_reconcile_only_newest_observation() {
@@ -435,4 +441,167 @@ fn effects_only_preferences_do_not_touch_music_member_or_focus_restore_cells() {
         p.audio.factor(),
         crate::music_gain::normalized_percentage(25)
     );
+}
+
+/// Replays admitted samples through the real camera, desktop and left-button
+/// histories, as `App::drain_physical` does.
+struct Histories {
+    camera: super::super::camera_live::PhysicalInput,
+    desktop: crate::menu::desktop_quit::Keys,
+    left: crate::app::ParticipantLeft,
+}
+impl Histories {
+    fn new() -> Self {
+        Self {
+            camera: Default::default(),
+            desktop: Default::default(),
+            left: Default::default(),
+        }
+    }
+    fn consume(&mut self, p: &mut ProcessFrontend) {
+        for sample in p.take_samples() {
+            project_camera_sample(&mut self.camera, None, sample).unwrap();
+            crate::app::apply_desktop_sample(&mut self.desktop, &mut self.left, sample);
+        }
+    }
+    /// After the camera's next 50 Hz tick has taken every quick tap, nothing
+    /// is held: a tap shorter than a tick still counts until then.
+    fn assert_nothing_held(&mut self) {
+        self.camera.consumed();
+        assert_eq!(
+            self.camera.snapshot().unwrap(),
+            ([false; 4], [false; 2], [0; 2])
+        );
+        assert_eq!(self.camera.district_keys(), [false; 4]);
+        assert!(!self.desktop.right());
+    }
+}
+fn arrow(down: bool) -> PhysicalSample {
+    PhysicalSample::Key {
+        key: PhysicalKey::Code(KeyCode::ArrowRight),
+        down,
+        repeat: false,
+    }
+}
+
+#[test]
+fn pointer_flood_while_focus_is_pending_neither_queues_nor_fails_the_session() {
+    let owner = owner();
+    let mut p = owner.borrow_mut();
+    let window = WindowId::from(7);
+    p.observe(true).unwrap();
+    p.phase = Phase::World;
+    // Mouse movement during a pending focus or pause receipt, with the suffix
+    // already full of real input, must not end the session.
+    for _ in 0..10_000 {
+        p.sample(window, PhysicalSample::Pointer, 1, 0).unwrap();
+    }
+    assert_ne!(p.phase, Phase::Failed);
+    assert!(p.physical.is_empty());
+    assert!(p.take_samples().is_empty());
+    p.complete_physical(1);
+    assert!(p.take_samples().is_empty());
+    // A settled focus never queues the pointer either.
+    p.sample(window, PhysicalSample::Pointer, 1, 1).unwrap();
+    assert!(p.take_samples().is_empty());
+    assert!(
+        p.sample(WindowId::from(8), PhysicalSample::Pointer, 1, 1)
+            .is_err()
+    );
+}
+
+#[test]
+fn typing_past_the_suffix_during_a_pending_receipt_releases_input_instead_of_failing() {
+    let owner = owner();
+    let mut p = owner.borrow_mut();
+    let window = WindowId::from(7);
+    p.observe(true).unwrap();
+    p.phase = Phase::World;
+    let mut held = Histories::new();
+    // ArrowRight is already down when the receipt goes pending, and its release
+    // is among the input the overflow throws away.
+    p.sample(window, arrow(true), 0, 0).unwrap();
+    held.consume(&mut p);
+    assert_eq!(
+        held.camera.snapshot().unwrap().0,
+        [true, false, false, false]
+    );
+    p.sample(window, arrow(false), 1, 0).unwrap();
+    for _ in 0..300 {
+        p.sample(window, arrow(true), 1, 0).unwrap();
+        p.sample(window, arrow(false), 1, 0).unwrap();
+    }
+    assert_ne!(p.phase, Phase::Failed);
+    assert!(p.physical.len() <= MAX_PHYSICAL_SUFFIX);
+    p.complete_physical(1);
+    held.consume(&mut p);
+    held.assert_nothing_held();
+    // The session keeps taking input afterwards.
+    p.sample(window, arrow(true), 1, 1).unwrap();
+    held.consume(&mut p);
+    assert_eq!(
+        held.camera.snapshot().unwrap().0,
+        [true, false, false, false]
+    );
+}
+
+#[test]
+fn releases_during_loading_and_draining_reach_the_histories_their_presses_began() {
+    let owner = owner();
+    let mut p = owner.borrow_mut();
+    let window = WindowId::from(7);
+    p.observe(true).unwrap();
+    let mut held = Histories::new();
+    let right = PhysicalSample::Button {
+        button: MouseButton::Right,
+        down: true,
+    };
+    for sample in [arrow(true), right] {
+        p.sample(window, sample, 0, 0).unwrap();
+    }
+    held.consume(&mut p);
+    assert_eq!(
+        held.camera.snapshot().unwrap().0,
+        [true, false, false, false]
+    );
+    assert!(held.desktop.right());
+    // Loading starts the world; the keys come up while it loads.
+    let custody = p.take_custody(false).unwrap();
+    assert_eq!(p.phase, Phase::Loading);
+    // A press that arrives during the cut belongs to no one and is dropped;
+    // the releases still reach the histories.
+    p.sample(window, arrow(true), 0, 0).unwrap();
+    assert_eq!(
+        p.cancelled_samples, 1,
+        "only the press during the cut is dropped"
+    );
+    held.consume(&mut p);
+    p.sample(window, arrow(false), 0, 0).unwrap();
+    p.sample(
+        window,
+        PhysicalSample::Button {
+            button: MouseButton::Right,
+            down: false,
+        },
+        0,
+        0,
+    )
+    .unwrap();
+    held.consume(&mut p);
+    held.assert_nothing_held();
+    // Leaving the world is the same: a hold begun in the world and ended while
+    // it drains does not survive into the menu.
+    p.return_custody(custody).unwrap();
+    p.phase = Phase::World;
+    p.sample(window, arrow(true), 0, 0).unwrap();
+    held.consume(&mut p);
+    assert_eq!(
+        held.camera.snapshot().unwrap().0,
+        [true, false, false, false]
+    );
+    p.draining();
+    assert_eq!(p.phase, Phase::Draining);
+    p.sample(window, arrow(false), 0, 0).unwrap();
+    held.consume(&mut p);
+    held.assert_nothing_held();
 }

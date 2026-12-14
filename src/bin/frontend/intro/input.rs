@@ -247,8 +247,11 @@ impl Intro {
 
     /// Show the panel, first retiring any held original action so the modal
     /// takes input cleanly.
-    fn open_engine_settings(&mut self) {
+    pub(super) fn open_engine_settings(&mut self) {
         self.engine_settings_ui.open();
+        // The key that opened the panel (Cmd+, / Ctrl+,) was already sampled
+        // for the game. Let go of it and everything else held.
+        self.release_held_input();
         self.engine_button.cancel_press();
         if let Some(view) = &mut self.inspection {
             view.settings_menu.cancel_input();
