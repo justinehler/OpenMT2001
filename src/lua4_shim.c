@@ -27,6 +27,10 @@ typedef struct {
     int has_prompt_callback, has_sound_callback;
     uint32_t prompt_callback, sound_callback;
     struct lua_longjmp *end_boundary;
+    /* Per-operation script budget, see budget_hook. */
+    uint32_t depth;
+    uint64_t events;
+    int budget_exhausted;
     char error[512];
     uint64_t warning_count;
     char warnings[8][1024];
@@ -520,12 +524,57 @@ static void identity_proto(lua_State *L, mt4_operation *op, Proto *p, int depth)
     identity_word(L, op, p->nkproto);
     for (i = 0; i < p->nkproto; ++i) identity_proto(L, op, p->kproto[i], depth + 1);
 }
+/* Script budget. A runaway map or event script (`while 1 do end`, a string
+ * that doubles forever) would otherwise hang or exhaust the host. Lua 4's line
+ * hook fires on every new source line and on every backward jump, so any loop
+ * and any function entry reaches it; straight-line code between two events is
+ * bounded by the script size. The count is deterministic (never wall-clock),
+ * which keeps lockstep play in step: every peer fails the same script at the
+ * same event. Each top-level operation (script run, event dispatch, reference
+ * call) starts with a fresh allowance, so a long game never accumulates it.
+ * The event limit is about 800 times the busiest stock operation measured
+ * (about 2,500 events); the memory limit is far above any script heap. */
+#define MT4_EVENT_BUDGET ((uint64_t)2000000)
+#define MT4_MEMORY_BUDGET ((unsigned long)(128ul << 20))
+#if defined(_MSC_VER)
+#define MT4_THREAD_LOCAL __declspec(thread)
+#else
+#define MT4_THREAD_LOCAL __thread
+#endif
+/* The runtime whose operation is executing on this thread. A VM is confined to
+ * its owning thread and its operations nest strictly, so perform() maintains
+ * this as a stack; the hook then needs no lookup in the Lua state. */
+static MT4_THREAD_LOCAL mt4_runtime *active_runtime;
+static void budget_hook(lua_State *L, lua_Debug *ar) {
+    mt4_runtime *runtime = active_runtime;
+    (void)ar;
+    if (!runtime || runtime->state != L) return;
+    /* A protected call inside the script (C_RunScript, event schedulers) may
+     * have swallowed the first failure; every later event fails again. */
+    if (runtime->budget_exhausted) luaD_breakrun(L, LUA_ERRRUN);
+    if (++runtime->events > MT4_EVENT_BUDGET) {
+        runtime->budget_exhausted = 1;
+        lua_error(L, "script exceeded its execution budget (runaway loop?)");
+    }
+    if (L->nblocks > MT4_MEMORY_BUDGET) {
+        /* Uncollected garbage may account for the excess: collect, then judge. */
+        lua_setgcthreshold(L, 0);
+        if (L->nblocks > MT4_MEMORY_BUDGET) {
+            runtime->budget_exhausted = 1;
+            lua_error(L, "script exceeded its memory budget (runaway allocation?)");
+        }
+    }
+}
+uint64_t mt4_event_budget(void) { return MT4_EVENT_BUDGET; }
+uint64_t mt4_memory_budget(void) { return MT4_MEMORY_BUDGET; }
+
 static void protected_operation(lua_State *L, void *data) {
     mt4_operation *op = (mt4_operation *)data;
     size_t i;
     op->runtime->end_boundary = L->errorJmp;
     switch (op->action) {
     case 0:
+        lua_setlinehook(L, budget_hook);
         lua_pushuserdata(L, op->runtime);
         lua_pushcclosure(L, script_error_message, 1);
         lua_setglobal(L, LUA_ERRORMESSAGE);
@@ -788,12 +837,24 @@ static void protected_operation(lua_State *L, void *data) {
 static int perform(mt4_operation *op) {
     mt4_runtime *runtime = op->runtime;
     int status;
+    mt4_runtime *outer = active_runtime;
     runtime->error[0] = 0;
+    if (runtime->depth++ == 0) { runtime->events = 0; runtime->budget_exhausted = 0; }
+    active_runtime = runtime;
     status = luaD_runprotected(runtime->state, protected_operation, op);
+    active_runtime = outer;
+    --runtime->depth;
     lua_settop(runtime->state, 0);
     runtime->end_boundary = NULL;
     if (status && runtime->session_ended && !runtime->error[0]) return 0;
-    return status ? status : op->status;
+    if (!status) status = op->status;
+    /* A nested protected call (C_RunScript) may have absorbed the failure.
+     * Script runs and event calls must still report a budget failure; event
+     * dispatch with its own failure tolerance (4d5fb0) is left alone. */
+    if (!status && runtime->budget_exhausted && runtime->depth == 0 &&
+        (op->action == 3 || op->action == 4 || op->action == 12))
+        status = LUA_ERRRUN;
+    return status;
 }
 
 mt4_runtime *mt4_new(void) {
