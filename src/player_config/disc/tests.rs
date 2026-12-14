@@ -1201,18 +1201,19 @@ fn stray_files_in_a_disc_folder_do_not_stop_setup_reading_the_rest() {
     let folder = scratch.0.join("source");
     let expected = synthetic(&folder);
     let disc = folder.join("monopoly tycoon");
-    // The marker a folder with a custom icon holds, a thumbnail cache and a name
-    // with a character no disc could hold.
-    // (Not every file system can hold every one of these, which is no matter.)
-    let _ = fs::write(disc.join("Icon\r"), b"");
-    let _ = fs::write(disc.join("max/Thumbs.db."), b"x");
-    let _ = fs::write(disc.join("max/CON.txt"), b"x");
     // Two names that differ only in letter case.
     let _ = fs::write(disc.join("README.TXT"), b"x");
     let _ = fs::write(disc.join("readme.txt"), b"y");
+    // The marker a folder with a custom icon holds, a trailing-dot name, a
+    // Windows-reserved name, a non-Unicode name and symlinks. Created only on
+    // Unix: Win32 path normalisation silently strips the trailing dot from
+    // `Thumbs.db.` and creates an ordinary `Thumbs.db` file instead.
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
+        let _ = fs::write(disc.join("Icon\r"), b"");
+        let _ = fs::write(disc.join("max/Thumbs.db."), b"x");
+        let _ = fs::write(disc.join("max/CON.txt"), b"x");
         let odd = disc.join(std::ffi::OsStr::from_bytes(b"max/\xff\xfe broken"));
         let _ = fs::write(odd, b"x");
         std::os::unix::fs::symlink("/", disc.join("Applications")).unwrap();
