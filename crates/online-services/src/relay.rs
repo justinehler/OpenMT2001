@@ -14,7 +14,7 @@ use crate::protocol::{
 };
 use crate::random::{constant_time_eq, fill_random_bytes};
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
@@ -33,6 +33,10 @@ pub struct RelayConfig {
     pub handshake_timeout: Duration,
     pub max_pending_pairs_per_room: usize,
     pub max_concurrent_connections: usize,
+    /// A paired connection that moves no bytes in either direction for this
+    /// long is closed. Game links keep a one-second keepalive, so this only
+    /// ever ends a link whose players are gone without closing their sockets.
+    pub idle_splice_timeout: Duration,
 }
 
 impl Default for RelayConfig {
@@ -46,6 +50,7 @@ impl Default for RelayConfig {
             handshake_timeout: Duration::from_secs(5),
             max_pending_pairs_per_room: 8,
             max_concurrent_connections: 512,
+            idle_splice_timeout: Duration::from_secs(120),
         }
     }
 }
@@ -579,7 +584,7 @@ fn handle_join_room(mut client_stream: TcpStream, raw_code: &str, state: &Arc<Re
         room_code,
     };
 
-    splice_bidirectional(client_stream, host_stream);
+    splice_with_idle_timeout(client_stream, host_stream, state.config.idle_splice_timeout);
 }
 
 fn handle_accept_peer(
@@ -621,6 +626,9 @@ fn handle_accept_peer(
 }
 
 /// Transparently splice bytes between two TCP streams with clean half-close EOF propagation.
+///
+/// There is no idle limit: use [`splice_with_idle_timeout`] where a pair of
+/// sockets must not be held open forever by peers that went away silently.
 pub fn splice_bidirectional(mut left: TcpStream, mut right: TcpStream) {
     let Ok(mut left_read) = left.try_clone() else {
         return;
@@ -639,10 +647,102 @@ pub fn splice_bidirectional(mut left: TcpStream, mut right: TcpStream) {
     let _ = forward.join();
 }
 
+/// Like [`splice_bidirectional`], but both streams are closed once no byte has
+/// moved in either direction for `idle`, and a write that makes no progress for
+/// `idle` fails the splice, so a peer that stops reading cannot hold it either.
+///
+/// Half-close still propagates: one side finishing its stream ends only that
+/// direction, and the other keeps running until it ends or goes idle.
+pub fn splice_with_idle_timeout(left: TcpStream, right: TcpStream, idle: Duration) {
+    let (Ok(left_read), Ok(right_write), Ok(right_read), Ok(left_write)) = (
+        left.try_clone(),
+        right.try_clone(),
+        right.try_clone(),
+        left.try_clone(),
+    ) else {
+        return;
+    };
+    // Read timeouts are how an idle direction notices the other one is idle too.
+    let poll = (idle / 4).clamp(Duration::from_millis(5), Duration::from_secs(1));
+    for stream in [&left, &right] {
+        let _ = stream.set_read_timeout(Some(poll));
+        let _ = stream.set_write_timeout(Some(idle));
+    }
+
+    let clock = Arc::new(SpliceClock::new());
+    let forward = {
+        let clock = Arc::clone(&clock);
+        thread::spawn(move || splice_direction(left_read, right_write, &clock, idle))
+    };
+    splice_direction(right_read, left_write, &clock, idle);
+    let _ = forward.join();
+}
+
+/// When bytes last moved through a splice, shared by its two directions.
+struct SpliceClock {
+    started: Instant,
+    last_millis: AtomicU64,
+}
+
+impl SpliceClock {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            last_millis: AtomicU64::new(0),
+        }
+    }
+
+    fn moved(&self) {
+        let now = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last_millis.fetch_max(now, Ordering::AcqRel);
+    }
+
+    fn idle_for(&self) -> Duration {
+        let now = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Duration::from_millis(now.saturating_sub(self.last_millis.load(Ordering::Acquire)))
+    }
+}
+
+/// Copy `from` into `to` until end of stream, an error or the shared idle limit.
+fn splice_direction(mut from: TcpStream, mut to: TcpStream, clock: &SpliceClock, idle: Duration) {
+    let mut buffer = [0u8; 8 * 1024];
+    loop {
+        match from.read(&mut buffer) {
+            Ok(0) => {
+                // This side is done: pass the end of stream on and let the
+                // other direction finish on its own.
+                let _ = to.shutdown(Shutdown::Write);
+                return;
+            }
+            Ok(read) => {
+                clock.moved();
+                if to.write_all(&buffer[..read]).is_err() {
+                    break;
+                }
+                clock.moved();
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                if clock.idle_for() >= idle {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    // Idle or broken: close both ends so the other direction stops too.
+    let _ = from.shutdown(Shutdown::Both);
+    let _ = to.shutdown(Shutdown::Both);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
 
     #[test]
     fn host_accept_channel_splices_bytes_and_propagates_eof() {
@@ -765,6 +865,146 @@ mod tests {
             RelayFrame::Error {
                 code: RelayErrorCode::NotFound
             }
+        );
+    }
+    /// Two connected loopback sockets: (the end a test holds, the end handed to the splice).
+    fn socket_pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let held = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (spliced, _) = listener.accept().unwrap();
+        (held, spliced)
+    }
+
+    #[test]
+    fn splice_ends_a_link_that_goes_idle_but_not_one_that_keeps_moving_bytes() {
+        let (mut left, left_spliced) = socket_pair();
+        let (mut right, right_spliced) = socket_pair();
+        let idle = Duration::from_millis(300);
+        let splice =
+            thread::spawn(move || splice_with_idle_timeout(left_spliced, right_spliced, idle));
+        right
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        left.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+
+        // Traffic spaced well inside the limit keeps the link open far past it.
+        let started = Instant::now();
+        let mut round = 0u8;
+        while started.elapsed() < Duration::from_millis(1000) {
+            let sender = if round.is_multiple_of(2) {
+                &mut left
+            } else {
+                &mut right
+            };
+            sender.write_all(&[round]).unwrap();
+            let mut byte = [0u8; 1];
+            if round.is_multiple_of(2) {
+                right.read_exact(&mut byte).unwrap();
+            } else {
+                left.read_exact(&mut byte).unwrap();
+            }
+            assert_eq!(byte[0], round);
+            assert!(!splice.is_finished(), "an active link was ended");
+            round = round.wrapping_add(1);
+            thread::sleep(Duration::from_millis(80));
+        }
+
+        // Then silence: both ends see the stream end, and the splice returns.
+        let silent_since = Instant::now();
+        let mut scratch = [0u8; 8];
+        assert_eq!(left.read(&mut scratch).unwrap_or(0), 0);
+        assert_eq!(right.read(&mut scratch).unwrap_or(0), 0);
+        assert!(
+            silent_since.elapsed() < Duration::from_secs(3),
+            "an idle link was held open"
+        );
+        splice.join().unwrap();
+    }
+
+    #[test]
+    fn splice_with_an_idle_limit_still_propagates_a_half_close() {
+        let (mut left, left_spliced) = socket_pair();
+        let (mut right, right_spliced) = socket_pair();
+        let splice = thread::spawn(move || {
+            splice_with_idle_timeout(left_spliced, right_spliced, Duration::from_secs(30));
+        });
+        right
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        left.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+
+        left.write_all(b"last words").unwrap();
+        left.shutdown(Shutdown::Write).unwrap();
+        let mut received = Vec::new();
+        right.read_to_end(&mut received).unwrap();
+        assert_eq!(received, b"last words");
+
+        // The other direction is still open after the first one ended.
+        right.write_all(b"reply").unwrap();
+        let mut reply = [0u8; 5];
+        left.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"reply");
+        right.shutdown(Shutdown::Write).unwrap();
+        let mut end = [0u8; 1];
+        assert_eq!(left.read(&mut end).unwrap(), 0);
+        splice.join().unwrap();
+    }
+
+    #[test]
+    fn a_paired_relay_connection_that_goes_silent_is_closed_by_the_server() {
+        let server = RelayServer::bind(RelayConfig {
+            bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            idle_splice_timeout: Duration::from_millis(400),
+            ..RelayConfig::default()
+        })
+        .unwrap();
+        let handle = server.spawn();
+        let relay_addr = handle.local_addr();
+
+        let mut host_ctrl = TcpStream::connect(relay_addr).unwrap();
+        write_relay_frame(&mut host_ctrl, &RelayFrame::CreateRoom { max_peers: 2 }).unwrap();
+        let RelayFrame::RoomCreated {
+            room_code,
+            host_token,
+        } = read_relay_frame(&mut host_ctrl).unwrap()
+        else {
+            panic!("expected RoomCreated");
+        };
+        let mut client = TcpStream::connect(relay_addr).unwrap();
+        write_relay_frame(&mut client, &RelayFrame::JoinRoom { room_code }).unwrap();
+        let RelayFrame::IncomingPeer { pair_id } = read_relay_frame(&mut host_ctrl).unwrap() else {
+            panic!("expected IncomingPeer");
+        };
+        let mut host_data = TcpStream::connect(relay_addr).unwrap();
+        write_relay_frame(
+            &mut host_data,
+            &RelayFrame::AcceptPeer {
+                pair_id,
+                host_token,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            read_relay_frame(&mut host_data).unwrap(),
+            RelayFrame::Paired
+        );
+        assert_eq!(read_relay_frame(&mut client).unwrap(), RelayFrame::Paired);
+
+        // Neither side says anything: the relay must let go of both sockets.
+        let started = Instant::now();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        host_data
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut scratch = [0u8; 8];
+        assert_eq!(client.read(&mut scratch).unwrap_or(0), 0);
+        assert_eq!(host_data.read(&mut scratch).unwrap_or(0), 0);
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "the relay held a silent pair open for {:?}",
+            started.elapsed()
         );
     }
 }

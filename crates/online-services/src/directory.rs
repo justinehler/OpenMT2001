@@ -14,7 +14,7 @@ use crate::random::{constant_time_eq, random_hex_token};
 use serde_json::json;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -28,8 +28,17 @@ pub struct DirectoryConfig {
     pub max_lobbies: usize,
     pub max_body_bytes: usize,
     pub max_header_bytes: usize,
+    /// Longest a single read or write may wait.
     pub io_timeout: Duration,
     pub max_concurrent_connections: usize,
+    /// Total time one request (headers and body) may take to arrive, however
+    /// slowly its bytes trickle in. `io_timeout` alone would let a client that
+    /// sends one byte per interval hold a connection indefinitely.
+    pub request_deadline: Duration,
+    /// Connections one remote address may hold open at once.
+    pub max_connections_per_ip: usize,
+    /// `POST /v1/lobbies` requests one remote address may make per minute.
+    pub max_posts_per_ip_per_minute: u32,
 }
 
 impl Default for DirectoryConfig {
@@ -42,6 +51,9 @@ impl Default for DirectoryConfig {
             max_header_bytes: 8192,
             io_timeout: Duration::from_secs(5),
             max_concurrent_connections: 128,
+            request_deadline: Duration::from_secs(10),
+            max_connections_per_ip: 8,
+            max_posts_per_ip_per_minute: 30,
         }
     }
 }
@@ -52,13 +64,80 @@ struct StoredLobby {
     updated_at: Instant,
 }
 
+/// One address's `POST /v1/lobbies` count in the current minute.
+struct PostWindow {
+    started: Instant,
+    count: u32,
+}
+
+/// Addresses tracked for rate limiting at most; a full table forgets expired
+/// windows first and refuses nobody for being unknown.
+const MAX_TRACKED_ADDRESSES: usize = 4096;
+const POST_WINDOW: Duration = Duration::from_secs(60);
+
 struct DirectoryState {
     config: DirectoryConfig,
     lobbies: Mutex<HashMap<String, StoredLobby>>,
     active_connections: AtomicUsize,
+    /// Open connections per remote address.
+    connections_by_ip: Mutex<HashMap<IpAddr, usize>>,
+    /// Lobby registrations per remote address in the current window.
+    posts_by_ip: Mutex<HashMap<IpAddr, PostWindow>>,
 }
 
 impl DirectoryState {
+    /// Count one more connection from `ip`, or refuse it at the per-address cap.
+    fn admit_ip(&self, ip: IpAddr) -> bool {
+        let Ok(mut connections) = self.connections_by_ip.lock() else {
+            return false;
+        };
+        let held = connections.entry(ip).or_insert(0);
+        if *held >= self.config.max_connections_per_ip {
+            return false;
+        }
+        *held += 1;
+        true
+    }
+
+    fn release_ip(&self, ip: IpAddr) {
+        if let Ok(mut connections) = self.connections_by_ip.lock()
+            && let Some(held) = connections.get_mut(&ip)
+        {
+            *held = held.saturating_sub(1);
+            if *held == 0 {
+                connections.remove(&ip);
+            }
+        }
+    }
+
+    /// Count one lobby registration from `ip` in its current window; false
+    /// once it has used up its share. An unknown address is never refused for
+    /// want of room in the table.
+    fn allow_post(&self, ip: Option<IpAddr>, now: Instant) -> bool {
+        let Some(ip) = ip else {
+            return true;
+        };
+        let Ok(mut windows) = self.posts_by_ip.lock() else {
+            return true;
+        };
+        if windows.len() >= MAX_TRACKED_ADDRESSES && !windows.contains_key(&ip) {
+            windows.retain(|_, w| now.saturating_duration_since(w.started) < POST_WINDOW);
+        }
+        let window = windows.entry(ip).or_insert(PostWindow {
+            started: now,
+            count: 0,
+        });
+        if now.saturating_duration_since(window.started) >= POST_WINDOW {
+            window.started = now;
+            window.count = 0;
+        }
+        if window.count >= self.config.max_posts_per_ip_per_minute {
+            return false;
+        }
+        window.count += 1;
+        true
+    }
+
     fn prune_expired(lobbies: &mut HashMap<String, StoredLobby>, ttl: Duration, now: Instant) {
         lobbies.retain(|_, entry| now.saturating_duration_since(entry.updated_at) <= ttl);
     }
@@ -131,6 +210,8 @@ impl DirectoryServer {
             config,
             lobbies: Mutex::new(HashMap::new()),
             active_connections: AtomicUsize::new(0),
+            connections_by_ip: Mutex::new(HashMap::new()),
+            posts_by_ip: Mutex::new(HashMap::new()),
         });
         Ok(Self {
             listener,
@@ -179,16 +260,33 @@ impl DirectoryServer {
                 );
                 continue;
             }
+            let peer = stream.peer_addr().ok().map(|addr| addr.ip().to_canonical());
+            if let Some(ip) = peer
+                && !self.state.admit_ip(ip)
+            {
+                self.state.active_connections.fetch_sub(1, Ordering::AcqRel);
+                let _ = write_json_response_with(
+                    &mut stream,
+                    429,
+                    "Too Many Requests",
+                    "Retry-After: 5\r\n",
+                    &json!({"error": "too many connections from this address"}),
+                );
+                continue;
+            }
             let state = Arc::clone(&self.state);
             thread::spawn(move || {
-                struct ConnectionGuard(Arc<DirectoryState>);
+                struct ConnectionGuard(Arc<DirectoryState>, Option<IpAddr>);
                 impl Drop for ConnectionGuard {
                     fn drop(&mut self) {
                         self.0.active_connections.fetch_sub(1, Ordering::AcqRel);
+                        if let Some(ip) = self.1 {
+                            self.0.release_ip(ip);
+                        }
                     }
                 }
-                let _guard = ConnectionGuard(Arc::clone(&state));
-                handle_connection(stream, &state);
+                let _guard = ConnectionGuard(Arc::clone(&state), peer);
+                handle_connection(stream, &state, peer);
             });
         }
     }
@@ -206,10 +304,12 @@ enum ParseError {
     PayloadTooLarge,
     HeadersTooLarge,
     NotImplemented(&'static str),
+    /// The request did not arrive within the total request deadline.
+    Timeout,
     Io,
 }
 
-fn handle_connection(mut stream: TcpStream, state: &DirectoryState) {
+fn handle_connection(mut stream: TcpStream, state: &DirectoryState, peer: Option<IpAddr>) {
     let _ = stream.set_read_timeout(Some(state.config.io_timeout));
     let _ = stream.set_write_timeout(Some(state.config.io_timeout));
     let _ = stream.set_nodelay(true);
@@ -248,15 +348,49 @@ fn handle_connection(mut stream: TcpStream, state: &DirectoryState) {
             graceful_close(&mut stream);
             return;
         }
+        Err(ParseError::Timeout) => {
+            let _ = write_json_response(
+                &mut stream,
+                408,
+                "Request Timeout",
+                &json!({"error": "request not received in time"}),
+            );
+            graceful_close(&mut stream);
+            return;
+        }
     };
 
-    route_request(&mut stream, request, state);
+    route_request(&mut stream, request, state, peer);
+}
+
+/// Allow the next read to wait only for what is left of the request deadline.
+fn arm_read(
+    stream: &TcpStream,
+    deadline: Instant,
+    config: &DirectoryConfig,
+) -> Result<(), ParseError> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(ParseError::Timeout);
+    }
+    stream
+        .set_read_timeout(Some(remaining.min(config.io_timeout)))
+        .map_err(|_| ParseError::Io)
+}
+
+/// A failed read: waiting too long is a timeout, anything else a dead peer.
+fn read_failure(err: &io::Error) -> ParseError {
+    match err.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => ParseError::Timeout,
+        _ => ParseError::Io,
+    }
 }
 
 fn read_http_request(
     stream: &mut TcpStream,
     config: &DirectoryConfig,
 ) -> Result<ParsedRequest, ParseError> {
+    let deadline = Instant::now() + config.request_deadline;
     let mut buffer = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     let header_end = loop {
@@ -267,11 +401,12 @@ fn read_http_request(
             return Err(ParseError::HeadersTooLarge);
         }
         let max_read = (config.max_header_bytes - buffer.len()).min(chunk.len());
+        arm_read(stream, deadline, config)?;
         match stream.read(&mut chunk[..max_read]) {
             Ok(0) => return Err(ParseError::Io),
             Ok(n) => buffer.extend_from_slice(&chunk[..n]),
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(ParseError::Io),
+            Err(err) => return Err(read_failure(&err)),
         }
     };
 
@@ -355,11 +490,12 @@ fn read_http_request(
     while body.len() < expected_len {
         let remaining = expected_len - body.len();
         let to_read = remaining.min(chunk.len());
+        arm_read(stream, deadline, config)?;
         match stream.read(&mut chunk[..to_read]) {
             Ok(0) => return Err(ParseError::BadRequest("truncated request body")),
             Ok(n) => body.extend_from_slice(&chunk[..n]),
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(ParseError::Io),
+            Err(err) => return Err(read_failure(&err)),
         }
     }
 
@@ -375,7 +511,12 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|window| window == b"\r\n\r\n")
 }
 
-fn route_request(stream: &mut TcpStream, req: ParsedRequest, state: &DirectoryState) {
+fn route_request(
+    stream: &mut TcpStream,
+    req: ParsedRequest,
+    state: &DirectoryState,
+    peer: Option<IpAddr>,
+) {
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/healthz") => {
             let now = Instant::now();
@@ -430,7 +571,19 @@ fn route_request(stream: &mut TcpStream, req: ParsedRequest, state: &DirectorySt
             let response = LobbyListResponse { lobbies: listings };
             let _ = write_json_response(stream, 200, "OK", &response);
         }
-        ("POST", "/v1/lobbies") => handle_post_lobby(stream, &req, state),
+        ("POST", "/v1/lobbies") => {
+            if !state.allow_post(peer, Instant::now()) {
+                let _ = write_json_response_with(
+                    stream,
+                    429,
+                    "Too Many Requests",
+                    "Retry-After: 30\r\n",
+                    &json!({"error": "too many registrations from this address"}),
+                );
+                return;
+            }
+            handle_post_lobby(stream, &req, state);
+        }
         (_, "/v1/lobbies") => {
             let _ = write_json_response(
                 stream,
@@ -632,10 +785,21 @@ fn write_json_response<T: serde::Serialize>(
     reason: &str,
     body: &T,
 ) -> io::Result<()> {
+    write_json_response_with(stream, status, reason, "", body)
+}
+
+/// `extra_headers` is zero or more complete `Name: value\r\n` lines.
+fn write_json_response_with<T: serde::Serialize>(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    extra_headers: &str,
+    body: &T,
+) -> io::Result<()> {
     let payload =
         serde_json::to_vec(body).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{extra_headers}Connection: close\r\n\r\n",
         payload.len()
     );
     stream.write_all(header.as_bytes())?;
@@ -855,5 +1019,159 @@ mod tests {
         let listed: LobbyListResponse = serde_json::from_str(&body).unwrap();
         assert!(listed.lobbies.is_empty());
         assert_eq!(raw_http(addr, &req2).0, 201);
+    }
+    fn status_of(response: &str) -> u16 {
+        response
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse().ok())
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn a_request_that_trickles_in_is_cut_off_at_the_total_deadline() {
+        let server = DirectoryServer::bind(DirectoryConfig {
+            bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            request_deadline: Duration::from_millis(400),
+            ..DirectoryConfig::default()
+        })
+        .unwrap();
+        let handle = server.spawn();
+        let addr = handle.local_addr();
+
+        // One header byte every 40 ms never trips the per-read timeout.
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(1)))
+            .unwrap();
+        stream
+            .write_all(b"GET /healthz HTTP/1.1\r\nX-Slow: ")
+            .unwrap();
+        let started = Instant::now();
+        let mut response = Vec::new();
+        let mut scratch = [0u8; 512];
+        let closed = loop {
+            if started.elapsed() > Duration::from_secs(5) {
+                break false;
+            }
+            if stream.write_all(b"a").is_err() {
+                break true;
+            }
+            match stream.read(&mut scratch) {
+                Ok(0) => break true,
+                Ok(read) => response.extend_from_slice(&scratch[..read]),
+                Err(_) => {}
+            }
+            thread::sleep(Duration::from_millis(40));
+        };
+        assert!(closed, "a trickling request was never cut off");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "took {:?}",
+            started.elapsed()
+        );
+        let response = String::from_utf8_lossy(&response);
+        assert!(
+            response.is_empty() || status_of(&response) == 408,
+            "{response}"
+        );
+
+        // The server is unharmed.
+        let (status, _) = raw_http(addr, "GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert_eq!(status, 200);
+    }
+
+    #[test]
+    fn one_address_cannot_hold_more_than_its_share_of_connections() {
+        let server = DirectoryServer::bind(DirectoryConfig {
+            bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            max_connections_per_ip: 2,
+            ..DirectoryConfig::default()
+        })
+        .unwrap();
+        let handle = server.spawn();
+        let addr = handle.local_addr();
+
+        let first = TcpStream::connect(addr).unwrap();
+        let _second = TcpStream::connect(addr).unwrap();
+        // Let the server take both before the third arrives.
+        thread::sleep(Duration::from_millis(100));
+        let mut third = TcpStream::connect(addr).unwrap();
+        third
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut response = String::new();
+        let _ = third.read_to_string(&mut response);
+        assert_eq!(status_of(&response), 429, "{response}");
+        assert!(response.contains("Retry-After"), "{response}");
+
+        // Closing one frees its share.
+        drop(first);
+        let started = Instant::now();
+        loop {
+            let (status, _) = raw_http(addr, "GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            if status == 200 {
+                break;
+            }
+            assert_eq!(status, 429);
+            assert!(started.elapsed() < Duration::from_secs(5), "never freed");
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    #[test]
+    fn lobby_registrations_are_rate_limited_per_address() {
+        let server = DirectoryServer::bind(DirectoryConfig {
+            bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            max_posts_per_ip_per_minute: 3,
+            ..DirectoryConfig::default()
+        })
+        .unwrap();
+        let handle = server.spawn();
+        let addr = handle.local_addr();
+
+        let post = |id: &str| {
+            let payload = serde_json::to_string(&sample_lobby(id)).unwrap();
+            raw_http(
+                addr,
+                &format!(
+                    "POST /v1/lobbies HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                ),
+            )
+            .0
+        };
+        for id in ["rate-1", "rate-2", "rate-3"] {
+            assert_eq!(post(id), 201, "{id}");
+        }
+        assert_eq!(post("rate-4"), 429);
+        // Reading the list is not limited, and the registered lobbies stay.
+        let (status, body) = raw_http(addr, "GET /v1/lobbies HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert_eq!(status, 200);
+        let listed: LobbyListResponse = serde_json::from_str(&body).unwrap();
+        assert_eq!(listed.lobbies.len(), 3);
+    }
+
+    #[test]
+    fn the_post_window_resets_and_untracked_addresses_are_never_refused() {
+        let state = DirectoryState {
+            config: DirectoryConfig {
+                max_posts_per_ip_per_minute: 2,
+                ..DirectoryConfig::default()
+            },
+            lobbies: Mutex::new(HashMap::new()),
+            active_connections: AtomicUsize::new(0),
+            connections_by_ip: Mutex::new(HashMap::new()),
+            posts_by_ip: Mutex::new(HashMap::new()),
+        };
+        let ip: IpAddr = [192, 0, 2, 7].into();
+        let start = Instant::now();
+        assert!(state.allow_post(Some(ip), start));
+        assert!(state.allow_post(Some(ip), start));
+        assert!(!state.allow_post(Some(ip), start + Duration::from_secs(30)));
+        assert!(state.allow_post(Some(ip), start + POST_WINDOW));
+        assert!(state.allow_post(None, start));
     }
 }

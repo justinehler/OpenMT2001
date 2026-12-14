@@ -916,13 +916,15 @@ impl MatchBackend for HeadlessMatchBackend {
             .bind_archive(&index, &self.assets.archive)?;
 
         let binding = worker.bind_world(session.world.topology.epoch().serial())?;
-        let commands = network::commands::Adapter::new(
+        let mut commands = network::commands::Adapter::new(
             binding,
             ticket.view.host,
             ticket.view.local_peer,
             staged.peers.clone(),
         )
         .map_err(|e| e.to_string())?;
+        // A dropped player keeps their seat for a minute so Reconnect works.
+        commands.hold_seats_for_reconnect();
         let mut synchronization = network::synchronization::Synchronization::new(
             binding,
             ticket.view.host,
@@ -971,6 +973,7 @@ impl MatchBackend for HeadlessMatchBackend {
         let mut last_auction_pass: Option<[u8; 0x78]> = None;
         let mut last_tick = session.world.clock.timing[0];
         let mut samples_seen = 0u64;
+        let mut remotes_gone_at: Option<u32> = None;
         let outcome = loop {
             let tick = session.world.clock.timing[0];
             if let Some(link) = &session.connected {
@@ -979,13 +982,24 @@ impl MatchBackend for HeadlessMatchBackend {
                     PlayingControl::Restart => break Ok(MatchOutcome::RestartRequested),
                     PlayingControl::Shutdown => break Ok(MatchOutcome::Shutdown),
                 }
-                if had_remote_humans
+                // Every remote player being gone ends the match only once the
+                // seats' reconnect grace has run out; until then a returning
+                // player finds the match still running.
+                let everyone_gone = had_remote_humans
                     && link
                         .worker
                         .gameplay_owner()
                         .connections_ended(link.binding)
-                        .unwrap_or(false)
-                {
+                        .unwrap_or(false);
+                let gone_since = if everyone_gone {
+                    Some(*remotes_gone_at.get_or_insert(tick))
+                } else {
+                    remotes_gone_at = None;
+                    None
+                };
+                if gone_since.is_some_and(|since| {
+                    tick.saturating_sub(since) >= network::commands::RECONNECT_GRACE_TICKS
+                }) {
                     break Ok(MatchOutcome::Completed {
                         reason: "all remote human players disconnected".into(),
                         final_tick: tick,

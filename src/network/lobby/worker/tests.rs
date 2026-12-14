@@ -717,7 +717,7 @@ fn cancelling_an_unjoined_connection_keeps_existing_lobby_peers() {
 }
 
 #[test]
-fn mismatched_content_never_releases_construction() {
+fn mismatched_content_leaves_only_the_mismatching_player_out_of_the_start() {
     let host = spawn_worker(owner(), host_open(settings())).unwrap();
     let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
         panic!()
@@ -762,12 +762,21 @@ fn mismatched_content_never_releases_construction() {
         panic!()
     };
     assert!(error.contains("digest mismatch"));
-    let Update::Failed(error) = wait(&host, |u| matches!(u, Update::Failed(_))) else {
+    // The host is told who was left out and starts without them: one
+    // player's different game files do not end the host's start.
+    let Update::Notice(notice) = wait(&host, |u| matches!(u, Update::Notice(_))) else {
         panic!()
     };
-    assert!(error.contains("could not validate") || error.contains("connection ended"));
-    assert!(host.bind_world(1).is_err());
+    assert!(
+        notice.contains("Other") && notice.contains("game files"),
+        "{notice}"
+    );
+    wait(&host, |u| matches!(u, Update::Validated));
+    assert!(host.failure.lock().unwrap().is_none());
+    // The mismatching player never constructs; the host's own world is released.
     assert!(join.bind_world(2).is_err());
+    let binding = host.bind_world(1).unwrap();
+    wait_startup_loss(&host, binding, 1);
 }
 
 #[test]
@@ -3000,65 +3009,151 @@ fn malformed_name_frames_disconnect_only_the_sender_and_keep_the_host_alive() {
     }
 }
 
+/// Where the host is in starting a match when a client sends it a message it
+/// has no business sending.
+#[derive(Clone, Copy, Debug)]
+enum Stage {
+    /// Still in the lobby.
+    Lobby,
+    /// Start was requested and the host is validating its own content.
+    Staging,
+    /// Start was sent; the clients have not reported their content ready.
+    Prepared,
+    /// Everyone validated and the match is running.
+    Playing,
+}
+
+fn hostile_content() -> network::Content {
+    network::Content {
+        level: 300001,
+        parameter_bits: 10000f32.to_bits(),
+        difficulty: 0,
+        map_checksum: 0,
+        fingerprint: [7; 32],
+    }
+}
+
+/// A client sends `hostile`; the host loses that client and nothing else.
+fn hostile_client_message_costs_only_its_sender(stage: Stage, hostile: Message) {
+    let (host, clients, content) = match stage {
+        Stage::Lobby => {
+            let host = spawn_worker(owner(), host_open(settings())).unwrap();
+            let initial = match wait(&host, |u| matches!(u, Update::Lobby(_))) {
+                Update::Lobby(view) => view,
+                _ => unreachable!(),
+            };
+            let selection = Selection {
+                address: initial.address,
+                session: session(host.owner, host.attempt).unwrap(),
+                snapshot: initial.snapshot,
+            };
+            let mut clients = Vec::new();
+            for token in [1, 2] {
+                let client = spawn_worker(
+                    owner(),
+                    Open::Join {
+                        selection: selection.clone(),
+                        name: vec![b'A' + token as u8],
+                        token,
+                        release: crate::executable::release::Release::V1_4,
+                    },
+                )
+                .unwrap();
+                let Update::Lobby(view) = wait(&client, |u| matches!(u, Update::Lobby(_))) else {
+                    unreachable!()
+                };
+                clients.push((client, view.local_peer));
+            }
+            (host, clients, hostile_content())
+        }
+        Stage::Staging => preparing_peers(2),
+        Stage::Prepared => starting_peers(2),
+        Stage::Playing => {
+            let (host, clients, content) = starting_peers(2);
+            let (host, clients) = validate_peers((host, clients, content));
+            (host, clients, content)
+        }
+    };
+    let bad_peer = clients[0].1;
+    // A started host reads its peers only once its world is bound.
+    let playing_binding = matches!(stage, Stage::Playing).then(|| {
+        clients[1].0.bind_world(2).unwrap();
+        host.bind_world(1).unwrap()
+    });
+    let connection = {
+        let state = clients[0].0.owner.lock().unwrap();
+        Connection {
+            attempt: clients[0].0.attempt,
+            slot: 0,
+            identity: state.peers[0].as_ref().unwrap().identity,
+        }
+    };
+    let phase_before = host.owner.phase();
+    clients[0].0.owner.send(connection, hostile).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while host.owner.lock().unwrap().peers[usize::from(bad_peer)].is_some() {
+        assert!(
+            host.failure.lock().unwrap().is_none(),
+            "{stage:?}: the host failed"
+        );
+        assert!(Instant::now() < deadline, "{stage:?}: the sender was kept");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(host.failure.lock().unwrap().is_none(), "{stage:?}");
+    assert_eq!(host.owner.phase(), phase_before, "{stage:?}");
+    assert!(clients[1].0.failure.lock().unwrap().is_none(), "{stage:?}");
+    match stage {
+        Stage::Lobby => {
+            // The bad client loses its link; the healthy one can still chat.
+            wait(&clients[0].0, |u| matches!(u, Update::Failed(_)));
+            clients[1]
+                .0
+                .submit_chat(b"healthy after rejection".to_vec(), None)
+                .unwrap();
+            let view = chat_lines(&host, 1);
+            assert!(view.lines[0].text.ends_with(b"healthy after rejection"));
+        }
+        Stage::Staging => {
+            // The start still completes with the player that remains.
+            host.prepared(Ok(content)).unwrap();
+            wait(&clients[1].0, |u| matches!(u, Update::Prepare(_)));
+            clients[1].0.prepared(Ok(content)).unwrap();
+            wait(&host, |u| matches!(u, Update::Validated));
+            wait(&clients[1].0, |u| matches!(u, Update::Validated));
+        }
+        Stage::Prepared => {
+            clients[1].0.prepared(Ok(content)).unwrap();
+            wait(&host, |u| matches!(u, Update::Validated));
+            wait(&clients[1].0, |u| matches!(u, Update::Validated));
+        }
+        Stage::Playing => {
+            let binding = playing_binding.unwrap();
+            wait_startup_loss(&host, binding, bad_peer);
+            assert_eq!(host.validate_binding(binding), Ok(()));
+        }
+    }
+    assert!(host.failure.lock().unwrap().is_none(), "{stage:?}");
+    assert!(!host.host_lost(), "{stage:?}");
+}
+
 #[test]
 fn wire_robustness_unexpected_client_lobby_messages_cannot_end_other_peers_session() {
-    for hostile in [
-        Message::MapRequest(b"test.lua".to_vec()),
-        Message::StartFailure,
-        Message::StartReady {
-            content: network::Content {
-                level: 300001,
-                parameter_bits: 10000f32.to_bits(),
-                difficulty: 0,
-                map_checksum: 0,
-                fingerprint: [7; 32],
-            },
-            standby_port: 1234,
-        },
+    for stage in [
+        Stage::Lobby,
+        Stage::Staging,
+        Stage::Prepared,
+        Stage::Playing,
     ] {
-        let host = spawn_worker(owner(), host_open(settings())).unwrap();
-        let initial = match wait(&host, |u| matches!(u, Update::Lobby(_))) {
-            Update::Lobby(view) => view,
-            _ => unreachable!(),
-        };
-        let selection = Selection {
-            address: initial.address,
-            session: session(host.owner, host.attempt).unwrap(),
-            snapshot: initial.snapshot,
-        };
-        let mut clients = Vec::new();
-        for token in [1, 2] {
-            let client = spawn_worker(
-                owner(),
-                Open::Join {
-                    selection: selection.clone(),
-                    name: vec![b'A' + token as u8],
-                    token,
-                    release: crate::executable::release::Release::V1_4,
-                },
-            )
-            .unwrap();
-            wait(&client, |u| matches!(u, Update::Lobby(_)));
-            clients.push(client);
+        for hostile in [
+            Message::MapRequest(b"x.lua".to_vec()),
+            Message::StartFailure,
+            Message::StartReady {
+                content: hostile_content(),
+                standby_port: 1234,
+            },
+        ] {
+            hostile_client_message_costs_only_its_sender(stage, hostile);
         }
-        let connection = {
-            let state = clients[0].owner.lock().unwrap();
-            Connection {
-                attempt: clients[0].attempt,
-                slot: 0,
-                identity: state.peers[0].as_ref().unwrap().identity,
-            }
-        };
-        clients[0].owner.send(connection, hostile).unwrap();
-        // The bad client loses its link; the healthy one can still chat.
-        wait(&clients[0], |u| matches!(u, Update::Failed(_)));
-        clients[1]
-            .submit_chat(b"healthy after rejection".to_vec(), None)
-            .unwrap();
-        let view = chat_lines(&host, 1);
-        assert!(view.lines[0].text.ends_with(b"healthy after rejection"));
-        assert_eq!(host.owner.phase(), Ok(network::Phase::Lobby));
-        assert!(host.failure.lock().unwrap().is_none());
     }
 }
 
@@ -3574,3 +3669,5 @@ fn legitimate_host_quit_in_two_human_session_still_promotes_cleanly() {
     assert!(!client.host_lost());
     assert!(client.session_lost().is_none());
 }
+
+mod hardening;

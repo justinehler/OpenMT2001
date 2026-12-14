@@ -2640,6 +2640,14 @@ impl Host {
         session: &mut Session<'_>,
         assets: &CommandAssets<'_, '_>,
     ) -> Result<(), String> {
+        // The host holds a lost player's seat so Reconnect has time to work.
+        if let Some(link) = session
+            .connected
+            .as_mut()
+            .filter(|link| link.commands.is_host())
+        {
+            link.commands.hold_seats_for_reconnect();
+        }
         session.pump_connected_commands(assets.image, &mut self.policy, |event, _| {
             received_message_callback(event, &mut self.pending_presentation, &mut self.ai_warnings)
         })
