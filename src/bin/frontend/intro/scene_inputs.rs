@@ -254,6 +254,26 @@ impl SceneInputs {
     pub(super) fn image(&self) -> Result<openmt2001::pe::PeImage<'_>, String> {
         openmt2001::pe::PeImage::with_game_data(&self.executable, &self.game_data)
     }
+    /// Whether a quick-save can be restored by this game, read and checked
+    /// where the live city can still be kept: the file reads as a save, was
+    /// made by this game version, its engine records are whole, and it is not
+    /// one the loader refuses. It builds no city; the loader checks again.
+    pub(super) fn preflight_quicksave(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<(), crate::load::Failure> {
+        let bytes =
+            openmt2001::stall::read(path, openmt2001::stall_site!("scenario/audio file read"))
+                .map_err(|e| {
+                    crate::load::Failure::Unreadable(format!("{}: {e}", path.display()))
+                })?;
+        let image = self.image()?;
+        super::quicksave::check_restorable(
+            &bytes,
+            &image.session_save_compatibility()?,
+            image.release(),
+        )
+    }
     pub(super) fn styled_board(
         &self,
         image: &openmt2001::pe::PeImage<'_>,

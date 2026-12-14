@@ -198,6 +198,21 @@ fn walk(root: &Path) -> BTreeMap<String, Vec<u8>> {
     recurse(root, root, &mut result);
     result
 }
+/// The files of a finished copy, minus the engine's own marker, which must be
+/// there: it is what lets a later setup clear the copy away and no other folder.
+fn without_marker(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut files = walk(root);
+    assert_eq!(
+        files.remove(crate::player_config::staging::MANAGED_MARKER),
+        Some(Vec::new()),
+        "the copy is not marked as the engine's"
+    );
+    assert!(
+        !files.contains_key(".incomplete"),
+        "the copy is still marked incomplete"
+    );
+    files
+}
 fn both16(b: &mut [u8], n: u16) {
     b[..2].copy_from_slice(&n.to_le_bytes());
     b[2..4].copy_from_slice(&n.to_be_bytes());
@@ -342,7 +357,7 @@ fn disc_folder_and_iso_detection_plan_extract_verify_and_save_config() {
         let mut config = Config::parse(r#"{"version":1,"engine":{"example":true}}"#).unwrap();
         let config_file = scratch.0.join("config/config.json");
         let paths = staged.save(&mut config, &config_file).unwrap();
-        assert_eq!(walk(&paths.assets), expected);
+        assert_eq!(without_marker(&paths.assets), expected);
         assert!(
             paths
                 .assets
@@ -381,7 +396,7 @@ fn cancellation_and_crash_leftovers_redo_without_half_config() {
     assert!(plan.description(&data).contains("copy was interrupted"));
     let staged = plan.extract(&data, |_| Ok(u64::MAX), |_| true).unwrap();
     let paths = staged.save(&mut Config::default(), &config_file).unwrap();
-    assert_eq!(walk(&paths.assets), expected);
+    assert_eq!(without_marker(&paths.assets), expected);
     assert_eq!(fs::read(leftover.join("mc.exe")).unwrap(), b"partial");
 }
 #[test]

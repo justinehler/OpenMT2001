@@ -141,6 +141,8 @@ pub(super) enum Event {
     DragOver(bool),
     Picked(Pick, Option<PathBuf>),
     PickFailed,
+    /// A message for setup could not be sent, so setup will not answer it.
+    SendFailed,
     Inspected(Id, Result<SourceInfo, Rejection>),
     PatchSearched(Id, Option<PatchInfo>),
     PatchChecked(Id, Result<PatchInfo, String>),
@@ -172,6 +174,9 @@ pub(super) struct Model {
     pub drag_over: bool,
     /// A chooser is open: the controls wait for it.
     pub picking: bool,
+    /// Files dropped on the window reach it. Not on every desktop: the
+    /// drop hint is only shown where a drop works.
+    pub drops: bool,
     pub working: Working,
     next_id: Id,
     source_id: Id,
@@ -206,6 +211,7 @@ impl Model {
             banner: None,
             drag_over: false,
             picking: false,
+            drops: true,
             working: Working {
                 phase: String::new(),
                 fraction: None,
@@ -260,12 +266,17 @@ impl Model {
                 .free
                 .is_some_and(|free| free < self.space_needed())
     }
-    /// A source that is ready, with enough room when it is copied.
+    /// A source that is ready, with enough room when it is copied, and no
+    /// patch still being looked for or read: pressing Install while the
+    /// search runs would start without a patch that was about to be found.
     pub fn can_start(&self) -> bool {
         self.screen == Screen::Form
             && !self.picking
             && self.ready_source().is_some()
-            && !matches!(self.patch, PatchState::Checking { .. })
+            && !matches!(
+                self.patch,
+                PatchState::Searching | PatchState::Checking { .. }
+            )
             && !self.space_short()
     }
     pub fn enabled(&self, control: Control) -> bool {
@@ -353,6 +364,21 @@ impl Model {
         vec![Effect::Send(FromWindow::Cancel), Effect::Exit]
     }
 
+    /// The chooser could not open. Where files can be dropped on the window
+    /// that is the way around it; where they cannot, the banner says how else
+    /// to carry on, not to drop a file that will never arrive.
+    pub fn picker_failed(&mut self) {
+        self.picking = false;
+        self.banner = Some(
+            if self.drops {
+                super::copy::PICKER_FAILED
+            } else {
+                super::copy::PICKER_FAILED_NO_DROP
+            }
+            .into(),
+        );
+    }
+
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Click(control) => self.click(control),
@@ -388,8 +414,15 @@ impl Model {
                 }
             }
             Event::PickFailed => {
-                self.picking = false;
-                self.banner = Some(super::copy::PICKER_FAILED.into());
+                self.picker_failed();
+                Vec::new()
+            }
+            Event::SendFailed => {
+                // Nothing will answer a choice that was never sent: back to
+                // the form with the choice intact, rather than a progress
+                // screen that never moves.
+                self.screen = Screen::Form;
+                self.banner = Some(super::copy::SEND_FAILED.into());
                 Vec::new()
             }
             Event::Inspected(id, result) => self.inspected(id, result),
@@ -640,8 +673,38 @@ mod tests {
             [Effect::SearchPatch(_, _, version), Effect::CheckSpace(_)] if version == "1.0"
         ));
         assert_eq!(model.patch, PatchState::Searching);
-        assert!(model.can_start());
         assert!(model.copies());
+        let Effect::SearchPatch(id, ..) = effects[0].clone() else {
+            panic!()
+        };
+        // The search decides whether a patch is applied, so it is waited for.
+        assert!(!model.can_start());
+        assert!(!model.enabled(Control::Primary));
+        assert!(model.update(Event::Enter).is_empty());
+        assert!(model.update(Event::Click(Control::Primary)).is_empty());
+        assert_eq!(model.screen, Screen::Form, "nothing was started");
+        assert!(model.animating(), "the row keeps its spinner meanwhile");
+        // The answer arrives: Install works, with the patch that was found.
+        model.update(Event::PatchSearched(id, Some(patch("1.4"))));
+        assert!(model.can_start());
+        let start = model.update(Event::Enter);
+        assert!(matches!(
+            start.as_slice(),
+            [Effect::Send(FromWindow::Install { patch: Some(p), .. })] if p.ends_with("mtpatch1_4.exe")
+        ));
+    }
+
+    #[test]
+    fn an_installed_game_waits_for_the_patch_search_too_and_none_found_unblocks_it() {
+        let mut model = model();
+        let effects = ready(&mut model, info(Kind::Installed, "1.2", 0));
+        let Effect::SearchPatch(id, ..) = effects[0].clone() else {
+            panic!()
+        };
+        assert!(!model.can_start());
+        model.update(Event::PatchSearched(id, None));
+        assert_eq!(model.patch, PatchState::NoneFound);
+        assert!(model.can_start());
     }
 
     #[test]
@@ -922,6 +985,48 @@ mod tests {
         model.update(Event::Click(Control::ChooseFolder));
         model.update(Event::PickFailed);
         assert!(!model.picking);
-        assert!(model.banner.is_some());
+        assert_eq!(
+            model.banner.as_deref(),
+            Some(super::super::copy::PICKER_FAILED)
+        );
+        assert!(
+            model.enabled(Control::ChooseFolder),
+            "it can be tried again"
+        );
+    }
+
+    #[test]
+    fn where_drops_cannot_arrive_a_failed_chooser_points_to_another_way_not_to_a_drop() {
+        let mut model = model();
+        model.drops = false;
+        model.update(Event::Click(Control::ChooseIso));
+        assert!(model.picking);
+        model.update(Event::PickFailed);
+        assert!(!model.picking);
+        let banner = model.banner.clone().unwrap();
+        assert_eq!(banner, super::super::copy::PICKER_FAILED_NO_DROP);
+        assert!(!banner.contains("drop"), "{banner}");
+        assert!(banner.contains("zenity") && banner.contains("--setup"));
+        // Nothing is stuck: the person can try again, or cancel.
+        assert!(model.enabled(Control::ChooseIso) && model.enabled(Control::Cancel));
+        // Choosing a new source clears it, as it does for any other banner.
+        model.update(Event::Click(Control::ChooseFolder));
+        assert!(model.banner.is_none());
+    }
+
+    #[test]
+    fn a_choice_that_could_not_be_sent_returns_to_the_form_with_the_game_still_chosen() {
+        let mut model = model();
+        ready(&mut model, info(Kind::Installed, "1.4", 0));
+        let start = model.update(Event::Enter);
+        assert!(matches!(start.as_slice(), [Effect::Send(_)]));
+        assert_eq!(model.screen, Screen::Working);
+        model.update(Event::SendFailed);
+        assert_eq!(model.screen, Screen::Form);
+        assert_eq!(
+            model.banner.as_deref(),
+            Some(super::super::copy::SEND_FAILED)
+        );
+        assert!(model.ready_source().is_some() && model.can_start());
     }
 }

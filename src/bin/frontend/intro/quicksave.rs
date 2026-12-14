@@ -5,6 +5,7 @@
 //! round-trip file boundary is directly tested without requiring a GPU window.
 use super::*;
 use openmt2001::stall::SenderExt;
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
@@ -132,6 +133,45 @@ pub(super) fn guard_context(
     }
 }
 
+/// Whether the bytes of a quick-save are a save this game can restore: the
+/// checks every load makes before it takes a world (`refusal::validate_save`,
+/// the original's session option word, the interim load-mode rule), without
+/// a level catalog or a city. `compatibility` is the executable's record.
+pub(super) fn check_restorable(
+    bytes: &[u8],
+    compatibility: &[u8],
+    release: openmt2001::executable::release::Release,
+) -> Result<(), crate::load::Failure> {
+    let (save, _) = crate::load::refusal::validate_save(bytes, compatibility)?;
+    crate::load::refusal::check_session_options(&save, release)?;
+    super::interim_load_mode::validate_save(&save)
+}
+
+/// The banner line when a quick-save was refused before anything
+/// was given up: what is wrong with it, and that the game is as it was.
+fn refusal_detail(failure: &crate::load::Failure) -> String {
+    use crate::load::Failure;
+    let what = match failure {
+        Failure::Incompatible => "quicksave.sav is from another game version".to_owned(),
+        Failure::Damaged(_) => "quicksave.sav is damaged or incomplete".to_owned(),
+        Failure::Unreadable(detail) => format!(
+            "quicksave.sav could not be read because {}",
+            openmt2001::user_files::why(detail)
+        ),
+        Failure::UnavailableLevel(_) => "quicksave.sav is for a level not in this game".to_owned(),
+        Failure::UnsupportedAuction => {
+            "quicksave.sav was saved in an auction by the original game".to_owned()
+        }
+        Failure::Storage(detail) => crate::load::refusal::problem_line(detail)
+            .trim_end_matches('.')
+            .to_owned(),
+    };
+    format!("{what}. Your game is untouched.")
+}
+
+/// `preflight` reads and checks the quick-save at `path` before the live
+/// city is given up (see `check_restorable`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch(
     action: Action,
     inspection: &mut Option<Inspection>,
@@ -140,6 +180,7 @@ pub(super) fn dispatch(
     pending_load: bool,
     banner: &mut crate::autosave_notice::QuickSaveBanner,
     now: Instant,
+    preflight: &dyn Fn(&Path) -> Result<(), crate::load::Failure>,
 ) -> Outcome {
     let ctx = guard_context(inspection.as_ref(), loading, pending_load);
     match evaluate(action, &ctx) {
@@ -180,9 +221,16 @@ pub(super) fn dispatch(
                     return Outcome::None;
                 };
                 match openmt2001::save_menu::quicksave_path(&root) {
-                    Ok(Some(path)) => Outcome::StartQuickLoad {
-                        path,
-                        profile_root: root,
+                    Ok(Some(path)) => match preflight(&path) {
+                        Ok(()) => Outcome::StartQuickLoad {
+                            path,
+                            profile_root: root,
+                        },
+                        Err(failure) => {
+                            eprintln!("Quick-load refused: {failure}");
+                            banner.show("Quick-load failed", refusal_detail(&failure), now);
+                            Outcome::None
+                        }
                     },
                     Ok(None) => {
                         banner.show_missing(now);
@@ -387,6 +435,7 @@ mod tests {
             false,
             &mut banner,
             now,
+            &|_| Ok(()),
         );
         assert_eq!(before, Outcome::None);
         assert_eq!(banner.headline(now).as_deref(), Some("No quick-save yet"));
@@ -406,6 +455,7 @@ mod tests {
             false,
             &mut banner,
             now,
+            &|_| Ok(()),
         );
         assert_eq!(save_outcome, Outcome::None);
         match requests.try_recv().unwrap() {
@@ -437,6 +487,7 @@ mod tests {
             false,
             &mut banner,
             now,
+            &|_| Ok(()),
         );
         let expected_path = openmt2001::save_menu::quicksave_path(&root)
             .unwrap()
@@ -448,6 +499,169 @@ mod tests {
                 profile_root: root,
             }
         );
+    }
+
+    /// The sections of a save as the loader reads them, then its terminator.
+    fn save_bytes(sections: &[(u32, Vec<u8>)]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for (tag, payload) in sections {
+            bytes.extend_from_slice(&tag.to_le_bytes());
+            bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(payload);
+        }
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes
+    }
+    /// Everything `check_restorable` reads, for an executable whose
+    /// compatibility record is `[7; 40]`.
+    fn restorable_save(compatibility: [u8; 40], session_options: bool) -> Vec<u8> {
+        let mut sections = vec![
+            (1, compatibility.to_vec()),
+            (0x2000, vec![0; 16]),
+            (0x200, vec![0; 20]),
+            (0x400, vec![0; 24]),
+        ];
+        if session_options {
+            sections.push((0x40_0000, vec![0; 4]));
+        }
+        save_bytes(&sections)
+    }
+    fn check(bytes: &[u8], release: openmt2001::executable::release::Release) -> Option<String> {
+        check_restorable(bytes, &[7; 40], release)
+            .err()
+            .map(|failure| format!("{failure:?}"))
+    }
+
+    #[test]
+    fn a_quicksave_is_restorable_only_when_it_reads_as_a_save_of_this_game_version() {
+        use openmt2001::executable::release::Release;
+        let good = restorable_save([7; 40], true);
+        assert_eq!(check(&good, Release::V1_4), None);
+        // A save from another executable, even a whole one.
+        assert_eq!(
+            check(&restorable_save([8; 40], true), Release::V1_4).as_deref(),
+            Some("Incompatible")
+        );
+        // The session option word every release after 1.0 writes.
+        let without_options = restorable_save([7; 40], false);
+        assert_eq!(
+            check(&without_options, Release::V1_4).as_deref(),
+            Some("Incompatible")
+        );
+        assert_eq!(check(&without_options, Release::V1_0), None);
+        // Not a save, or cut short.
+        for bytes in [
+            Vec::new(),
+            b"not a save at all".to_vec(),
+            good[..good.len() - 5].to_vec(),
+            native_save(5),
+        ] {
+            let failure = check(&bytes, Release::V1_4).expect("refused");
+            assert!(
+                failure.starts_with("Damaged") || failure == "Incompatible",
+                "{failure}"
+            );
+        }
+        // Without the level words the loader reads, it cannot be restored.
+        let no_level = save_bytes(&[(1, vec![7; 40]), (0x200, vec![0; 20]), (0x400, vec![0; 24])]);
+        assert!(
+            check(&no_level, Release::V1_0)
+                .unwrap()
+                .starts_with("Damaged")
+        );
+    }
+
+    #[test]
+    fn f9_with_a_quicksave_that_cannot_be_restored_keeps_the_live_city_and_says_so() {
+        use openmt2001::executable::release::Release;
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("QUICKSAVE_LIVE_REFUSED");
+        let root = openmt2001::save_menu::selected_profile_root(&scratch.0, b"RefusedPlayer");
+        let now = Instant::now();
+        let preflight =
+            |path: &Path| check_restorable(&std::fs::read(path).unwrap(), &[7; 40], Release::V1_4);
+        let (mut inspection, requests, mut banner) = live_city(root.clone());
+        for (bytes, words) in [
+            (restorable_save([9; 40], true), "another game version"),
+            (
+                "this is not a save".as_bytes().to_vec(),
+                "damaged or incomplete",
+            ),
+            (native_save(55), "another game version"),
+        ] {
+            // Written as found, not through the save writer, which would
+            // refuse a file that is not a save: the point is a file in the
+            // slot that is not one this game can restore.
+            let saves = root.join("saves");
+            std::fs::create_dir_all(&saves).unwrap();
+            std::fs::write(saves.join("quicksave.sav"), &bytes).unwrap();
+            let outcome = dispatch(
+                Action::Load,
+                &mut inspection,
+                None,
+                false,
+                false,
+                &mut banner,
+                now,
+                &preflight,
+            );
+            // The city that was running keeps running: no load starts, the
+            // live session is still attached and nothing was asked of it.
+            assert_eq!(outcome, Outcome::None);
+            let view = inspection.as_ref().expect("the live city was kept");
+            assert!(view._fresh_session.is_some() && view.quicksave_pending.is_none());
+            assert!(requests.try_recv().is_err());
+            let [headline, detail, _] = banner.lines(now).expect("a notice is shown");
+            assert_eq!(headline, "Quick-load failed");
+            assert!(detail.contains(words), "{detail}");
+            assert!(detail.contains("Your game is untouched."), "{detail}");
+        }
+        // The same file is loaded once it is one this game can restore.
+        let good = restorable_save([7; 40], true);
+        openmt2001::save_menu::write_quicksave(&root, &good).unwrap();
+        let outcome = dispatch(
+            Action::Load,
+            &mut inspection,
+            None,
+            false,
+            false,
+            &mut banner,
+            now,
+            &preflight,
+        );
+        assert!(
+            matches!(outcome, Outcome::StartQuickLoad { .. }),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_quicksave_that_cannot_be_read_at_all_is_a_notice_not_a_lost_city() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("QUICKSAVE_LIVE_UNREADABLE");
+        let root = openmt2001::save_menu::selected_profile_root(&scratch.0, b"UnreadablePlayer");
+        openmt2001::save_menu::write_quicksave(&root, &native_save(1)).unwrap();
+        let now = Instant::now();
+        let (mut inspection, _requests, mut banner) = live_city(root);
+        let refuse = |_: &Path| {
+            Err(crate::load::Failure::Unreadable(
+                "quicksave.sav: Permission denied (os error 13)".into(),
+            ))
+        };
+        let outcome = dispatch(
+            Action::Load,
+            &mut inspection,
+            None,
+            false,
+            false,
+            &mut banner,
+            now,
+            &refuse,
+        );
+        assert_eq!(outcome, Outcome::None);
+        assert!(inspection.is_some());
+        let [_, detail, _] = banner.lines(now).unwrap();
+        assert!(detail.contains("could not be read"), "{detail}");
+        assert!(detail.contains("permission"), "{detail}");
     }
 
     #[test]
@@ -469,7 +683,8 @@ mod tests {
                     false,
                     false,
                     &mut banner,
-                    now
+                    now,
+                    &|_| Ok(()),
                 ),
                 Outcome::None
             );
@@ -490,7 +705,8 @@ mod tests {
                     false,
                     false,
                     &mut banner,
-                    now
+                    now,
+                    &|_| Ok(()),
                 ),
                 Outcome::None
             );
@@ -509,7 +725,8 @@ mod tests {
                 false,
                 false,
                 &mut banner,
-                now
+                now,
+                &|_| Ok(()),
             ),
             Outcome::None
         );
@@ -525,7 +742,8 @@ mod tests {
                 false,
                 false,
                 &mut banner,
-                now
+                now,
+                &|_| Ok(()),
             ),
             Outcome::None
         );

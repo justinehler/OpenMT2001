@@ -585,6 +585,9 @@ impl Intro {
     }
     fn handle_quicksave_key(&mut self, action: quicksave::Action) {
         let menu_profile_root = self.menu.as_ref().and_then(|m| m.current_save_root());
+        // The quick-save is read and checked before the live city is given up:
+        // a file this game cannot restore must leave the city running.
+        let inputs = &self.assets.inputs;
         if let quicksave::Outcome::StartQuickLoad { path, profile_root } = quicksave::dispatch(
             action,
             &mut self.inspection,
@@ -593,6 +596,7 @@ impl Intro {
             self.pending_quicksave_load.is_some(),
             &mut self.quicksave_banner,
             Instant::now(),
+            &|path| inputs.preflight_quicksave(path),
         ) {
             self.pending_quicksave_load = Some((path, Some(profile_root)));
             self.retire_inspection();

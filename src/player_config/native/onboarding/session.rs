@@ -154,9 +154,12 @@ impl Link for ProcessLink {
         if !self.alive() {
             return false;
         }
+        let Some(line) = protocol::encode(message) else {
+            return false;
+        };
         self.outgoing
             .as_ref()
-            .is_some_and(|sender| sender.send(protocol::encode(message)).is_ok())
+            .is_some_and(|sender| sender.send(line).is_ok())
     }
 }
 impl ProcessLink {

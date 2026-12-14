@@ -92,6 +92,11 @@ pub(super) fn patch_not_usable(name: &str, reason: &str) -> String {
 pub(super) const PATCH_NEEDS_GAME: &str = "Choose your game first, then add the patch.";
 pub(super) const PICKER_FAILED: &str =
     "The file chooser could not open. You can also drop your game onto this window.";
+/// Where a drop cannot reach the window (native Wayland), so it is not offered.
+pub(super) const PICKER_FAILED_NO_DROP: &str = "The file chooser could not open. Install zenity and open OpenMT2001 again, or run it from a terminal with --setup --source and the path to your game.";
+/// A choice could not be passed to setup, so the form comes back.
+pub(super) const SEND_FAILED: &str =
+    "Setup could not take that choice. Your game is still selected: press the button to try again.";
 
 #[cfg(test)]
 mod tests {
@@ -130,6 +135,8 @@ mod tests {
             WORKING_HINT,
             PATCH_NEEDS_GAME,
             PICKER_FAILED,
+            PICKER_FAILED_NO_DROP,
+            SEND_FAILED,
             SPACE_TOO_SMALL_HINT,
         ];
         for text in all {

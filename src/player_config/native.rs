@@ -790,9 +790,7 @@ fn optional_patch(
                 };
                 let mut staged = match dialogs.extract_patch(&plan, &data) {
                     Ok(staged) => staged,
-                    Err(error)
-                        if error.ends_with("Extraction cancelled; configuration unchanged") =>
-                    {
+                    Err(error) if error.ends_with(cancel::EXTRACTION_CANCELLED) => {
                         return Ok(None);
                     }
                     Err(error) => {
@@ -1212,7 +1210,7 @@ fn resolve_workflow(
             }
             Err(error) if error.starts_with(publication::UNCERTAIN) => return Err(error),
             Err(error) if error == RESTART => continue,
-            Err(error) if error.ends_with("Extraction cancelled; configuration unchanged") => {
+            Err(error) if error.ends_with(cancel::EXTRACTION_CANCELLED) => {
                 return Ok(None);
             }
             Err(error) => {
@@ -1308,6 +1306,7 @@ mod tests {
         let folder = parent.join(name);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("mc.exe"), b"synthetic").unwrap();
+        std::fs::write(folder.join(super::super::staging::MANAGED_MARKER), b"").unwrap();
         folder
     }
     #[test]
@@ -1324,10 +1323,10 @@ mod tests {
             assert!(!same_folder(&own, &real));
         }
         let outside = [
-            decoy_copy(bystander.path(), "disc-keep"),
-            decoy_copy(bystander.path(), "patched-keep"),
+            decoy_copy(bystander.path(), "disc-kEep12"),
+            decoy_copy(bystander.path(), "patched-kEep12"),
         ];
-        let stale = decoy_copy(&own, "disc-stale");
+        let stale = decoy_copy(&own, "disc-stAle1");
         let mut ui = Ui::new(vec![source.assets.clone()]);
         resolve_setup_at(true, &file, source, &mut ui)
             .unwrap()

@@ -93,20 +93,39 @@ impl<'a, B: Backend> Adaptive<'a, B> {
         }
     }
     /// The next message that matters, logging the technical ones on the way.
-    /// `None` when the window is gone.
+    /// `Some(None)` when nothing is waiting, `None` when the window is gone.
     fn next_message(&mut self, wait: Duration) -> Option<Option<FromWindow>> {
-        let Window::Open(link) = &mut self.window else {
-            return None;
-        };
-        match link.poll(wait) {
-            Poll::Message(FromWindow::Log { text }) => {
-                self.classic.technical(&text);
-                Some(None)
+        loop {
+            let Window::Open(link) = &mut self.window else {
+                return None;
+            };
+            match link.poll(wait) {
+                Poll::Message(FromWindow::Log { text }) => self.classic.technical(&text),
+                Poll::Message(message) => return Some(Some(message)),
+                Poll::Idle => return Some(None),
+                Poll::Gone => return None,
             }
-            Poll::Message(message) => Some(Some(message)),
-            Poll::Idle => Some(None),
-            Poll::Gone => None,
         }
+    }
+
+    /// Whether the person has cancelled, asked without waiting. Setup checks
+    /// at every step it takes while the window is open, so a Cancel pressed
+    /// while nothing is copying (an installed game being checked, the report
+    /// being written) ends setup before anything is saved, just as one
+    /// pressed during a copy does. A window that has gone counts as a cancel:
+    /// nobody is left to confirm what would be saved.
+    fn cancel_requested(&mut self) -> bool {
+        if !self.is_open() {
+            return self.cancelled;
+        }
+        while !self.cancelled {
+            match self.next_message(Duration::ZERO) {
+                None | Some(Some(FromWindow::Cancel)) => self.cancelled = true,
+                Some(Some(_)) => {}
+                Some(None) => break,
+            }
+        }
+        self.cancelled
     }
 
     /// A copy's progress to the window; `false` when the person cancelled or
@@ -140,11 +159,14 @@ impl<'a, B: Backend> Adaptive<'a, B> {
     }
 
     /// Closes the window and gives the result back. A cancel the person
-    /// chose is not explained with an alert: they just did it.
+    /// chose is not explained with an alert: they just did it. A Cancel that
+    /// came in after the last step setup could still stop at (the steps
+    /// check as they go) also ends setup without starting the game.
     pub fn finish(
         mut self,
         result: Result<Option<GamePaths>, String>,
     ) -> Result<Option<GamePaths>, String> {
+        let cancelled = self.cancel_requested();
         let used = self.is_open();
         if used {
             self.say(ToWindow::Close);
@@ -154,6 +176,7 @@ impl<'a, B: Backend> Adaptive<'a, B> {
         if used {
             return match self.classic.backend.take_failure() {
                 Some(error) => Err(error),
+                None if cancelled => result.map(|_| None),
                 None => result,
             };
         }
@@ -174,6 +197,9 @@ impl<B: Backend> Dialogs for Adaptive<'_, B> {
     fn working(&mut self, message: &str) -> Option<disc::progress::ProgressWindow> {
         if self.is_open() {
             eprintln!("{message}");
+            // The next question after this step, `final_report`, is where a
+            // Cancel noticed here stops setup; nothing is saved before it.
+            self.cancel_requested();
             self.say(ToWindow::Phase {
                 text: format!("{message}..."),
             });
@@ -291,9 +317,11 @@ impl<B: Backend> Dialogs for Adaptive<'_, B> {
     fn final_report(&mut self, message: &str, warning: bool) -> bool {
         if self.is_open() {
             // The window has shown the game and its version; the full report
-            // is saved with the settings and is one command away.
+            // is saved with the settings and is one command away. This is the
+            // last question before anything is saved, so a Cancel pressed
+            // while no copy was running is honoured here.
             eprintln!("{message}");
-            return true;
+            return !self.cancel_requested();
         }
         self.classic.final_report(message, warning)
     }
@@ -342,6 +370,11 @@ impl<B: Backend> Dialogs for Adaptive<'_, B> {
         Ok(Some(folder))
     }
     fn publish_config(&mut self, config: &Config, file: &Path) -> Result<(), String> {
+        // The settings are the point of no return: one more look for a Cancel
+        // right before they are written. Setup ends as a cancelled copy does.
+        if self.cancel_requested() {
+            return Err(cancel::EXTRACTION_CANCELLED.into());
+        }
         self.classic.publish_config(config, file)
     }
     fn save_config(&self) -> bool {
@@ -392,6 +425,17 @@ mod tests {
             source: source.into(),
             patch: patch.map(Into::into),
             destination: destination.map(Into::into),
+        }
+    }
+
+    impl<B: Backend> Adaptive<'_, B> {
+        /// The person chose an installed game in the window.
+        fn pick_folder_from(&mut self, script: &Rc<RefCell<Script>>) {
+            script
+                .borrow_mut()
+                .incoming
+                .push_front(install("/g", None, None));
+            assert_eq!(self.pick_folder(), Some("/g".into()));
         }
     }
 
@@ -560,6 +604,153 @@ mod tests {
         assert!(!ui.is_open());
         assert!(ui.choose_language(&mut GamePaths::default()).unwrap());
         drop(script);
+    }
+
+    #[test]
+    fn a_cancel_pressed_while_nothing_copies_refuses_the_report_and_the_save() {
+        let script = Rc::new(RefCell::new(Script::default()));
+        {
+            let mut script = script.borrow_mut();
+            script.incoming.push_back(install("/g", None, None));
+            script.incoming.push_back(FromWindow::Cancel);
+        }
+        let mut launch = launch();
+        let mut ui = adaptive!(launch, script, FakeBackend::default());
+        // The install decision is taken; no copy ever starts to notice the Cancel.
+        assert_eq!(ui.pick_folder(), Some("/g".into()));
+        assert!(!ui.final_report("Save setup and start?", false));
+        assert!(ui.cancelled);
+        // And the one write that would follow is refused, not made.
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("config/config.json");
+        let error = ui.publish_config(&Config::default(), &file).unwrap_err();
+        assert!(error.ends_with(cancel::EXTRACTION_CANCELLED), "{error}");
+        assert!(!file.exists(), "no setup was published");
+        // A cancel is quiet: no alert follows it.
+        assert!(ui.finish(Ok(None)).unwrap().is_none());
+        assert!(script.borrow().heard.contains(&ToWindow::Close));
+    }
+
+    #[test]
+    fn each_step_looks_for_a_cancel_before_it_goes_on() {
+        // The step just before the report.
+        let script = Rc::new(RefCell::new(Script::default()));
+        let mut launch = launch();
+        let mut ui = adaptive!(launch, script, FakeBackend::default());
+        ui.pick_folder_from(&script);
+        script.borrow_mut().incoming.push_back(FromWindow::Cancel);
+        assert!(ui.working("Checking game files before starting").is_none());
+        assert!(ui.cancelled, "noticed at the step, acted on at the report");
+        assert!(!ui.final_report("Save setup and start?", false));
+
+        // The report was accepted; the Cancel comes before the write.
+        let script = Rc::new(RefCell::new(Script::default()));
+        let mut launch = self::launch();
+        let mut ui = adaptive!(launch, script, FakeBackend::default());
+        ui.pick_folder_from(&script);
+        assert!(ui.final_report("Save setup and start?", false));
+        script.borrow_mut().incoming.push_back(FromWindow::Cancel);
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("config.json");
+        assert!(ui.publish_config(&Config::default(), &file).is_err());
+        assert!(!file.exists());
+
+        // Technical lines from the window do not hide a Cancel behind them.
+        let script = Rc::new(RefCell::new(Script::default()));
+        let mut launch = self::launch();
+        let mut ui = adaptive!(launch, script, FakeBackend::default());
+        ui.pick_folder_from(&script);
+        {
+            let mut script = script.borrow_mut();
+            script.incoming.push_back(FromWindow::Log {
+                text: "Reading 'x' stopped".into(),
+            });
+            script.incoming.push_back(FromWindow::Cancel);
+        }
+        assert!(!ui.final_report("Save setup and start?", false));
+    }
+
+    #[test]
+    fn a_window_that_has_gone_is_a_cancel_and_a_late_cancel_does_not_start_the_game() {
+        let script = Rc::new(RefCell::new(Script::default()));
+        let mut launch = self::launch();
+        let mut ui = adaptive!(launch, script, FakeBackend::default());
+        ui.pick_folder_from(&script);
+        script.borrow_mut().gone = true;
+        assert!(!ui.final_report("Save setup and start?", false));
+
+        // A Cancel after the last step: whatever setup ended with, the game
+        // does not start behind the person's back.
+        let script = Rc::new(RefCell::new(Script::default()));
+        let mut launch = self::launch();
+        let mut ui = adaptive!(launch, script, FakeBackend::default());
+        ui.pick_folder_from(&script);
+        script.borrow_mut().incoming.push_back(FromWindow::Cancel);
+        assert!(ui.finish(Ok(Some(GamePaths::default()))).unwrap().is_none());
+        // A real failure is still a failure.
+        let script = Rc::new(RefCell::new(Script::default()));
+        let mut launch = self::launch();
+        let mut ui = adaptive!(launch, script, FakeBackend::default());
+        ui.pick_folder_from(&script);
+        script.borrow_mut().incoming.push_back(FromWindow::Cancel);
+        assert_eq!(ui.finish(Err("disk".into())).unwrap_err(), "disk");
+        // Without a Cancel the result is what setup decided.
+        let script = Rc::new(RefCell::new(Script::default()));
+        let mut launch = self::launch();
+        let mut ui = adaptive!(launch, script, FakeBackend::default());
+        ui.pick_folder_from(&script);
+        assert!(ui.finish(Ok(Some(GamePaths::default()))).unwrap().is_some());
+    }
+
+    /// A whole first run on an installed game, which copies nothing. With the
+    /// Cancel queued behind the install nothing is saved and nothing is
+    /// cleaned up; the same run without it saves the setup.
+    #[test]
+    fn cancelling_a_setup_that_copies_nothing_saves_nothing_and_cleans_nothing() {
+        let run = |cancel_after_install: bool| {
+            let temp = tempfile::tempdir().unwrap();
+            let game = crate::player_config::discovery::tests::tree(&temp.path().join("game"));
+            let file = temp.path().join("config/config.json");
+            // An earlier copy no settings name: only a saved setup removes it.
+            let earlier = temp.path().join("config/game-data/disc-AbCd12");
+            std::fs::create_dir_all(&earlier).unwrap();
+            std::fs::write(earlier.join("mc.exe"), b"invented").unwrap();
+            std::fs::write(
+                earlier.join(crate::player_config::staging::MANAGED_MARKER),
+                b"",
+            )
+            .unwrap();
+            let script = Rc::new(RefCell::new(Script::default()));
+            {
+                let mut script = script.borrow_mut();
+                script
+                    .incoming
+                    .push_back(install(game.assets.to_str().unwrap(), None, None));
+                if cancel_after_install {
+                    script.incoming.push_back(FromWindow::Cancel);
+                }
+            }
+            let mut launch = launch();
+            let mut ui = adaptive!(launch, script, FakeBackend::default());
+            let result = crate::player_config::native::resolve_setup_at(
+                true,
+                &file,
+                GamePaths::default(),
+                &mut ui,
+            );
+            let result = ui.finish(result).unwrap();
+            (result, file.exists(), earlier.exists())
+        };
+        let (result, saved, earlier_kept) = run(true);
+        assert!(result.is_none(), "setup ended without starting the game");
+        assert!(!saved, "no settings were written");
+        assert!(earlier_kept, "no earlier copy was cleaned up");
+        let (result, saved, earlier_kept) = run(false);
+        assert!(
+            result.is_some() && saved,
+            "the same run without a Cancel saves"
+        );
+        assert!(!earlier_kept, "a saved setup clears the earlier copy away");
     }
 
     #[test]

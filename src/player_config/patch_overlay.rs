@@ -210,6 +210,10 @@ impl OverlayPlan {
             let directory = tempfile::Builder::new()
                 .prefix("patched-")
                 .tempdir_in(&data)?;
+            // Like a disc copy: marked as the engine's own, and incomplete
+            // until the whole copy is verified and kept (`retain`).
+            fs::write(directory.path().join(".incomplete"), b"")?;
+            fs::write(directory.path().join(super::staging::MANAGED_MARKER), b"")?;
             let mut files = self
                 .files
                 .iter()
@@ -292,6 +296,7 @@ impl StagedOverlay {
         config.extensions.insert("patch_overlay".into(), serde_json::json!({"patch": self.patch_file, "source": self.source, "assets": self.paths.assets}));
     }
     pub fn retain(self) {
+        let _ = fs::remove_file(self.directory.path().join(".incomplete"));
         let _ = self.directory.keep();
     }
 }

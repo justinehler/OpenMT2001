@@ -3,7 +3,10 @@
 //! decides. Nothing here is ever executed: paths are data, and a line that is
 //! too long or does not parse is dropped.
 use serde::{Deserialize, Serialize};
-use std::{io::BufRead, path::PathBuf};
+use std::{
+    io::BufRead,
+    path::{Path, PathBuf},
+};
 
 /// A line longer than this is not a message of ours.
 pub(super) const MAX_LINE: u64 = 64 * 1024;
@@ -37,8 +40,11 @@ pub(in crate::player_config::native) enum FromWindow {
     Ready,
     /// The person chose a source and pressed the main button.
     Install {
+        #[serde(with = "lossless_path")]
         source: PathBuf,
+        #[serde(with = "lossless_path::optional", default)]
         patch: Option<PathBuf>,
+        #[serde(with = "lossless_path::optional", default)]
         destination: Option<PathBuf>,
     },
     /// Technical text for `setup.log`, never for the screen.
@@ -47,10 +53,107 @@ pub(in crate::player_config::native) enum FromWindow {
     Cancel,
 }
 
-pub(super) fn encode<T: Serialize>(message: &T) -> String {
-    let mut line = serde_json::to_string(message).unwrap_or_default();
+/// One message as a single line, or `None` when it cannot be written as JSON.
+/// Never an empty line: the other side would wait for an answer that was
+/// never sent.
+pub(super) fn encode<T: Serialize>(message: &T) -> Option<String> {
+    let mut line = serde_json::to_string(message).ok()?;
     line.push('\n');
-    line
+    Some(line)
+}
+
+/// Paths in messages. A path is usually text, and then it is plain JSON text,
+/// but on Linux a file name can be any bytes and on Windows any 16-bit units;
+/// JSON text cannot carry those, and `serde` refuses such a path outright. A
+/// path that is not text is sent as its raw units instead, so the other side
+/// gets back exactly the file the person chose.
+mod lossless_path {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Text(String),
+        /// The bytes of a Unix path that is not UTF-8.
+        Bytes {
+            bytes: Vec<u8>,
+        },
+        /// The 16-bit units of a Windows path that is not valid UTF-16.
+        Wide {
+            wide: Vec<u16>,
+        },
+    }
+
+    fn to_wire(path: &Path) -> Wire {
+        if let Some(text) = path.to_str() {
+            return Wire::Text(text.to_owned());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            Wire::Bytes {
+                bytes: path.as_os_str().as_bytes().to_vec(),
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt as _;
+            Wire::Wide {
+                wide: path.as_os_str().encode_wide().collect(),
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Wire::Text(path.to_string_lossy().into_owned())
+        }
+    }
+
+    fn from_wire(wire: Wire) -> Result<PathBuf, &'static str> {
+        match wire {
+            Wire::Text(text) => Ok(PathBuf::from(text)),
+            #[cfg(unix)]
+            Wire::Bytes { bytes } => {
+                use std::os::unix::ffi::OsStringExt as _;
+                Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+            }
+            #[cfg(windows)]
+            Wire::Wide { wide } => {
+                use std::os::windows::ffi::OsStringExt as _;
+                Ok(PathBuf::from(std::ffi::OsString::from_wide(&wide)))
+            }
+            #[allow(unreachable_patterns)]
+            _ => Err("a path in another system's spelling"),
+        }
+    }
+
+    pub fn serialize<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+        to_wire(path).serialize(serializer)
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<PathBuf, D::Error> {
+        from_wire(Wire::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+
+    /// The same for `Option<PathBuf>`.
+    pub mod optional {
+        use super::*;
+
+        pub fn serialize<S: serde::Serializer>(
+            path: &Option<PathBuf>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            path.as_deref().map(to_wire).serialize(serializer)
+        }
+        pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<PathBuf>, D::Error> {
+            Option::<Wire>::deserialize(deserializer)?
+                .map(from_wire)
+                .transpose()
+                .map_err(serde::de::Error::custom)
+        }
+    }
 }
 
 /// Reads one bounded line; `None` at the end of the stream or on a read error.
@@ -93,7 +196,7 @@ mod tests {
             patch: Some("/games/mtpatch1_4.exe".into()),
             destination: None,
         };
-        let line = encode(&install);
+        let line = encode(&install).unwrap();
         assert_eq!(line.matches('\n').count(), 1);
         assert_eq!(decode::<FromWindow>(line.trim()), Some(install));
         let progress = ToWindow::Progress {
@@ -101,8 +204,76 @@ mod tests {
             total: 9,
             file: "max/archive.bin".into(),
         };
-        assert_eq!(decode::<ToWindow>(encode(&progress).trim()), Some(progress));
-        assert!(encode(&ToWindow::Close).contains("\"t\":\"close\""));
+        assert_eq!(
+            decode::<ToWindow>(encode(&progress).unwrap().trim()),
+            Some(progress)
+        );
+        assert!(
+            encode(&ToWindow::Close)
+                .unwrap()
+                .contains("\"t\":\"close\"")
+        );
+    }
+
+    /// A Linux file name is any bytes but `/` and NUL, and not always UTF-8
+    /// (an old archive, a disc ripped under another locale). It used to be
+    /// written as an empty line, which left the window waiting on a progress
+    /// screen for a setup that never heard the choice.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_utf8_reaches_setup_byte_for_byte() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+        let odd = |bytes: &[u8]| PathBuf::from(OsStr::from_bytes(bytes));
+        let source_bytes = [b"/games/".as_slice(), b"Tycoon ", &[0xe9, 0xff], b".iso"].concat();
+        let install = FromWindow::Install {
+            source: odd(&source_bytes),
+            patch: Some(odd(
+                &[b"/patches/".as_slice(), b"p1", &[0x80], b".exe"].concat()
+            )),
+            destination: Some(odd(&[b"/data/caf".as_slice(), &[0xe9], b"/game"].concat())),
+        };
+        let line = encode(&install).expect("a path that is not text is still a message");
+        assert!(
+            line.len() > 1 && line.matches('\n').count() == 1,
+            "one real line: {line:?}"
+        );
+        let heard = decode::<FromWindow>(line.trim()).expect("setup can read it");
+        assert_eq!(heard, install);
+        let FromWindow::Install { source, .. } = heard else {
+            panic!()
+        };
+        assert_eq!(source.as_os_str().as_bytes(), source_bytes.as_slice());
+    }
+
+    #[test]
+    fn ordinary_paths_stay_plain_text_and_missing_ones_stay_missing() {
+        let install = FromWindow::Install {
+            source: "/games/Monopoly Tycoon.iso".into(),
+            patch: None,
+            destination: None,
+        };
+        let line = encode(&install).unwrap();
+        assert!(
+            line.contains("\"source\":\"/games/Monopoly Tycoon.iso\""),
+            "{line}"
+        );
+        assert!(line.contains("\"patch\":null"), "{line}");
+        // A line from a window that leaves the optional paths out reads the same.
+        let short = "{\"t\":\"install\",\"source\":\"/g.iso\"}";
+        assert_eq!(
+            decode::<FromWindow>(short),
+            Some(FromWindow::Install {
+                source: "/g.iso".into(),
+                patch: None,
+                destination: None,
+            })
+        );
+        // A path spelled for another system is dropped, not guessed at.
+        #[cfg(unix)]
+        assert_eq!(
+            decode::<FromWindow>("{\"t\":\"install\",\"source\":{\"wide\":[65]}}"),
+            None
+        );
     }
 
     #[test]

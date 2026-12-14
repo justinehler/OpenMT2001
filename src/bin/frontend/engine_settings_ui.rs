@@ -854,16 +854,24 @@ impl EngineSettingsUi {
 
     /// Reset render & simulation settings to `Preset::Original` (preserving host
     /// window, FPS HUD, and audio mixer preferences), save immediately, and emit live-apply signals.
+    /// Unlike changing the preset, a reset also returns the camera feel and frame
+    /// pacing (camera speed, edge scroll, FPS cap) to their defaults.
     pub fn reset_to_original(&mut self, store: &storage::Store) -> LiveApply {
         let before = self.settings.clone();
-        self.settings = self
+        let defaults = RenderSettings::original();
+        let mut reset = self
             .settings
             .with_preset_preserving_host_prefs(Preset::Original);
+        reset.camera_speed = defaults.camera_speed;
+        reset.edge_scroll = defaults.edge_scroll;
+        reset.fps_cap = defaults.fps_cap;
+        self.settings = reset;
         self.commit_change(&before, store, true)
     }
 
-    /// Apply `Preset::Enhanced` (preserving host window, FPS HUD, and audio mixer
-    /// preferences), save immediately, and emit live-apply signals.
+    /// Apply `Preset::Enhanced` (preserving host window, FPS HUD, audio mixer,
+    /// camera speed, edge scroll and FPS cap preferences), save immediately, and
+    /// emit live-apply signals.
     pub fn apply_enhanced_preset(&mut self, store: &storage::Store) -> LiveApply {
         let before = self.settings.clone();
         self.settings = self
@@ -1741,6 +1749,60 @@ mod tests {
         ui.mouse_left(true, &store);
         ui.mouse_left(false, &store);
         assert!(!ui.visible());
+    }
+
+    #[test]
+    fn changing_the_graphics_preset_keeps_the_players_camera_feel_and_fps_cap() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-ui-preset-prefs");
+        let path = scratch.0.join("config.json");
+        let store = shared_store(&path);
+        let mut ui = EngineSettingsUi::new(RenderSettings::original(), RenderSettings::original());
+        ui.open();
+        ui.cycle_row(SettingRow::FpsCap, 1, &store);
+        ui.cycle_row(SettingRow::CameraSpeed, 1, &store);
+        ui.cycle_row(SettingRow::EdgeScroll, 1, &store);
+        let (cap, speed, edge) = (
+            ui.settings.fps_cap,
+            ui.settings.camera_speed,
+            ui.settings.edge_scroll,
+        );
+        assert_eq!((cap, speed, edge), (FpsCap::Cap60, 125, false));
+        let kept = |ui: &EngineSettingsUi| {
+            (
+                ui.settings.fps_cap,
+                ui.settings.camera_speed,
+                ui.settings.edge_scroll,
+            )
+        };
+
+        // The Preset row, round the whole way and back, and the Enhanced button.
+        // (Choosing an FPS cap or camera row made the preset Custom.)
+        assert_eq!(ui.settings.preset, Preset::Custom);
+        ui.cycle_row(SettingRow::Preset, 1, &store);
+        assert_eq!(ui.settings.preset, Preset::Original);
+        assert_eq!(kept(&ui), (cap, speed, edge));
+        ui.cycle_row(SettingRow::Preset, 1, &store);
+        assert_eq!(ui.settings.preset, Preset::Enhanced);
+        assert_eq!(kept(&ui), (cap, speed, edge));
+        ui.cycle_row(SettingRow::Preset, -1, &store);
+        assert_eq!(ui.settings.preset, Preset::Original);
+        assert_eq!(kept(&ui), (cap, speed, edge));
+        ui.apply_enhanced_preset(&store);
+        assert_eq!(ui.settings.preset, Preset::Enhanced);
+        assert_eq!(kept(&ui), (cap, speed, edge));
+        assert_eq!(storage::load(&scratch.0, &path).unwrap().fps_cap, cap);
+        // The graphics did change with the preset.
+        assert_eq!(
+            ui.settings.anisotropy,
+            RenderSettings::enhanced().anisotropy
+        );
+
+        // Reset: Original is the one control that puts them back.
+        ui.reset_to_original(&store);
+        assert_eq!(
+            kept(&ui),
+            (FpsCap::Vsync, RenderSettings::original().camera_speed, true)
+        );
     }
 
     #[test]

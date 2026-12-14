@@ -58,15 +58,13 @@ impl ProgressWindow {
         } else {
             progress_title(label, 0)
         };
-        let child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
-            .env(ENV, "1")
-            .env(TITLE, title)
-            .env(LABEL, label)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("Setup could not open its progress window: {e}. No files were copied. Try setup again."))?;
+        let child = helper_command(
+            &std::env::current_exe().map_err(|e| e.to_string())?,
+            &title,
+            label,
+        )
+        .spawn()
+        .map_err(|e| format!("Setup could not open its progress window: {e}. No files were copied. Try setup again."))?;
         let mut child = ManagedChild(Some(child));
         let process = child.0.as_mut().ok_or("Missing progress process")?;
         let stdout = process.stdout.take().ok_or("Missing progress handshake")?;
@@ -160,25 +158,30 @@ pub fn process() -> Option<std::process::ExitCode> {
     if cfg!(test) || std::env::var_os("CI").is_some() || std::env::args_os().nth(1).is_some() {
         return None;
     }
-    if let Some(result) = crate::player_config::native::onboarding::window_process() {
-        return Some(result);
-    }
-    if let Some(text) = std::env::var_os(message::ENV) {
-        let result = message::run(&text.to_string_lossy());
-        if let Err(error) = &result {
-            eprintln!(
-                "{}",
-                crate::player_config::plain_error::plain(&error.to_string())
-            );
+    match helper_for(
+        std::env::var_os(message::ENV),
+        std::env::var_os(crate::player_config::native::onboarding::ENV),
+        std::env::var_os(ENV),
+    ) {
+        Some(Helper::Message(text)) => {
+            let result = message::run(&text.to_string_lossy());
+            if let Err(error) = &result {
+                eprintln!(
+                    "{}",
+                    crate::player_config::plain_error::plain(&error.to_string())
+                );
+            }
+            return Some(if result.is_ok() {
+                std::process::ExitCode::SUCCESS
+            } else {
+                std::process::ExitCode::FAILURE
+            });
         }
-        return Some(if result.is_ok() {
-            std::process::ExitCode::SUCCESS
-        } else {
-            std::process::ExitCode::FAILURE
-        });
-    }
-    if std::env::var_os(ENV).as_deref() != Some(std::ffi::OsStr::new("1")) {
-        return None;
+        Some(Helper::SetupWindow) => {
+            return crate::player_config::native::onboarding::window_process();
+        }
+        Some(Helper::Progress) => {}
+        None => return None,
     }
     let result = run();
     if let Err(error) = &result {
@@ -192,6 +195,51 @@ pub fn process() -> Option<std::process::ExitCode> {
     } else {
         std::process::ExitCode::FAILURE
     })
+}
+/// The process that shows a copy's progress: this program again, started
+/// for that one job. It must not also look like the other helpers: the setup
+/// window's marker can be in the environment of whichever process starts it.
+fn helper_command(exe: &std::path::Path, title: &str, label: &str) -> Command {
+    let mut command = Command::new(exe);
+    command
+        .env(ENV, "1")
+        .env(TITLE, title)
+        .env(LABEL, label)
+        .env_remove(crate::player_config::native::onboarding::ENV)
+        .env_remove(message::ENV)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+/// Which of the engine's helper windows this process was started as.
+#[derive(Debug, PartialEq, Eq)]
+enum Helper {
+    /// One plain message, whose text is the variable's value.
+    Message(std::ffi::OsString),
+    /// The first-run setup window.
+    SetupWindow,
+    /// The copy's progress window.
+    Progress,
+}
+/// The helper the environment asks for. A helper's own variable is what it
+/// was started for, so it wins over variables it only inherited: the setup
+/// window starts message helpers (its file chooser can fail) and the setup
+/// process starts progress windows, and either may carry the window's marker.
+fn helper_for(
+    message: Option<std::ffi::OsString>,
+    setup_window: Option<std::ffi::OsString>,
+    progress: Option<std::ffi::OsString>,
+) -> Option<Helper> {
+    let is_on =
+        |value: &Option<std::ffi::OsString>| value.as_deref() == Some(std::ffi::OsStr::new("1"));
+    if let Some(text) = message {
+        return Some(Helper::Message(text));
+    }
+    if is_on(&progress) {
+        return Some(Helper::Progress);
+    }
+    is_on(&setup_window).then_some(Helper::SetupWindow)
 }
 enum Update {
     Bytes(u64, u64),
@@ -441,6 +489,63 @@ impl Graphics {
         self.queue.present(frame);
     }
 }
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn os(value: &str) -> Option<OsString> {
+        Some(OsString::from(value))
+    }
+
+    #[test]
+    fn a_message_helper_wins_over_a_setup_window_marker_it_inherited() {
+        // The setup window's file chooser failed and it started the message
+        // helper: both variables are set, and this is the message.
+        assert_eq!(
+            helper_for(os("The chooser did not open."), os("1"), None),
+            Some(Helper::Message("The chooser did not open.".into()))
+        );
+        assert_eq!(
+            helper_for(os("text"), os("1"), os("1")),
+            Some(Helper::Message("text".into()))
+        );
+        // Even an empty text is a message, not a setup window.
+        assert_eq!(
+            helper_for(os(""), os("1"), None),
+            Some(Helper::Message(OsString::new()))
+        );
+    }
+
+    #[test]
+    fn each_helper_alone_and_no_helper_at_all() {
+        assert_eq!(helper_for(None, os("1"), None), Some(Helper::SetupWindow));
+        assert_eq!(helper_for(None, None, os("1")), Some(Helper::Progress));
+        // The progress window is the one the setup process started it as.
+        assert_eq!(helper_for(None, os("1"), os("1")), Some(Helper::Progress));
+        assert_eq!(helper_for(None, None, None), None);
+        // A marker is only "1".
+        assert_eq!(helper_for(None, os("0"), os("yes")), None);
+    }
+
+    #[test]
+    fn the_progress_helper_does_not_inherit_the_setup_window_marker() {
+        let command = helper_command(std::path::Path::new("openmt2001"), "Copying", "Copying");
+        let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
+        let marker = std::ffi::OsStr::new(crate::player_config::native::onboarding::ENV);
+        assert_eq!(envs.get(marker), Some(&None), "explicitly removed");
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new(message::ENV)),
+            Some(&None),
+            "explicitly removed"
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new(ENV)),
+            Some(&Some(std::ffi::OsStr::new("1")))
+        );
+    }
+}
+
 #[cfg(test)]
 mod title_tests {
     #[test]

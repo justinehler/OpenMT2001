@@ -363,6 +363,7 @@ impl DiscPlan {
             fs::create_dir_all(&data)?;
             let directory = tempfile::Builder::new().prefix("disc-").tempdir_in(&data)?;
             fs::write(directory.path().join(".incomplete"), b"")?;
+            fs::write(directory.path().join(super::staging::MANAGED_MARKER), b"")?;
             let mut completed = 0;
             for item in &self.items {
                 let output = directory.path().content_join(&item.path);

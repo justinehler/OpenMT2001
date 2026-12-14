@@ -88,11 +88,7 @@ pub(super) fn cells(lines: &[String]) -> Vec<u32> {
 /// means no window could be shown, so the caller must say it some other way.
 #[cfg(target_os = "linux")]
 pub(super) fn show(text: &str) -> Result<(), String> {
-    let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
-        .env(ENV, text)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+    let mut child = helper_command(&std::env::current_exe().map_err(|e| e.to_string())?, text)
         .spawn()
         .map_err(|e| e.to_string())?;
     let started = Instant::now();
@@ -118,6 +114,22 @@ pub(super) fn show(text: &str) -> Result<(), String> {
             Err(error) => return Err(error.to_string()),
         }
     }
+}
+
+/// The process that shows `text`: this program again, started for that one
+/// job. The setup window can be the process that needs a message (its file
+/// chooser failed), and the helper must not start as that window too, so the
+/// window's marker is not passed on.
+#[cfg(target_os = "linux")]
+fn helper_command(exe: &std::path::Path, text: &str) -> Command {
+    let mut command = Command::new(exe);
+    command
+        .env(ENV, text)
+        .env_remove(crate::player_config::native::onboarding::ENV)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    command
 }
 
 /// The helper process: shows the text it was given and exits when it is closed.
@@ -346,6 +358,24 @@ impl Graphics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_message_helper_does_not_inherit_the_setup_window_marker() {
+        let command = helper_command(std::path::Path::new("openmt2001"), "No chooser here.");
+        let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new(
+                crate::player_config::native::onboarding::ENV
+            )),
+            Some(&None),
+            "explicitly removed from the child's environment"
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new(ENV)),
+            Some(&Some(std::ffi::OsStr::new("No chooser here.")))
+        );
+    }
 
     #[test]
     fn text_is_broken_between_words_and_keeps_paragraphs_and_indents() {
