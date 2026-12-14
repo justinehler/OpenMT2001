@@ -1791,7 +1791,7 @@ mod tests {
         for source in [
             "s='x' while 1 do s=s..s end",
             "s='x' t={} i=0 while 1 do s=s..s i=i+1 t[i]=s end",
-            "p='xxxxxxxxxxxxxxxx' p=p..p p=p..p p=p..p p=p..p t={} i=0 while 1 do i=i+1 t[i]=i..p end",
+            "p='xxxxxxxxxxxxxxxx' p=p..p p=p..p p=p..p p=p..p p=p..p p=p..p t={} i=0 while 1 do i=i+1 t[i]=i..p end",
         ] {
             let mut vm = Runtime::new().unwrap();
             let start = std::time::Instant::now();
@@ -1804,13 +1804,17 @@ mod tests {
                 "{source} took {:?}",
                 start.elapsed()
             );
-            // The script's globals still hold the heap, so the VM stays over
-            // budget: every further operation fails at once and just as
-            // cleanly (the host discards the VM with the session) instead of
-            // the process growing without bound.
+            // The script's globals still hold ~128 MiB of heap. Even if
+            // collecting the unwound chunk's own Proto dipped live bytes a few
+            // hundred bytes under the limit, any further allocation hits the
+            // memory budget at once instead of growing without bound.
             let started = std::time::Instant::now();
             let error = vm
-                .execute("after", b"s=nil t=nil", &mut |_, _| unreachable!())
+                .execute(
+                    "after",
+                    b"a='x' while 1 do a=a..a end",
+                    &mut |_, _| unreachable!(),
+                )
                 .unwrap_err();
             assert!(error.contains("memory budget"), "{error}");
             assert!(started.elapsed() < RUNAWAY_LIMIT);
