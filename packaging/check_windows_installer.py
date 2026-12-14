@@ -98,6 +98,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("installer", type=Path)
     parser.add_argument("payload", type=Path)
+    # The version the packaged engine reports (`package.py version`): the tag on
+    # a v* tag build, Cargo's otherwise. The installer must register the same one.
     parser.add_argument("version")
     parser.add_argument("commit")
     parser.add_argument("logs", type=Path)

@@ -6,8 +6,8 @@ bind = "0.0.0.0:2310"
 # Session name shown in the multiplayer lobby browser (1-31 printable characters).
 session_name = "OpenMT2001 Server"
 
-# Optional join password (reserved: current lobby handshake does not enforce
-# passwords on the wire yet; restrict access via LAN/VPN or firewall rules).
+# Optional join password enforced via salted SHA-256 challenge/response
+# (leave empty for an open passwordless lobby; plaintext never crosses the wire).
 password = ""
 
 # Multiplayer map filename under scripts/MAPS/ (e.g. "goodspread.lua", "empty.lua").

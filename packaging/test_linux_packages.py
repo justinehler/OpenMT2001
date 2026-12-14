@@ -5,6 +5,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import tarfile
@@ -15,6 +16,7 @@ from unittest.mock import patch
 import linux_packages as native
 import package
 from test_linux_versions import invented_elf
+from test_package import build_environment
 
 
 spec = importlib.util.spec_from_file_location("build_linux_packages", Path(__file__).with_name("build-linux-packages.py"))
@@ -68,13 +70,26 @@ class LinuxPackagesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.fixture(root)
-            with patch.dict(os.environ, SOURCE_DATE_EPOCH="1234567890"):
+            with build_environment(SOURCE_DATE_EPOCH="1234567890"):
                 self.assertEqual(builder.build_identity(root, "2"), ("1.2.3~rc.1+build.2", "2", 1234567890))
                 for release in ("0", "-1", "1\nInjected: yes", "1.alpha"):
                     with self.subTest(release=release), self.assertRaises(ValueError):
                         builder.build_identity(root, release)
-            with patch.dict(os.environ, SOURCE_DATE_EPOCH=""), patch.object(builder.subprocess, "check_output", return_value="123\n"):
+            with build_environment(SOURCE_DATE_EPOCH=""), patch.object(builder.subprocess, "check_output", return_value="123\n"):
                 self.assertEqual(builder.build_identity(root, "1")[2], 123)
+
+    def test_native_packages_carry_the_tag_version_the_engine_reports(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.fixture(root)
+            (root / "crates/game/Cargo.toml").write_text('[package]\nversion = "0.1.0"\n')
+            for environment, expected in (({}, "0.1.0"), ({"GITHUB_REF": "refs/tags/v0.1.1"}, "0.1.1"),
+                                          ({"OPENMT_VERSION": "0.1.1"}, "0.1.1"),
+                                          ({"GITHUB_REF": "refs/tags/v0.2.0-rc.1"}, "0.2.0~rc.1")):
+                with self.subTest(environment=environment), build_environment(SOURCE_DATE_EPOCH="1", **environment):
+                    self.assertEqual(builder.build_identity(root, "1"), (expected, "1", 1))
+            with build_environment(SOURCE_DATE_EPOCH="1", GITHUB_REF="refs/tags/v0.1"), self.assertRaises(ValueError):
+                builder.build_identity(root, "1")
 
     @unittest.skipUnless(os.name == "posix", "symlink mtimes need a POSIX file system")
     def test_payload_preserves_licenses_and_uses_direct_launcher(self):
@@ -139,14 +154,41 @@ class LinuxPackagesTests(unittest.TestCase):
         entries = invented_entries()
         query = "openmt2001\nx86_64\n" + "".join(
             f"/{name}\t{mode}\t{user}\t{group}\t{link}\n" for name, mode, user, group, link in entries)
-        requires = "alsa-lib\nlibxkbcommon\nlibgcc\nglibc >= 2.35\n"
+        requires = ("libasound.so.2()(64bit)\nlibxkbcommon.so.0()(64bit)\nlibgcc_s.so.1()(64bit)\n"
+                    "glibc >= 2.35\nrpmlib(PayloadFilesHavePrefix) <= 4.0-1\n")
         with patch.object(native.subprocess, "check_output", side_effect=[query, requires]), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(package.inspect_rpm(Path("synthetic.rpm")), native.installed_files())
         for output in (query.replace("x86_64", "aarch64"), query + "malformed\n"):
             with patch.object(native.subprocess, "check_output", return_value=output), self.assertRaises(ValueError):
                 package.inspect_rpm(Path("synthetic.rpm"))
-        with patch.object(native.subprocess, "check_output", side_effect=[query, "alsa-lib\n"]), self.assertRaises(ValueError):
-            package.inspect_rpm(Path("synthetic.rpm"))
+        for faulty in ("libasound.so.2()(64bit)\n", "alsa-lib\nlibxkbcommon\nlibgcc\nglibc >= 2.35\n",
+                       requires + "alsa-lib\n"):
+            with self.subTest(requires=faulty), patch.object(native.subprocess, "check_output", side_effect=[query, faulty]), self.assertRaises(ValueError):
+                package.inspect_rpm(Path("synthetic.rpm"))
+
+    def test_rpm_names_libraries_by_soname_so_fedora_and_opensuse_both_resolve_them(self):
+        # Fedora's alsa-lib/libgcc/libxkbcommon are libasound2/libgcc_s1/libxkbcommon0 on openSUSE.
+        soname = re.compile(r"lib[A-Za-z0-9_+-]+\.so\.\d+\(\)\(64bit\)")
+        requires = native.rpm_capabilities(native.RPM_REQUIRES)
+        self.assertEqual(requires, {"glibc >= 2.35", "libgcc_s.so.1()(64bit)", "libasound.so.2()(64bit)",
+                                    "libxkbcommon.so.0()(64bit)"})
+        for capability in requires - {"glibc >= 2.35"}:
+            self.assertRegex(capability, soname)
+        recommends = native.rpm_capabilities(native.RPM_RECOMMENDS)
+        for capability in recommends - {"zenity", "mesa-vulkan-drivers"}:
+            self.assertRegex(capability, soname)
+        self.assertFalse((requires | recommends) & native.FEDORA_ONLY_NAMES)
+
+    def test_copyright_files_name_the_font_licence_that_is_installed(self):
+        installed = "usr/share/doc/openmt2001/licenses/NotoSans-OFL.txt"
+        self.assertIn(installed, native.installed_files())
+        self.assertIn("\nLicense: OFL-1.1\n See /" + installed + ".\n", builder.COPYRIGHT)
+        self.assertIn("Files: src/player_config/native/onboarding/fonts/*\n", builder.COPYRIGHT)
+        self.assertIn("licenses/NotoSans-OFL.txt", builder.RPM_COPYRIGHT)
+        # Every Debian stanza after the header names its files, copyright and licence.
+        for stanza in builder.COPYRIGHT.strip().split("\n\n")[1:]:
+            for field in ("Files: ", "Copyright: ", "License: "):
+                self.assertEqual(stanza.count("\n" + field) + stanza.startswith(field), 1, stanza)
 
     def test_maintainer_hooks_only_refresh_system_caches(self):
         self.assertIn("command -v update-desktop-database", native.CACHE_UPDATE)

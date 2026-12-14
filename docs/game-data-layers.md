@@ -364,8 +364,8 @@ AI-probe affordability use `economy.construction_allowance`.
 files; existing original-backed tests still pass on the final head, including
 `executable::`, `initial_conditions` and `shopping`, plus the touched subsystem.
 Quote the nonzero **`running N tests`** line, engine SHA and result for each run.
-Use remote-check and fixture APIs; a refused slot, missing fixture or zero tests
-is not a pass. Keep synthetic moved-layout, missing/ambiguous/malformed data
+Use `cargo test` and the fixture APIs; a missing fixture or zero tests is not a
+pass. Keep synthetic moved-layout, missing/ambiguous/malformed data
 coverage in CI. Run frontend/bin fidelity for the affected path and GPU checks
 when drawing changes. This document itself changes no runtime behavior and
 claims no original-backed test run.

@@ -78,7 +78,7 @@ Setup starts with a quick read-only scan of common locations (installed folders,
 
 Otherwise pick **Folder or disc** or **ISO file**, confirm the extraction size if copying from a disc, choose a language if multiple are present, and optionally apply your own patch or click **Skip patch**. Review the summary report and start the game. Canceling during extraction leaves your previous setup untouched.
 
-Installed folders are used in place (don't move or uninstall them). Discs and patches are copied into private storage. To switch sources later, launch with `--setup` (on macOS: `open "$HOME/Applications/OpenMT2001.app" --args --setup`).
+Installed folders are used in place (don't move or uninstall them). Discs and patches are copied into private storage. To switch sources later, launch with `--setup` (on macOS: `open -a OpenMT2001 --args --setup`).
 
 Once in the menu, create a profile, start a city, test saving/loading (`F5` / `F9` quick-save and the 5-slot midnight autosave ring), and play across midnight. Use separate profiles when comparing game versions; engine saves include V2 extensions and aren't compatible with the original executable.
 

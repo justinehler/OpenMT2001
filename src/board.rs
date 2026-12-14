@@ -1,4 +1,5 @@
-//! City topology recovered from patched mc.exe, FUN_00449360 / FUN_00448bc0.
+//! City topology recovered from patched mc.exe: the city map builder (00449360)
+//! and its road-connection walk (00448bc0).
 //! Reads the user's embedded map; no original table is compiled into this crate.
 
 use crate::pe::PeImage;

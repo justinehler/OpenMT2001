@@ -41,12 +41,31 @@ def condition(job):
     return " ".join(match[1].split()) if match else field(job, "if", 4)
 
 
-def allowed(expression, states, built="success"):
+def allowed(expression, states, built="success", event="schedule", ref="refs/heads/main"):
+    """Evaluate a job's `if:` for one event; an empty condition needs every dependency to succeed."""
+    if not expression:
+        return all(state == "success" for state in states.values())
+    implicit = "always()" not in expression and not all(state == "success" for state in states.values())
     expression = expression.replace("always()", "True")
     expression = expression.replace("needs.build.outputs.build-result", repr(built))
     expression = re.sub(r"needs\.([\w-]+)\.result", lambda m: repr(states[m[1]]), expression)
-    expression = expression.replace("github.ref", repr("refs/heads/main"))
-    return eval(expression.replace("&&", " and ").replace("||", " or "), {"__builtins__": {}})
+    expression = expression.replace("github.event_name", repr(event)).replace("github.ref", repr(ref))
+    result = eval(expression.replace("&&", " and ").replace("||", " or "),
+                  {"__builtins__": {}, "startsWith": lambda text, prefix: text.startswith(prefix)})
+    # Without always(), GitHub skips a job whose dependency did not succeed.
+    return bool(result) and not implicit
+
+
+# Every event that can start a workflow here, and one a fork could try.
+EVENTS = [(event, ref) for event in ("push", "workflow_dispatch", "schedule", "pull_request", "pull_request_target")
+          for ref in ("refs/heads/main", "refs/heads/feature", "refs/tags/v0.1.1", "refs/tags/nightly",
+                      "refs/pull/7/merge")]
+SIGNING_SECRETS = ("MACOS_CERT_P12_BASE64", "MACOS_CERT_PASSWORD", "APPLE_API_KEY_P8_BASE64",
+                   "APPLE_API_KEY_ID", "APPLE_API_ISSUER_ID", "APPLE_TEAM_ID")
+
+
+def triggers(text):
+    return set(re.findall(r"(?m)^  (\w+):", text.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]))
 
 
 class WorkflowArtifactTests(unittest.TestCase):
@@ -94,6 +113,112 @@ class WorkflowArtifactTests(unittest.TestCase):
                     self.assertEqual(allowed(publish_gate, {"build": "success", "macos-sign": signing},
                                              built="success" if successful else ""), successful)
         self.assertFalse(allowed(publish_gate, {"build": "failure", "macos-sign": "success"}))
+
+    def test_versioned_release_signs_and_publishes_only_for_a_pushed_version_tag(self):
+        text = (WORKFLOWS / "release.yml").read_text()
+        graph = jobs(text)
+        # No pull_request trigger: a fork or branch PR cannot start this workflow at all.
+        self.assertEqual(triggers(text), {"push", "workflow_dispatch"})
+        self.assertIn("\n  push:\n    tags: ['v*']\n", text)
+        sign_gate, publish_gate = condition(graph["macos-sign"]), condition(graph["publish"])
+        results = ("success", "failure", "skipped", "cancelled")
+        for event, ref in EVENTS:
+            trusted = event == "push" and ref == "refs/tags/v0.1.1"
+            with self.subTest(event=event, ref=ref):
+                self.assertEqual(allowed(sign_gate, {"build": "success"}, event=event, ref=ref), trusted)
+                for signing in results:
+                    # A failed or skipped signing job ships the ad-hoc archive; it never blocks the release.
+                    self.assertEqual(allowed(publish_gate, {"build": "success", "macos-sign": signing},
+                                             event=event, ref=ref), trusted)
+                    for built in ("", "failure"):
+                        self.assertFalse(allowed(publish_gate, {"build": "success", "macos-sign": signing},
+                                                 built=built, event=event, ref=ref))
+                    self.assertFalse(allowed(publish_gate, {"build": "failure", "macos-sign": signing},
+                                             event=event, ref=ref))
+                self.assertFalse(allowed(sign_gate, {"build": "failure"}, event=event, ref=ref))
+        self.assertEqual(field(graph["publish"], "needs", 4), "[build, macos-sign]")
+        self.assertIn("--verify-tag", graph["publish"])
+
+    def test_nightly_signs_only_on_main_and_never_for_a_pull_request(self):
+        text = (WORKFLOWS / "alpha.yml").read_text()
+        graph = jobs(text)
+        # pull_request_target would run for a fork with the base branch as its ref: never add it.
+        self.assertEqual(triggers(text), {"schedule", "workflow_dispatch", "pull_request"})
+        sign_gate, publish_gate = condition(graph["macos-sign"]), condition(graph["publish"])
+        for event, ref in EVENTS:
+            with self.subTest(event=event, ref=ref):
+                self.assertEqual(allowed(sign_gate, {"build": "success"}, event=event, ref=ref),
+                                 ref == "refs/heads/main" and event in ("schedule", "workflow_dispatch"))
+                # A pull request's ref is refs/pull/N/merge, so the main-only gate excludes it.
+                if ref != "refs/heads/main":
+                    self.assertFalse(allowed(publish_gate, {"build": "success", "macos-sign": "success"},
+                                             event=event, ref=ref))
+
+    def test_signing_secrets_stay_inside_the_release_environment_jobs(self):
+        signing = {}
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            text = path.read_text()
+            # Inherited secrets would hand every caller secret to the reusable package workflow.
+            self.assertFalse("secrets: inherit" in text, path.name)
+            for name, job in jobs(text).items():
+                with self.subTest(workflow=path.name, job=name):
+                    environment = field(job, "environment", 4)
+                    secrets = set(re.findall(r"secrets\.(\w+)", job))
+                    if environment:
+                        self.assertEqual(environment, "release")
+                        self.assertEqual(name, "macos-sign")
+                        self.assertEqual(secrets, set(SIGNING_SECRETS))
+                        # Read only; publishing is a separate job without the secrets.
+                        self.assertIn("    permissions:\n      contents: read\n", job)
+                        self.assertNotIn("contents: write", job)
+                        self.assertIn("persist-credentials: false", job)
+                        signing[path.name] = job
+                    else:
+                        self.assertFalse(secrets, "Secrets need the release environment's own gate")
+        # package.yml runs for pull requests, so it must never name a secret or an environment.
+        self.assertFalse("secrets." in (WORKFLOWS / "package.yml").read_text())
+        self.assertEqual(set(signing), {"alpha.yml", "release.yml"})
+        # Environment secrets are empty inside a reusable workflow, so the job is repeated:
+        # everything after its gate must stay the same in both.
+        bodies = {name: job[job.index("    environment: release\n"):].rstrip() for name, job in signing.items()}
+        self.assertEqual(bodies["alpha.yml"], bodies["release.yml"])
+        # Third-party code in a job that holds secrets is pinned to a full commit.
+        for uses in re.findall(r"uses: (\S+)", bodies["release.yml"]):
+            self.assertRegex(uses, r"\Aactions/[\w-]+@[0-9a-f]{40}\Z")
+
+    def test_release_pipeline_pins_every_action_to_a_full_commit(self):
+        # A tag moved in someone else's repository must not change what builds, signs or publishes.
+        for name in ("package.yml", "alpha.yml", "release.yml"):
+            uses = re.findall(r"(?m)^\s+(?:- )?uses: (.+)$", (WORKFLOWS / name).read_text())
+            self.assertTrue(uses)
+            for action in uses:
+                with self.subTest(workflow=name, uses=action):
+                    if action.startswith("./"):
+                        self.assertEqual(action, "./.github/workflows/package.yml")
+                    else:
+                        self.assertRegex(action, r"\A[\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+\Z")
+
+    def test_releasing_guide_names_the_signing_secrets_the_workflows_read(self):
+        guide = (WORKFLOWS.parents[1] / "RELEASING.md").read_text(encoding="utf-8")
+        documented = set(re.findall(r"`((?:MACOS|APPLE)_[A-Z0-9_]+)`", guide))
+        self.assertEqual(documented, set(SIGNING_SECRETS))
+        for workflow in ("alpha.yml", "release.yml"):
+            text = (WORKFLOWS / workflow).read_text()
+            with self.subTest(workflow=workflow):
+                self.assertEqual(set(re.findall(r"secrets\.((?:MACOS|APPLE)_\w+)", text)), documented)
+        scripts = "".join(Path(__file__).with_name(name).read_text()
+                          for name in ("sign-macos.sh", "sign-dmg-macos.sh"))
+        for name in sorted(documented):
+            self.assertIn(name, scripts)
+        self.assertIn("`release` environment", guide)
+
+    def test_package_workflow_reads_the_build_version_from_one_place(self):
+        # A v* tag can be ahead of Cargo's version. A step that reads Cargo.toml itself would
+        # disagree with the engine it checks, and fail the tagged release.
+        text = (WORKFLOWS / "package.yml").read_text()
+        self.assertFalse("Cargo.toml" in text, "package.yml reads a version from Cargo.toml itself")
+        self.assertEqual(text.count("package.build_version(Path.cwd())"), 2)
+        self.assertEqual(text.count("package.py identity >> \"$GITHUB_ENV\""), 2)
 
 
 if __name__ == "__main__":

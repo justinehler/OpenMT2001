@@ -12,12 +12,11 @@ import re
 import shutil
 import subprocess
 import tempfile
-import tomllib
 
 from linux_packages import (BIN_LINK, CACHE_UPDATE, DEB_DEPENDS, DEB_RECOMMENDS, DESKTOP,
                             HOMEPAGE, MAINTAINER, RPM_RECOMMENDS, RPM_REQUIRES,
                             doc_files, installed_files, staged_files)
-from package import check_linux_binaries, package_files, validate_tree
+from package import VERSION, build_version, check_linux_binaries, package_files, validate_tree
 
 
 COPYRIGHT = """Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
@@ -30,7 +29,8 @@ License: MIT
  See /usr/share/doc/openmt2001/LICENSE for the full license text.
 Comment: The engine is MIT licensed. Bundled components retain their licenses,
  recorded in THIRD_PARTY_NOTICES.md, licenses/dependencies-linux-x86_64.txt,
- licenses/Rust-runtime.html, third_party/lua4/COPYRIGHT and licenses/ffmpeg/.
+ licenses/Rust-runtime.html, licenses/NotoSans-OFL.txt,
+ third_party/lua4/COPYRIGHT and licenses/ffmpeg/.
  All paths are relative to /usr/share/doc/openmt2001/.
 
 Files: ffmpeg licenses/ffmpeg/*
@@ -44,6 +44,14 @@ Files: third_party/lua4/*
 Copyright: 1994-2000 TeCGraf, PUC-Rio
 License: Lua-4.0
  See /usr/share/doc/openmt2001/third_party/lua4/COPYRIGHT.
+
+Files: src/player_config/native/onboarding/fonts/*
+Copyright: 2010, 2012-2020 Google Inc.
+           2015-2020 Google LLC
+License: OFL-1.1
+ See /usr/share/doc/openmt2001/licenses/NotoSans-OFL.txt.
+Comment: Noto Sans Regular and Bold, reduced to Latin characters, are compiled
+ into the engine executable for the first-run setup window.
 """
 
 
@@ -56,6 +64,9 @@ licenses/Rust-runtime.html and third_party/lua4/COPYRIGHT.
 FFmpeg is copyright (c) 2000-2026 FFmpeg developers, LGPL-2.1-or-later;
 see licenses/ffmpeg/COPYING.LGPLv2.1 and licenses/ffmpeg/ for complete
 corresponding source, configure options and notices.
+Noto Sans (Regular and Bold, reduced to Latin characters) is copyright
+Google Inc. and Google LLC, SIL Open Font License 1.1; see
+licenses/NotoSans-OFL.txt.
 
 All paths above are relative to /usr/share/doc/openmt2001/.
 RPM marks the copyright and license notices as license files.
@@ -63,10 +74,10 @@ RPM marks the copyright and license notices as license files.
 
 
 def build_identity(root, release):
-    version = tomllib.loads((root / "crates/game/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
-    match = re.fullmatch(r"(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?", version)
-    if not match or not re.fullmatch(r"[1-9][0-9]*", release):
-        raise ValueError("Expected a Cargo semver and a positive numeric package release")
+    # The engine's own version: the release tag on a v* tag build, Cargo's otherwise.
+    match = VERSION.fullmatch(build_version(root))
+    if not re.fullmatch(r"[1-9][0-9]*", release):
+        raise ValueError("Expected a positive numeric package release")
     # '~' sorts prereleases before the final version in both dpkg and RPM.
     native = match[1] + ("~" + match[2] if match[2] else "") + ("+" + match[3] if match[3] else "")
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH") or subprocess.check_output(
@@ -165,7 +176,7 @@ def build_rpm(payload, output, version, release, epoch, env, scratch):
 Version: {version}
 Release: {release}
 Summary: City-building engine for your own game files
-License: MIT AND LGPL-2.1-or-later AND LicenseRef-Bundled-Components
+License: MIT AND LGPL-2.1-or-later AND OFL-1.1 AND LicenseRef-Bundled-Components
 URL: {HOMEPAGE}
 Packager: {MAINTAINER}
 BuildArch: x86_64
