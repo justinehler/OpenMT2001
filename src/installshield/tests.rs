@@ -148,8 +148,38 @@ fn stored_compressed_obfuscated_and_split_streams() {
     }
 }
 
+/// The cabinet opened, lists its first descriptor as unusable, and refuses to
+/// plan, select or extract it.
+fn assert_unusable(cab: &Cabinet<Memory>, context: &str) {
+    let file = &cab.files()[0];
+    assert!(file.unusable.is_some(), "{context}");
+    assert!(!file.valid && !file.external, "{context}");
+    assert!(cab.plan(Selection::All).is_err(), "{context}");
+    assert!(
+        cab.plan(Selection::Groups(&["Assets"])).is_err(),
+        "{context}"
+    );
+    assert!(
+        cab.plan(Selection::Components(&["Base"])).is_err(),
+        "{context}"
+    );
+    assert!(cab.plan(Selection::Files(&[0])).is_err(), "{context}");
+    assert!(cab.extract_file(0, io::sink()).is_err(), "{context}");
+    let scratch = crate::fixtures::ScratchDirectory::new("INSTALLSHIELD_TEST");
+    assert!(
+        cab.extract_to(&scratch.0, Selection::All, |_| true)
+            .is_err(),
+        "{context}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&scratch.0).unwrap().count(),
+        0,
+        "{context}"
+    );
+}
+
 #[test]
-fn rejects_paths_offsets_cycles_and_resource_limits() {
+fn unsafe_names_leave_the_cabinet_readable_but_never_extractable() {
     for name in [
         "../escape",
         "/absolute",
@@ -160,10 +190,8 @@ fn rejects_paths_offsets_cycles_and_resource_limits() {
         "CON.txt",
         "trailing.",
     ] {
-        assert!(
-            Cabinet::open(fixture(name, "", b"x", false, false, None)).is_err(),
-            "{name}"
-        );
+        let cab = Cabinet::open(fixture(name, "", b"x", false, false, None)).unwrap();
+        assert_unusable(&cab, name);
     }
     for dir in [
         "../escape",
@@ -173,11 +201,42 @@ fn rejects_paths_offsets_cycles_and_resource_limits() {
         "C:\\drive",
         "a//b",
     ] {
-        assert!(
-            Cabinet::open(fixture("file", dir, b"x", false, false, None)).is_err(),
-            "{dir}"
-        );
+        let cab = Cabinet::open(fixture("file", dir, b"x", false, false, None)).unwrap();
+        assert_unusable(&cab, dir);
     }
+    // Undecodable bytes, in names and in directories.
+    for bytes in [&b"bad\x81"[..], b"\x8d", b"\x8f.bin", b"x\x90y", b"\x9d"] {
+        let cab = Cabinet::open(fixture(bytes, "", b"x", false, false, None)).unwrap();
+        assert_unusable(&cab, "undecodable name");
+        let cab = Cabinet::open(fixture("file", bytes, b"x", false, false, None)).unwrap();
+        assert_unusable(&cab, "undecodable directory");
+    }
+    // Limits and format checks that used to reject the whole cabinet.
+    let limits = Limits {
+        max_file_bytes: 0,
+        ..Limits::default()
+    };
+    let cab = Cabinet::with_limits(fixture("file", "", b"x", false, false, None), limits).unwrap();
+    assert_unusable(&cab, "file limit");
+    let mut flags = fixture("file", "", b"x", false, false, None);
+    put16(flags.0.get_mut("data1.hdr").unwrap(), 1536 + 4, 16);
+    assert_unusable(&Cabinet::open(flags).unwrap(), "flags");
+    let mut size = fixture("file", "", b"x", false, false, None);
+    put64(size.0.get_mut("data1.hdr").unwrap(), 1536 + 4 + 10, 2);
+    assert_unusable(&Cabinet::open(size).unwrap(), "stored size");
+    for volume in [0, 257] {
+        let mut source = fixture("file", "", b"x", false, false, None);
+        put16(
+            source.0.get_mut("data1.hdr").unwrap(),
+            1536 + 4 + 85,
+            volume,
+        );
+        assert_unusable(&Cabinet::open(source).unwrap(), "volume");
+    }
+}
+
+#[test]
+fn structural_damage_still_rejects_the_cabinet() {
     for (at, value) in [
         (12, u32::MAX),
         (512 + 12, u32::MAX),
@@ -190,14 +249,17 @@ fn rejects_paths_offsets_cycles_and_resource_limits() {
         put32(source.0.get_mut("data1.hdr").unwrap(), at, value);
         assert!(Cabinet::open(source).is_err(), "offset {at}");
     }
-    let limits = Limits {
-        max_file_bytes: 0,
-        ..Limits::default()
-    };
-    assert!(Cabinet::with_limits(fixture("file", "", b"x", false, false, None), limits).is_err());
     let cab = Cabinet::open(fixture("file", "", b"x", false, false, None)).unwrap();
     assert!(cab.plan(Selection::Files(&[8])).is_err());
     assert!(cab.plan(Selection::Groups(&["absent"])).is_err());
+    // An unterminated or oversized name is damage, not an odd name.
+    let mut source = fixture("file", "", b"x", false, false, None);
+    let hdr = source.0.get_mut("data1.hdr").unwrap();
+    let end = hdr.len();
+    hdr[end - 1] = b'x';
+    assert!(Cabinet::open(source).is_err());
+    let long = vec![b'a'; 5000];
+    assert!(Cabinet::open(fixture(long, "", b"x", false, false, None)).is_err());
 }
 
 #[test]
@@ -604,13 +666,16 @@ fn single_byte_names_decode_ascii_utf8_and_windows_1252() {
 }
 
 #[test]
-fn undefined_windows_1252_bytes_are_refused() {
+fn undefined_windows_1252_bytes_never_form_a_usable_name() {
+    // They decode, deterministically and distinctly, to their C1 control
+    // characters; a control character can never be part of an extracted path.
+    let mut seen = HashSet::new();
     for byte in [0x81, 0x8d, 0x8f, 0x90, 0x9d] {
-        assert!(decoded(&[b'n', byte, 0]).is_err(), "{byte:#x}");
-        assert!(
-            Cabinet::open(fixture([b'n', byte], "", b"x", false, false, None)).is_err(),
-            "{byte:#x}"
-        );
+        let name = decoded(&[b'n', byte, 0]).unwrap();
+        assert_eq!(name, format!("n{}", char::from(byte)), "{byte:#x}");
+        assert!(seen.insert(name));
+        let cab = Cabinet::open(fixture([b'n', byte], "", b"x", false, false, None)).unwrap();
+        assert_unusable(&cab, "undefined byte");
     }
 }
 
@@ -664,8 +729,8 @@ fn windows_1252_names_open_and_extract_with_path_checks_intact() {
         b"\xe9\x01",
         b"\xe9?",
     ] {
-        let result = Cabinet::open(fixture(name, "", b"x", false, false, None));
-        assert!(result.is_err(), "{name:?}");
+        let cab = Cabinet::open(fixture(name, "", b"x", false, false, None)).unwrap();
+        assert_unusable(&cab, &format!("{name:?}"));
     }
     for dir in [
         &b"\xe9\\..\\b"[..],
@@ -674,7 +739,234 @@ fn windows_1252_names_open_and_extract_with_path_checks_intact() {
         b"\\\xe9",
         b"C:\\\xe9",
     ] {
-        let result = Cabinet::open(fixture("file", dir, b"x", false, false, None));
-        assert!(result.is_err(), "{dir:?}");
+        let cab = Cabinet::open(fixture("file", dir, b"x", false, false, None)).unwrap();
+        assert_unusable(&cab, &format!("{dir:?}"));
     }
+}
+
+fn append(hdr: &mut Vec<u8>, bytes: &[u8], unicode: bool) -> u32 {
+    let at = (hdr.len() - 1536) as u32;
+    hdr.extend_from_slice(bytes);
+    hdr.extend_from_slice(if unicode { &[0, 0] } else { &[0] });
+    at
+}
+
+/// Two groups: "Assets" holds a good file named "first"; "Support" holds an
+/// independent second file whose stored name is `second` (raw bytes, in the
+/// cabinet's own encoding). Both carry the same payload.
+fn support_fixture(unicode: bool, second: &[u8], group: &[u8]) -> Memory {
+    let encode = |text: &str| -> Vec<u8> {
+        if unicode {
+            text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+        } else {
+            text.as_bytes().to_vec()
+        }
+    };
+    let mut source = two_files();
+    let hdr = source.0.get_mut("data1.hdr").unwrap();
+    // Group 1 ("Assets") keeps only file 0; group 2 owns file 1.
+    put32(hdr, 512 + 0x290 + 26, 0);
+    put32(hdr, 512 + 0x288, 0x3a0);
+    put32(hdr, 512 + 0x3a0 + 4, 0x3b0);
+    put32(hdr, 512 + 0x3b0, 0x3e0);
+    put32(hdr, 512 + 0x3b0 + 22, 1);
+    put32(hdr, 512 + 0x3b0 + 26, 1);
+    for (at, text) in [
+        (0x380, encode("Assets")),
+        (0x390, encode("Base")),
+        (0x3e0, group.to_vec()),
+    ] {
+        let end = if unicode {
+            [0, 0].as_slice()
+        } else {
+            [0].as_slice()
+        };
+        let bytes: Vec<u8> = text.iter().chain(end).copied().collect();
+        hdr[512 + at..512 + at + bytes.len()].copy_from_slice(&bytes);
+    }
+    hdr[1536 + 91 + 84] = 0; // not an alias any more
+    hdr.truncate(1536 + 4 + 87 * 2);
+    let directory = append(hdr, b"", unicode);
+    let first = append(hdr, &encode("first"), unicode);
+    let second = append(hdr, second, unicode);
+    put32(hdr, 1536, directory);
+    put32(hdr, 1536 + 4 + 58, first);
+    put32(hdr, 1536 + 91 + 58, second);
+    let size = (hdr.len() - 1536) as u32;
+    put32(hdr, 512 + 20, size);
+    put32(hdr, 512 + 24, size);
+    if unicode {
+        put32(hdr, 4, 0x020006a4);
+        put32(source.0.get_mut("data1.cab").unwrap(), 4, 0x020006a4);
+    }
+    source
+}
+
+fn assert_support_file_unusable(source: Memory, unicode: bool, context: &str) {
+    let cab = Cabinet::open(source).unwrap_or_else(|e| panic!("{context}: {e}"));
+    let names: Vec<_> = cab.file_groups().iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names.len(), 2, "{context}");
+    assert_eq!(cab.files().len(), 2, "{context}");
+    assert!(
+        cab.files()[0].valid && cab.files()[0].unusable.is_none(),
+        "{context}"
+    );
+    assert!(
+        !cab.files()[1].valid && cab.files()[1].unusable.is_some(),
+        "{context}"
+    );
+    // The game's own group plans, extracts and verifies as before.
+    let plan = cab.plan(Selection::Groups(&["Assets"])).unwrap();
+    assert_eq!(plan.files.len(), 1, "{context}");
+    assert_eq!(
+        cab.plan(Selection::Components(&["Base"]))
+            .unwrap()
+            .files
+            .len(),
+        1
+    );
+    let scratch = crate::fixtures::ScratchDirectory::new("INSTALLSHIELD_TEST");
+    cab.extract_to(&scratch.0, Selection::Groups(&["Assets"]), |_| true)
+        .unwrap();
+    assert_eq!(
+        std::fs::read(scratch.0.join("Assets/first")).unwrap(),
+        b"synthetic alias",
+        "{context}"
+    );
+    let mut output = Vec::new();
+    cab.extract_file(0, &mut output).unwrap();
+    assert_eq!(output, b"synthetic alias");
+    // Anything that reaches the unusable descriptor still fails safely.
+    assert!(cab.plan(Selection::All).is_err(), "{context}");
+    assert!(cab.plan(Selection::Files(&[1])).is_err(), "{context}");
+    assert!(cab.extract_file(1, io::sink()).is_err(), "{context}");
+    if !unicode {
+        assert!(
+            cab.plan(Selection::Groups(&["Support"])).is_err(),
+            "{context}"
+        );
+    }
+}
+
+#[test]
+fn undecodable_or_unsafe_names_in_an_unused_group_do_not_reject_the_cabinet() {
+    for bad in [
+        &b"bad\x81.dll"[..],
+        b"\x8d",
+        b"x\x8f",
+        b"\x90readme.txt",
+        b"\x9d\x9d",
+        b"..",
+        b"../escape",
+        b"a/b",
+        b"a\\b",
+        b"CON",
+        b"trailing.",
+        b"with:colon",
+        b"ctrl\x01",
+    ] {
+        assert_support_file_unusable(
+            support_fixture(false, bad, b"Support"),
+            false,
+            &String::from_utf8_lossy(bad),
+        );
+    }
+    // Names from other code pages decode as Windows-1252 and stay usable.
+    for (bytes, expected) in [
+        (&b"caf\xe9.bin"[..], "caf\u{e9}.bin"),
+        ("caf\u{e9}.bin".as_bytes(), "caf\u{e9}.bin"),
+        (b"\x83\x65.txt", "\u{192}e.txt"),
+        (b"\x80\x9f", "\u{20ac}\u{178}"),
+    ] {
+        let cab = Cabinet::open(support_fixture(false, bytes, b"Support")).unwrap();
+        assert_eq!(cab.files()[1].name, expected);
+        assert!(cab.files()[1].valid && cab.files()[1].unusable.is_none());
+        let mut output = Vec::new();
+        cab.extract_file(1, &mut output).unwrap();
+        assert_eq!(output, b"synthetic alias");
+        assert_eq!(cab.plan(Selection::All).unwrap().files.len(), 2);
+    }
+}
+
+#[test]
+fn undecodable_group_names_and_unicode_names_are_tolerated() {
+    // A group named with an undefined byte is listed; only selecting it fails.
+    let source = support_fixture(false, b"second", b"Sup\x81port");
+    let cab = Cabinet::open(source).unwrap();
+    assert_eq!(cab.file_groups().len(), 2);
+    assert_eq!(
+        cab.plan(Selection::Groups(&["Assets"]))
+            .unwrap()
+            .files
+            .len(),
+        1
+    );
+    assert!(cab.plan(Selection::All).is_err());
+    assert!(cab.plan(Selection::Groups(&["Sup\u{81}port"])).is_err());
+    // Unpaired UTF-16 surrogates in an InstallShield 17 name.
+    let wide = |units: &[u16]| -> Vec<u8> { units.iter().flat_map(|u| u.to_le_bytes()).collect() };
+    let support: Vec<u8> = wide(&"Support".encode_utf16().collect::<Vec<_>>());
+    for units in [
+        vec![0xd800u16, 0x61],
+        vec![0x61, 0xdc00, 0x62],
+        vec![0xd800, 0xd800],
+    ] {
+        assert_support_file_unusable(
+            support_fixture(true, &wide(&units), &support),
+            true,
+            "unpaired surrogate",
+        );
+    }
+    let name: Vec<u16> = "caf\u{e9}.bin".encode_utf16().collect();
+    let cab = Cabinet::open(support_fixture(true, &wide(&name), &support)).unwrap();
+    assert_eq!(cab.files()[1].name, "caf\u{e9}.bin");
+    assert!(cab.files()[1].valid);
+    assert_eq!(cab.plan(Selection::All).unwrap().files.len(), 2);
+}
+
+#[test]
+fn loose_files_with_unsafe_names_are_never_offered_for_copying() {
+    let mut source = fixture("../loose.bin", "nested", b"stray", false, false, None);
+    put64(source.0.get_mut("data1.hdr").unwrap(), 1536 + 4 + 18, 0);
+    let cab = Cabinet::open(source).unwrap();
+    assert!(!cab.files()[0].external);
+    assert!(cab.files()[0].unusable.is_some());
+    assert!(cab.plan(Selection::All).is_err());
+}
+
+#[test]
+fn aliases_follow_their_owner_without_rejecting_the_cabinet() {
+    // An unusable *name* does not disturb an alias of the same payload.
+    let mut owner_name = two_files();
+    let hdr = owner_name.0.get_mut("data1.hdr").unwrap();
+    let at = u32::from_le_bytes(hdr[1536 + 4 + 58..1536 + 4 + 62].try_into().unwrap()) as usize;
+    hdr[1536 + at] = b'.';
+    hdr[1536 + at + 1] = b'.';
+    hdr[1536 + at + 2] = 0;
+    let cab = Cabinet::open(owner_name).unwrap();
+    assert!(!cab.files()[0].valid && cab.files()[1].valid);
+    let mut output = Vec::new();
+    cab.extract_file(1, &mut output).unwrap();
+    assert_eq!(output, b"synthetic alias");
+    // An owner without a usable payload, or an alias that disagrees with its
+    // owner, is unusable; the rest still opens and plans.
+    let mut bad_flags = two_files();
+    put16(bad_flags.0.get_mut("data1.hdr").unwrap(), 1536 + 4, 16);
+    let cab = Cabinet::open(bad_flags).unwrap();
+    assert!(!cab.files()[0].valid);
+    assert_eq!(cab.files()[1].unusable, Some("inconsistent file link"));
+    assert!(cab.extract_file(1, io::sink()).is_err());
+    let mut other_md5 = two_files();
+    other_md5.0.get_mut("data1.hdr").unwrap()[1536 + 91 + 26] ^= 1;
+    let cab = Cabinet::open(other_md5).unwrap();
+    assert!(cab.files()[0].valid && !cab.files()[1].valid);
+    assert_eq!(cab.files()[1].unusable, Some("inconsistent file link"));
+    assert!(cab.extract_file(0, io::sink()).is_ok());
+    assert!(cab.plan(Selection::All).is_err());
+    // Cycles are still damage.
+    let mut cyclic = two_files();
+    let hdr = cyclic.0.get_mut("data1.hdr").unwrap();
+    hdr[1536 + 4 + 84] = 1;
+    put32(hdr, 1536 + 4 + 76, 1);
+    assert!(Cabinet::open(cyclic).is_err());
 }

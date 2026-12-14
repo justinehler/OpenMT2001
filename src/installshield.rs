@@ -6,6 +6,11 @@
 //! use the same parser. Extraction preserves `file-group/directory/file` names.
 //! Windows directory separators are decoded as separators, never as leaf names.
 //! File/group leaves reject both separators, drive prefixes and traversal.
+//! A descriptor whose stored name or directory is unsafe or undecodable (a
+//! traversal, a reserved name, an undefined Windows-1252 byte) does not reject
+//! the cabinet: installer support files that nobody extracts must not block a
+//! disc. It is listed with `File::unusable` set, and `plan` refuses any
+//! selection that reaches it.
 //!
 //! Call `plan` before extraction to check free space. The first progress event
 //! also reports that total, before any output is created; returning false cancels.
@@ -148,6 +153,16 @@ pub struct File {
     /// A loose source file (zero data offset), listed but not in the cabinets.
     /// Setup must copy these separately; extraction never synthesizes them.
     pub external: bool,
+    /// Why a descriptor that names a file cannot be extracted: an unsafe or
+    /// undecodable stored name or directory, unsupported flags, sizes beyond
+    /// the limits, or an inconsistent alias. Such descriptors are listed so the
+    /// rest of the cabinet stays usable; `name` is then only decoded text for
+    /// diagnostics, never a path, and `directory` is empty. `plan` refuses a
+    /// selection that reaches one.
+    pub unusable: Option<&'static str>,
+    /// The descriptor's own cabinet data fields passed validation; aliases are
+    /// checked against their owner's.
+    payload: bool,
     flags: u16,
     offset: u64,
     volume: u16,
@@ -266,9 +281,6 @@ impl<S: Source> Cabinet<S> {
             files: Vec::new(),
         };
         for file in &self.files {
-            if !file.valid {
-                continue;
-            }
             let groups: Vec<_> = self
                 .groups
                 .iter()
@@ -279,6 +291,23 @@ impl<S: Source> Cabinet<S> {
                             || selected.contains(i))
                 })
                 .collect();
+            if !file.valid {
+                // Placeholders and loose source files are not part of a plan,
+                // but a descriptor that is unusable must not silently vanish
+                // from a selection that reaches it.
+                if let Some(reason) = file.unusable
+                    && !groups.is_empty()
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "selected file descriptor {} is unusable: {reason}",
+                            file.index
+                        ),
+                    ));
+                }
+                continue;
+            }
             if groups.is_empty() {
                 if wanted.as_ref().is_some_and(|w| w.contains(&file.index)) {
                     return Err(invalid("file has no group"));
@@ -361,6 +390,8 @@ fn safe_leaf(name: &str) -> io::Result<()> {
             .chars()
             .any(|c| c.is_control() || "/\\:<>\"|?*".contains(c))
         || name.ends_with([' ', '.'])
+        // U+FFFD marks bytes that did not decode; never build a path from them.
+        || name.contains('\u{fffd}')
     {
         return Err(invalid("unsafe stored path component"));
     }

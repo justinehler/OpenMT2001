@@ -44,20 +44,21 @@ const CP1252_HIGH: [Option<char>; 32] = [
 /// Windows code page. Valid UTF-8 (including plain ASCII) is taken as is;
 /// anything else is read as Windows-1252, which maps every byte to one
 /// character so distinct names stay distinct. The five undefined
-/// Windows-1252 bytes have no character, so they fail rather than alias a
-/// control code.
-fn single_byte_name(bytes: &[u8]) -> io::Result<String> {
+/// Windows-1252 bytes become their C1 control code points, as the WHATWG
+/// decoder does: decoding never fails, the names stay distinct, and
+/// `safe_leaf` refuses control characters, so such a descriptor is listed but
+/// can never be extracted.
+fn single_byte_name(bytes: &[u8]) -> String {
     if let Ok(text) = std::str::from_utf8(bytes) {
-        return Ok(text.to_owned());
+        return text.to_owned();
     }
     bytes
         .iter()
         .map(|&b| match b {
-            0x80..=0x9f => CP1252_HIGH[usize::from(b - 0x80)],
-            _ => Some(char::from(b)),
+            0x80..=0x9f => CP1252_HIGH[usize::from(b - 0x80)].unwrap_or(char::from(b)),
+            _ => char::from(b),
         })
-        .collect::<Option<String>>()
-        .ok_or_else(|| invalid("unsupported name encoding"))
+        .collect()
 }
 
 pub(super) struct Bytes<'a>(pub(super) &'a [u8]);
@@ -106,14 +107,16 @@ impl<'a> Bytes<'a> {
             if !ended {
                 return Err(invalid("unterminated or oversized string"));
             }
-            String::from_utf16(&words).map_err(|_| invalid("invalid UTF-16 name"))?
+            // Unpaired surrogates become U+FFFD, which `safe_leaf` refuses, so
+            // the name can be listed but never used as a path.
+            String::from_utf16_lossy(&words)
         } else {
             let end = available
                 .iter()
                 .take(4096)
                 .position(|b| *b == 0)
                 .ok_or_else(|| invalid("unterminated or oversized string"))?;
-            single_byte_name(&available[..end])?
+            single_byte_name(&available[..end])
         };
         *budget = budget
             .checked_sub(value.len())
@@ -213,22 +216,35 @@ pub(super) fn open<S: Source>(source: S, limits: Limits) -> io::Result<Cabinet<S
         let name_at = table.u32(at + 58)? as usize;
         let offset = table.u64(at + 18)?;
         let named = flags & 8 == 0 && name_at != 0;
-        let valid = named && offset != 0;
-        let external = named && offset == 0;
+        // The descriptor claims a cabinet payload / a loose source file.
+        let claims_payload = named && offset != 0;
+        let claims_external = named && offset == 0;
         let name = if name_at == 0 {
             String::new()
         } else {
             table.string(name_at, unicode, &mut budget)?
         };
-        if named {
-            safe_leaf(&name)?;
-        }
         let dir = table.u16(at + 62)? as usize;
         let stored_directory = directories
             .get(dir)
             .ok_or_else(|| invalid("directory index out of bounds"))?;
-        let directory = if named {
-            directory(stored_directory)?
+        // A descriptor whose name, directory or data is not usable is listed
+        // as unusable instead of failing the cabinet: installer support files
+        // (`<Support>`, `<Engine>`, readmes) often carry odd names and are
+        // never extracted. `Cabinet::plan` refuses them if a selection reaches
+        // them. Structure and resource budgets stay fatal.
+        let mut problem = None;
+        if named && safe_leaf(&name).is_err() {
+            problem = Some("unsafe or undecodable stored file name");
+        }
+        let directory = if named && problem.is_none() {
+            match directory(stored_directory) {
+                Ok(path) => path,
+                Err(_) => {
+                    problem = Some("unsafe or undecodable stored directory");
+                    String::new()
+                }
+            }
         } else {
             String::new()
         };
@@ -238,18 +254,24 @@ pub(super) fn open<S: Source>(source: S, limits: Limits) -> io::Result<Cabinet<S
         let expanded_bytes = table.u64(at + 2)?;
         let stored_bytes = table.u64(at + 10)?;
         let volume = table.u16(at + 85)?;
-        if valid
-            && (expanded_bytes > limits.max_file_bytes
+        let mut payload = claims_payload;
+        if claims_payload {
+            let reason = if expanded_bytes > limits.max_file_bytes
                 || volume == 0
-                || volume > limits.max_volumes)
-        {
-            return Err(invalid("file exceeds extraction limits"));
-        }
-        if valid && flags & !15 != 0 {
-            return Err(invalid("unsupported file flags"));
-        }
-        if valid && flags & 4 == 0 && expanded_bytes != stored_bytes {
-            return Err(invalid("stored size mismatch"));
+                || volume > limits.max_volumes
+            {
+                Some("file exceeds extraction limits")
+            } else if flags & !15 != 0 {
+                Some("unsupported file flags")
+            } else if flags & 4 == 0 && expanded_bytes != stored_bytes {
+                Some("stored size mismatch")
+            } else {
+                None
+            };
+            if reason.is_some() {
+                payload = false;
+                problem = problem.or(reason);
+            }
         }
         let mut md5 = [0; 16];
         md5.copy_from_slice(table.slice(at + 26, 16)?);
@@ -274,8 +296,10 @@ pub(super) fn open<S: Source>(source: S, limits: Limits) -> io::Result<Cabinet<S
             md5,
             compressed: flags & 4 != 0,
             obfuscated: flags & 2 != 0,
-            valid,
-            external,
+            valid: payload && problem.is_none(),
+            external: claims_external && problem.is_none(),
+            unusable: problem,
+            payload,
             flags,
             offset,
             volume,
@@ -297,12 +321,6 @@ pub(super) fn open<S: Source>(source: S, limits: Limits) -> io::Result<Cabinet<S
             let Some(previous) = files[current].previous else {
                 break;
             };
-            if !files[previous].valid
-                || files[previous].expanded_bytes != files[current].expanded_bytes
-                || files[previous].md5 != files[current].md5
-            {
-                return Err(invalid("inconsistent file link"));
-            }
             current = previous;
         }
         let resolved = files[current].previous.unwrap_or(current);
@@ -311,6 +329,21 @@ pub(super) fn open<S: Source>(source: S, limits: Limits) -> io::Result<Cabinet<S
             if member != resolved {
                 files[member].previous = Some(resolved);
             }
+        }
+    }
+    // Every alias now points straight at the descriptor that owns the data. An
+    // alias that disagrees with it, or whose owner has no usable payload, is
+    // unusable; nothing else is affected.
+    for index in 0..files.len() {
+        let Some(owner) = files[index].previous else {
+            continue;
+        };
+        if !files[owner].payload
+            || files[owner].expanded_bytes != files[index].expanded_bytes
+            || files[owner].md5 != files[index].md5
+        {
+            files[index].reject("inconsistent file link");
+            files[index].previous = None;
         }
     }
     let mut groups = Vec::new();
@@ -374,4 +407,14 @@ pub(super) fn open<S: Source>(source: S, limits: Limits) -> io::Result<Cabinet<S
         groups,
         components,
     })
+}
+
+impl File {
+    /// Takes the descriptor out of every selection, keeping the first reason.
+    fn reject(&mut self, reason: &'static str) {
+        self.valid = false;
+        self.external = false;
+        self.payload = false;
+        self.unusable.get_or_insert(reason);
+    }
 }
