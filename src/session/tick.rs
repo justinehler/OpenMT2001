@@ -863,6 +863,9 @@ impl Session<'_> {
                                             script_context.update_clock(clock);
                                             result?;
                                             population.refresh_bindings_if_changed(city,&self.resident_models,&self.people)?;
+                                            // The Day and Era (BlockUnlock) callbacks run after this hour's
+                                            // category pass: publish what they built or changed now (#1642).
+                                            population.refresh_city(city,board)?;
                                             boundary(
                                                 Event::Script {
                                                     name: name.to_owned(),
@@ -1737,6 +1740,9 @@ fn dispatch_boundary_event(
     }
     boundary(event, clock)
 }
+
+#[cfg(test)]
+mod hourly_script_tests;
 
 #[cfg(test)]
 mod modal_speed_tests {

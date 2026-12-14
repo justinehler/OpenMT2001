@@ -611,6 +611,13 @@ fn check_lua4_syntax(name: &str, source: &[u8]) -> Result<(), String> {
     vm.execute(name, &wrapped, &mut |_, _| Ok(None))
 }
 
+/// The sandbox VM stops a map script that spends its event allowance
+/// (`Runtime::event_budget`) or its memory allowance (`Runtime::memory_budget`)
+/// and reports it as a failure. The report keeps only this much per-call detail
+/// so a map that calls a stub in a loop cannot grow the validator either.
+const MAX_RECORDED_INCLUDES: usize = 1024;
+const MAX_RECORDED_BLOCKS: usize = 16_384;
+
 const CB_ADD_BUILDING: u32 = 1;
 const CB_ADD_BUSINESS: u32 = 2;
 const CB_BUILD_RANDOM_CITY: u32 = 3;
@@ -640,6 +647,7 @@ fn run_lua4_static_sandbox(name: &str, source: &[u8]) -> Result<StaticMapStats, 
             if let Some(Value::Bytes(raw)) = args.first()
                 && let Ok(block_name) = std::str::from_utf8(raw)
                 && !block_name.is_empty()
+                && blocks.len() < MAX_RECORDED_BLOCKS
             {
                 blocks.insert(block_name.to_ascii_uppercase());
             }
@@ -663,7 +671,9 @@ fn run_lua4_static_sandbox(name: &str, source: &[u8]) -> Result<StaticMapStats, 
                 if script.is_empty() || script.contains("..") {
                     return Err(format!("unsafe C_RunScript path `{script}`"));
                 }
-                stats.included_scripts.push(script.to_owned());
+                if stats.included_scripts.len() < MAX_RECORDED_INCLUDES {
+                    stats.included_scripts.push(script.to_owned());
+                }
             }
             Ok(None)
         }
@@ -1076,6 +1086,108 @@ local b1 = AddBuilding(\"Maple Square\", 1, 1, 1, 1, 2, \"ExampleHouse\", 1, \"S
             "{:?}",
             report2.error
         );
+    }
+
+    /// A runaway map must fail well inside this, never hang the validator.
+    const RUNAWAY_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+    fn assert_runaway_fails(report: &MapReport, started: std::time::Instant, needle: &str) {
+        let elapsed = started.elapsed();
+        assert!(!report.passed, "runaway map passed");
+        let error = report.error.as_deref().unwrap_or_default();
+        assert!(error.contains("sandbox check failed"), "{error}");
+        assert!(error.contains(needle), "{error}");
+        assert!(elapsed < RUNAWAY_LIMIT, "validation took {elapsed:?}");
+    }
+
+    #[test]
+    fn rejects_infinite_loop_maps_quickly() {
+        let dir = TempDir::new("runaway");
+        for (index, source) in [
+            "while 1 do end",
+            "AddBuilding(\"Cedar Plaza\", 0, 0, 2, 2, 3, \"ExampleTower\", 0, \"Standard\")\nrepeat until nil\n",
+            "for i=1,1e300 do end",
+            "function spin() while 1 do end end\nspin()\n",
+            "i=0 while 1 do i=i+1 end",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.write(&format!("runaway_{index}.lua"), source);
+            let started = std::time::Instant::now();
+            let report = validate_file_static(&path);
+            assert_runaway_fails(&report, started, "execution budget");
+        }
+    }
+
+    #[test]
+    fn rejects_loops_around_stub_calls_without_growing_the_report_without_bound() {
+        let dir = TempDir::new("stub-loops");
+        for (index, source) in [
+            "while 1 do C_RunScript(\"again.lua\") end",
+            "i=0 while 1 do i=i+1 AddBuilding(\"b\"..i, 0, 0, 1, 1, 1, \"Tower\", 0, \"Standard\") end",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.write(&format!("stub_loop_{index}.lua"), source);
+            let report = validate_file_static(&path);
+            let error = report.error.as_deref().unwrap_or_default();
+            assert!(!report.passed);
+            assert!(error.contains("execution budget"), "{error}");
+        }
+    }
+
+    #[test]
+    fn rejects_runaway_memory_maps_without_hanging_or_exhausting_the_host() {
+        let dir = TempDir::new("doubling");
+        for (index, source) in [
+            "s=\"x\" while 1 do s=s..s end",
+            "s=\"x\" t={} i=0 while 1 do s=s..s i=i+1 t[i]=s end",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.write(&format!("doubling_{index}.lua"), source);
+            let started = std::time::Instant::now();
+            let report = validate_file_static(&path);
+            let error = report.error.as_deref().unwrap_or_default();
+            assert!(!report.passed);
+            assert!(error.contains("sandbox check failed"), "{error}");
+            assert!(error.contains("budget"), "{error}");
+            assert!(
+                started.elapsed() < RUNAWAY_LIMIT * 5,
+                "{:?}",
+                started.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_loops_in_a_map_still_validate_and_count() {
+        let dir = TempDir::new("loops");
+        let source = "\
+-- 20 x 20 grid of houses, one shop each, plus repeated includes
+for x=0,19 do
+  for y=0,19 do
+    local id = AddBuilding(\"Block \"..x..\"_\"..y, x, y, 1, 1, 1, \"ExampleHouse\", 0, \"Standard\")
+    AddBusiness(id, \"ExampleShop\")
+  end
+end
+for i=1,2000 do C_RunScript(\"shared.lua\") end
+C_BuildRandomCity()
+";
+        let path = dir.write("grid.lua", source);
+        let started = std::time::Instant::now();
+        let report = validate_file_static(&path);
+        assert!(report.passed, "{:?}", report.error);
+        let stats = report.static_stats.unwrap();
+        assert_eq!(stats.add_building_calls, 400);
+        assert_eq!(stats.add_business_calls, 400);
+        assert_eq!(stats.referenced_blocks, 400);
+        assert!(stats.random_city_called);
+        assert_eq!(stats.included_scripts.len(), MAX_RECORDED_INCLUDES);
+        assert!(started.elapsed() < RUNAWAY_LIMIT * 5);
     }
 
     #[test]

@@ -169,6 +169,8 @@ unsafe extern "C" {
         handler: Callback,
         context: *mut c_void,
     ) -> c_int;
+    fn mt4_event_budget() -> u64;
+    fn mt4_memory_budget() -> u64;
 }
 
 unsafe extern "C" fn dispatch(
@@ -643,6 +645,20 @@ impl Runtime {
             mt4_number(self.raw.as_ptr(), name.as_ptr(), &mut number, &mut present)
         })?;
         Ok((present != 0).then_some(number))
+    }
+    /// Line and loop events one top-level script operation (a script run, an
+    /// event dispatch or a reference call) may spend before the VM stops it
+    /// with an error. The allowance starts afresh for every operation, so a
+    /// long game never accumulates it, and it is a count rather than a clock,
+    /// so every peer of a lockstep game fails the same script at the same
+    /// point. Far above anything the stock scripts use.
+    pub fn event_budget() -> u64 {
+        unsafe { mt4_event_budget() }
+    }
+    /// Bytes of live Lua heap (after a forced collection) beyond which the VM
+    /// stops the running operation with an error instead of exhausting the host.
+    pub fn memory_budget() -> u64 {
+        unsafe { mt4_memory_budget() }
     }
     pub fn execute(
         &mut self,
@@ -1676,6 +1692,194 @@ mod tests {
                 .unwrap_err()
                 .contains("requires nil")
         );
+    }
+
+    /// A runaway script must end with a clean error long before a player or a
+    /// validator could call it a hang, and must leave the VM usable.
+    const RUNAWAY_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+    #[test]
+    fn runaway_loops_fail_cleanly_and_quickly_and_leave_the_vm_usable() {
+        for source in [
+            "while 1 do end",
+            "repeat until nil",
+            "for i=1,1e300 do end",
+            "x=0 while 1 do x=x+1 end",
+            "function f() while 1 do end end f()",
+            "while 1 do if x then y=1 else z=2 end end",
+        ] {
+            let mut vm = Runtime::new().unwrap();
+            let start = std::time::Instant::now();
+            let error = vm
+                .execute("runaway", source.as_bytes(), &mut |_, _| Ok(None))
+                .unwrap_err();
+            let elapsed = start.elapsed();
+            assert!(error.contains("execution budget"), "{source}: {error}");
+            assert!(elapsed < RUNAWAY_LIMIT, "{source} took {elapsed:?} to fail");
+            vm.execute("after", b"after=7", &mut |_, _| unreachable!())
+                .unwrap();
+            assert_eq!(vm.number("after").unwrap(), Some(7.));
+        }
+    }
+
+    #[test]
+    fn runaway_event_handlers_fail_per_call_and_the_next_call_starts_afresh() {
+        let mut vm = Runtime::new().unwrap();
+        vm.execute(
+            "events",
+            "mode=0; calls=0; function EVENT_Spin(a) calls=calls+1; if mode ~= 0 then while 1 do end end return a end"
+                .as_bytes(),
+            &mut |_, _| unreachable!(),
+        )
+        .unwrap();
+        vm.set_number("mode", 1.).unwrap();
+        let start = std::time::Instant::now();
+        assert!(
+            vm.call("EVENT_Spin", &[1.], &mut |_, _| unreachable!())
+                .unwrap_err()
+                .contains("execution budget")
+        );
+        assert!(
+            vm.call_number("EVENT_Spin", &[1.], &mut |_, _| unreachable!())
+                .unwrap_err()
+                .contains("execution budget")
+        );
+        assert!(start.elapsed() < RUNAWAY_LIMIT * 2);
+        // Event dispatch tolerates handler failure (4d5fb0): present, no error.
+        assert!(
+            vm.dispatch_catch("EVENT_Spin", 3, &mut |_, _| unreachable!())
+                .unwrap()
+        );
+        // A later well-behaved call is not charged for the failed ones.
+        vm.set_number("mode", 0.).unwrap();
+        assert_eq!(
+            vm.call_number("EVENT_Spin", &[5.], &mut |_, _| unreachable!())
+                .unwrap(),
+            5.
+        );
+        assert_eq!(vm.number("calls").unwrap(), Some(4.));
+    }
+
+    #[test]
+    fn included_script_failure_is_reported_even_when_the_include_absorbs_it() {
+        let mut vm = Runtime::new().unwrap();
+        vm.register_script_loader("C_RunScript").unwrap();
+        vm.script_buffer("loop.lua", b"while 1 do end").unwrap();
+        // The loader reports a failed include as a warning and carries on;
+        // an exhausted budget must still fail the run that started it.
+        let error = vm
+            .execute("main", "C_RunScript('loop.lua')".as_bytes(), &mut |_, _| {
+                Ok(None)
+            })
+            .unwrap_err();
+        assert!(error.contains("execution budget"), "{error}");
+        let error = vm
+            .execute(
+                "main",
+                "C_RunScript('loop.lua') while 1 do end".as_bytes(),
+                &mut |_, _| Ok(None),
+            )
+            .unwrap_err();
+        assert!(error.contains("execution budget"), "{error}");
+        vm.execute("clean", b"ok=1", &mut |_, _| unreachable!())
+            .unwrap();
+        assert_eq!(vm.number("ok").unwrap(), Some(1.));
+    }
+
+    #[test]
+    fn string_doubling_hits_the_memory_budget_without_exhausting_the_host() {
+        for source in [
+            "s='x' while 1 do s=s..s end",
+            "s='x' t={} i=0 while 1 do s=s..s i=i+1 t[i]=s end",
+            "t={} i=0 while 1 do i=i+1 t[i]=i..'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' end",
+        ] {
+            let mut vm = Runtime::new().unwrap();
+            let start = std::time::Instant::now();
+            let error = vm
+                .execute("doubling", source.as_bytes(), &mut |_, _| Ok(None))
+                .unwrap_err();
+            assert!(
+                error.contains("memory budget") || error.contains("execution budget"),
+                "{source}: {error}"
+            );
+            assert!(
+                start.elapsed() < RUNAWAY_LIMIT * 5,
+                "{source} took {:?}",
+                start.elapsed()
+            );
+            // The script's globals still hold the heap, so the VM stays over
+            // budget: every further operation fails at once and just as
+            // cleanly (the host discards the VM with the session) instead of
+            // the process growing without bound.
+            let started = std::time::Instant::now();
+            let error = vm
+                .execute("after", b"s=nil t=nil", &mut |_, _| unreachable!())
+                .unwrap_err();
+            assert!(error.contains("memory budget"), "{error}");
+            assert!(started.elapsed() < RUNAWAY_LIMIT);
+        }
+    }
+
+    #[test]
+    fn the_allowance_is_per_operation_not_cumulative() {
+        let budget = Runtime::event_budget();
+        // Three runs and three calls, each well over a third of the budget in
+        // total, all succeed: nothing carries over between operations.
+        let loops = budget / 4;
+        let mut vm = Runtime::new().unwrap();
+        vm.set_number("loops", loops as f64).unwrap();
+        vm.execute(
+            "setup",
+            "function EVENT_Work(a) local i=0 while i<loops do i=i+1 end return i end".as_bytes(),
+            &mut |_, _| unreachable!(),
+        )
+        .unwrap();
+        for _ in 0..3 {
+            vm.execute(
+                "run",
+                b"count=0 while count<loops do count=count+1 end",
+                &mut |_, _| unreachable!(),
+            )
+            .unwrap();
+            assert_eq!(vm.number("count").unwrap(), Some(loops as f64));
+            assert_eq!(
+                vm.call_number("EVENT_Work", &[0.], &mut |_, _| unreachable!())
+                    .unwrap(),
+                loops as f64
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_scripts_run_untouched_by_the_budget() {
+        let mut vm = Runtime::new().unwrap();
+        vm.register_iterate().unwrap();
+        vm.register("Note", 1).unwrap();
+        let mut notes = 0;
+        vm.execute(
+            "ordinary",
+            "total=0
+              for i=1,2000 do
+                for j=1,50 do total=total+i*j end
+                Note(i)
+              end
+              words='' for i=1,200 do words=words..'ab' end
+              t={} for i=1,5000 do t['k'..i]={i} end
+              function visit(k,v) total=total+v[1] end
+              C_Iterate(t,visit)
+              done=1"
+                .as_bytes(),
+            &mut |_, _| {
+                notes += 1;
+                Ok(None)
+            },
+        )
+        .unwrap();
+        assert_eq!(notes, 2000);
+        assert_eq!(vm.number("done").unwrap(), Some(1.));
+        // sum(i)*sum(j) for 2000 x 50, plus the table pass over 1..5000
+        assert_eq!(vm.number("total").unwrap(), Some(2_563_777_500.));
+        assert!(vm.warnings().messages.is_empty());
     }
 }
 
