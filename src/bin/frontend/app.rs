@@ -54,19 +54,65 @@ fn menu_light_click(
     )
 }
 
-/// Vertical scroll direction for menu and inspection wheel input. Horizontal
-/// or non-finite wheel deltas produce no step (`0.0_f32.signum()` is `+1.0`).
-fn scroll_step(delta: MouseScrollDelta) -> Option<i32> {
-    let y = match delta {
-        MouseScrollDelta::LineDelta(_, y) => f64::from(y),
-        MouseScrollDelta::PixelDelta(p) => p.y,
-    };
-    if y == 0. || !y.is_finite() {
-        None
-    } else if y > 0. {
-        Some(-1)
+/// Vertical wheel and touchpad scrolling as whole menu and inspection steps. One
+/// wheel notch is one line, so a line delta adds up directly. A touchpad or
+/// precision wheel reports pixels instead, hundreds for one swipe, and would
+/// otherwise take a whole step per event; 40 logical pixels make one line.
+/// Horizontal and non-finite deltas produce nothing. The remainder carries to
+/// the next event until the scroll reverses direction or the window loses focus.
+#[derive(Default)]
+struct ScrollAccumulator {
+    lines: f64,
+}
+impl ScrollAccumulator {
+    const PIXELS_PER_LINE: f64 = 40.;
+    /// A burst never turns into more than this many steps from one event.
+    const MAX_STEPS: f64 = 8.;
+    /// Whole steps this event completes: negative scrolls up (a positive wheel
+    /// delta), positive scrolls down. `None` when it completes none.
+    fn steps(&mut self, delta: MouseScrollDelta, scale_factor: f64) -> Option<i32> {
+        let lines = match delta {
+            MouseScrollDelta::LineDelta(_, y) => f64::from(y),
+            MouseScrollDelta::PixelDelta(p) => {
+                let scale = if scale_factor.is_finite() && scale_factor > 0. {
+                    scale_factor
+                } else {
+                    1.
+                };
+                p.y / (Self::PIXELS_PER_LINE * scale)
+            }
+        };
+        if lines == 0. || !lines.is_finite() {
+            return None;
+        }
+        if self.lines != 0. && (self.lines > 0.) != (lines > 0.) {
+            self.lines = 0.;
+        }
+        self.lines += lines;
+        let whole = self.lines.trunc().clamp(-Self::MAX_STEPS, Self::MAX_STEPS);
+        self.lines = self.lines.fract();
+        (whole != 0.).then(|| -(whole as i32))
+    }
+    fn reset(&mut self) {
+        self.lines = 0.;
+    }
+}
+/// Apply a signed step count one step at a time.
+fn each_scroll_step(steps: Option<i32>, mut apply: impl FnMut(i32)) {
+    if let Some(steps) = steps {
+        for _ in 0..steps.unsigned_abs() {
+            apply(steps.signum());
+        }
+    }
+}
+
+/// The window mode `F11` and `Alt+Enter` leave the window in, from whether it
+/// was fullscreen when they were pressed.
+fn mode_after_fullscreen_toggle(was_fullscreen: bool) -> crate::render_settings::WindowMode {
+    if was_fullscreen {
+        crate::render_settings::WindowMode::Windowed
     } else {
-        Some(1)
+        crate::render_settings::WindowMode::Borderless
     }
 }
 
@@ -386,11 +432,14 @@ struct App {
     window_size: Option<(u32, u32)>,
     saved_windowed: Option<WindowedBounds>,
     scale_factor: f64,
+    scroll: ScrollAccumulator,
     launched: Instant,
     frame_profile: Option<FrameProfile>,
     next_redraw: Instant,
     desktop_keys: crate::menu::desktop_quit::Keys,
     participant_left: ParticipantLeft,
+    /// An input modal (Engine Settings, a file notice) was open at the last drain.
+    input_modal: bool,
     window_focus: Option<bool>,
 }
 struct FrameProfile {
@@ -525,7 +574,8 @@ impl App {
             return;
         };
         let window = &presenter.window;
-        if window.fullscreen().is_some() {
+        let was_fullscreen = window.fullscreen().is_some();
+        if was_fullscreen {
             let saved = self.saved_windowed.take();
             window.set_fullscreen(None);
             // macOS animates out of its fullscreen Space and restores the
@@ -544,6 +594,13 @@ impl App {
         }
         self.next_redraw = Instant::now();
         window.request_redraw();
+        // F11 and Alt+Enter change the window outside the Engine Settings
+        // panel, which must show and save what the window now is.
+        let mode = mode_after_fullscreen_toggle(was_fullscreen);
+        self.render_settings.window_mode = mode;
+        if let Some(intro) = &mut self.intro {
+            intro.sync_window_mode(mode);
+        }
     }
     fn play_menu_light_click(&mut self) {
         if let Some(process) = &self.process_frontend
@@ -664,9 +721,33 @@ impl App {
             .as_ref()
             .map(|p| p.borrow_mut().take_samples())
             .unwrap_or_default();
+        // A modal that just opened has taken input from the game: let go of
+        // the desktop quit keys and the left button held before it appeared.
+        let modal = self
+            .intro
+            .as_ref()
+            .is_some_and(crate::intro::Intro::engine_modal_open);
+        if modal && !self.input_modal {
+            apply_desktop_sample(
+                &mut self.desktop_keys,
+                &mut self.participant_left,
+                crate::intro::process_frontend::PhysicalSample::Unfocus,
+            );
+        }
+        self.input_modal = modal;
         self.physical_input_diagnostics.drain(
             samples,
             |sample| {
+                // Engine Settings and file notices own the keyboard and mouse.
+                // New presses and motion never reach the game underneath;
+                // releases and focus loss still do, so nothing can stick.
+                if self
+                    .intro
+                    .as_ref()
+                    .is_some_and(|intro| intro.modal_drops_sample(sample))
+                {
+                    return Ok(false);
+                }
                 if let Some(intro) = &mut self.intro {
                     intro.dialog_physical_sample(sample);
                 }
@@ -964,6 +1045,7 @@ impl App {
                 self.window_focus = Some(*focused);
                 if !*focused {
                     self.modifiers = ModifiersState::empty();
+                    self.scroll.reset();
                 }
                 self.sync_movie_audio_focus();
                 if let Some(intro) = &mut self.intro
@@ -1107,9 +1189,8 @@ impl App {
                     return;
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
-                    if let Some(step) = scroll_step(*delta) {
-                        intro.inspection_scroll(step);
-                    }
+                    let steps = self.scroll.steps(*delta, self.scale_factor);
+                    each_scroll_step(steps, |step| intro.inspection_scroll(step));
                     return;
                 }
                 _ => (),
@@ -1240,11 +1321,11 @@ impl App {
                 .held_skip
                 .button(MouseButton::Right, state == ElementState::Pressed),
             WindowEvent::MouseWheel { delta, .. } => {
-                if let Some(step) = scroll_step(delta)
-                    && let Some(intro) = &mut self.intro
+                let steps = self.scroll.steps(delta, self.scale_factor);
+                if let Some(intro) = &mut self.intro
                     && let Some(menu) = &mut intro.menu
                 {
-                    menu.scroll(step);
+                    each_scroll_step(steps, |step| menu.scroll(step));
                 }
             }
             WindowEvent::Resized(size) => {
@@ -2052,10 +2133,12 @@ pub fn run(
         window_size,
         saved_windowed: None,
         scale_factor: 1.0,
+        scroll: ScrollAccumulator::default(),
         launched: now,
         next_redraw: now,
         desktop_keys: Default::default(),
         participant_left: Default::default(),
+        input_modal: false,
         window_focus: None,
         frame_profile: std::env::var_os("OPENMT2001_PROFILE_PACE").map(|_| FrameProfile {
             started: now,
@@ -2622,43 +2705,93 @@ mod argument_tests {
     #[test]
     fn horizontal_and_non_finite_wheel_deltas_produce_no_scroll_step() {
         use winit::dpi::PhysicalPosition;
-        assert_eq!(scroll_step(MouseScrollDelta::LineDelta(3.0, 0.0)), None);
-        assert_eq!(scroll_step(MouseScrollDelta::LineDelta(-2.0, -0.0)), None);
+        let mut scroll = ScrollAccumulator::default();
+        let mut steps = |delta| scroll.steps(delta, 1.);
+        assert_eq!(steps(MouseScrollDelta::LineDelta(3.0, 0.0)), None);
+        assert_eq!(steps(MouseScrollDelta::LineDelta(-2.0, -0.0)), None);
+        assert_eq!(steps(MouseScrollDelta::LineDelta(0.0, f32::NAN)), None);
+        assert_eq!(steps(MouseScrollDelta::LineDelta(0.0, f32::INFINITY)), None);
         assert_eq!(
-            scroll_step(MouseScrollDelta::LineDelta(0.0, f32::NAN)),
-            None
-        );
-        assert_eq!(
-            scroll_step(MouseScrollDelta::LineDelta(0.0, f32::INFINITY)),
-            None
-        );
-        assert_eq!(
-            scroll_step(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
+            steps(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
                 15.0, 0.0
             ))),
             None
         );
         assert_eq!(
-            scroll_step(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
+            steps(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
                 0.0,
                 f64::NEG_INFINITY
             ))),
             None
         );
-        assert_eq!(scroll_step(MouseScrollDelta::LineDelta(0.0, 1.0)), Some(-1));
-        assert_eq!(scroll_step(MouseScrollDelta::LineDelta(0.0, -1.0)), Some(1));
+        assert_eq!(steps(MouseScrollDelta::LineDelta(0.0, 1.0)), Some(-1));
+        assert_eq!(steps(MouseScrollDelta::LineDelta(0.0, -1.0)), Some(1));
+    }
+
+    #[test]
+    fn fullscreen_hotkeys_report_the_mode_they_switch_to() {
+        use crate::render_settings::WindowMode;
+        assert_eq!(mode_after_fullscreen_toggle(false), WindowMode::Borderless);
+        assert_eq!(mode_after_fullscreen_toggle(true), WindowMode::Windowed);
+    }
+
+    #[test]
+    fn a_touchpad_swipe_scrolls_by_pixels_not_by_event_count() {
+        use winit::dpi::PhysicalPosition;
+        let pixels = |y| MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, y));
+        // Thirty small touchpad events add up to 90 px: two lines, not thirty.
+        let mut scroll = ScrollAccumulator::default();
+        let total: i32 = (0..30).filter_map(|_| scroll.steps(pixels(3.0), 1.0)).sum();
+        assert_eq!(total, -2);
+        // A whole line of pixels is one step at once, and the scale factor
+        // makes a Retina line twice as many device pixels.
+        let mut scroll = ScrollAccumulator::default();
+        assert_eq!(scroll.steps(pixels(20.0), 1.0), None);
+        assert_eq!(scroll.steps(pixels(20.0), 1.0), Some(-1));
+        let mut scroll = ScrollAccumulator::default();
+        assert_eq!(scroll.steps(pixels(-40.0), 2.0), None);
+        assert_eq!(scroll.steps(pixels(-40.0), 2.0), Some(1));
+        // An invalid scale factor falls back to one.
+        let mut scroll = ScrollAccumulator::default();
+        assert_eq!(scroll.steps(pixels(40.0), f64::NAN), Some(-1));
+    }
+
+    #[test]
+    fn wheel_notches_step_at_once_and_the_remainder_never_outlives_a_reversal_or_focus_loss() {
+        use winit::dpi::PhysicalPosition;
+        let pixels = |y| MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, y));
+        let mut scroll = ScrollAccumulator::default();
+        // Every notch is a step immediately, however many arrive.
+        for _ in 0..5 {
+            assert_eq!(
+                scroll.steps(MouseScrollDelta::LineDelta(0.0, 1.0), 1.0),
+                Some(-1)
+            );
+        }
         assert_eq!(
-            scroll_step(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
-                0.0, 20.0
-            ))),
-            Some(-1)
+            scroll.steps(MouseScrollDelta::LineDelta(0.0, -3.0), 1.0),
+            Some(3)
         );
+        // A burst of notches is bounded.
         assert_eq!(
-            scroll_step(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
-                0.0, -20.0
-            ))),
-            Some(1)
+            scroll.steps(MouseScrollDelta::LineDelta(0.0, 1000.0), 1.0),
+            Some(-8)
         );
+        // Half a line down, then up: the reversal drops the leftover first.
+        let mut scroll = ScrollAccumulator::default();
+        assert_eq!(scroll.steps(pixels(-30.0), 1.0), None);
+        assert_eq!(scroll.steps(pixels(30.0), 1.0), None);
+        assert_eq!(scroll.steps(pixels(10.0), 1.0), Some(-1));
+        // Focus loss forgets a partial line.
+        let mut scroll = ScrollAccumulator::default();
+        assert_eq!(scroll.steps(pixels(30.0), 1.0), None);
+        scroll.reset();
+        assert_eq!(scroll.steps(pixels(30.0), 1.0), None);
+        let mut seen = Vec::new();
+        each_scroll_step(Some(-3), |step| seen.push(step));
+        each_scroll_step(Some(2), |step| seen.push(step));
+        each_scroll_step(None, |step| seen.push(step));
+        assert_eq!(seen, [-1, -1, -1, 1, 1]);
     }
 }
 

@@ -835,6 +835,23 @@ impl EngineSettingsUi {
         self.commit_change(&before, store, false)
     }
 
+    /// Toggle `modern_camera` from the live `Alt+M` hotkey (works whether panel is
+    /// open or closed), save immediately, and return the live-apply signal.
+    pub fn toggle_modern_camera(&mut self, store: &storage::Store) -> LiveApply {
+        let before = self.settings.clone();
+        self.settings.modern_camera = !self.settings.modern_camera;
+        self.commit_change(&before, store, false)
+    }
+
+    /// Record the window mode that `F11` / `Alt+Enter` just switched the window
+    /// to, so the panel shows what the window is doing. The caller already
+    /// applied it to the window; the returned signal needs no further action.
+    pub fn sync_window_mode(&mut self, mode: WindowMode, store: &storage::Store) -> LiveApply {
+        let before = self.settings.clone();
+        self.settings.window_mode = mode;
+        self.commit_change(&before, store, false)
+    }
+
     /// Reset render & simulation settings to `Preset::Original` (preserving host
     /// window, FPS HUD, and audio mixer preferences), save immediately, and emit live-apply signals.
     pub fn reset_to_original(&mut self, store: &storage::Store) -> LiveApply {
@@ -1902,6 +1919,45 @@ mod tests {
         assert_eq!(reset.modern_camera, Some(false));
         let reloaded = storage::load(&scratch.0, &path).unwrap();
         assert!(!reloaded.turbo_speed && !reloaded.modern_camera);
+    }
+
+    #[test]
+    fn alt_m_and_fullscreen_hotkeys_keep_the_panel_and_saved_settings_in_step() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-ui-hotkey-sync");
+        let path = scratch.0.join("config.json");
+        let store = shared_store(&path);
+        let mut ui = EngineSettingsUi::new(RenderSettings::original(), RenderSettings::original());
+
+        let on = ui.toggle_modern_camera(&store);
+        assert_eq!(on.modern_camera, Some(true));
+        assert!(ui.settings.modern_camera);
+        assert_eq!(SettingRow::ModernCamera.display_value(&ui.settings), "On");
+        assert!(storage::load(&scratch.0, &path).unwrap().modern_camera);
+        let off = ui.toggle_modern_camera(&store);
+        assert_eq!(off.modern_camera, Some(false));
+        assert!(!ui.settings.modern_camera);
+        assert!(!storage::load(&scratch.0, &path).unwrap().modern_camera);
+
+        assert_eq!(ui.settings.window_mode, WindowMode::Windowed);
+        let full = ui.sync_window_mode(WindowMode::Borderless, &store);
+        assert_eq!(full.window_mode, Some(WindowMode::Borderless));
+        assert_eq!(ui.settings.window_mode, WindowMode::Borderless);
+        assert_eq!(
+            storage::load(&scratch.0, &path).unwrap().window_mode,
+            WindowMode::Borderless
+        );
+        let back = ui.sync_window_mode(WindowMode::Windowed, &store);
+        assert_eq!(back.window_mode, Some(WindowMode::Windowed));
+        assert_eq!(
+            storage::load(&scratch.0, &path).unwrap().window_mode,
+            WindowMode::Windowed
+        );
+        // Reporting the mode it already shows changes nothing.
+        assert_eq!(
+            ui.sync_window_mode(WindowMode::Windowed, &store)
+                .window_mode,
+            None
+        );
     }
 
     #[test]

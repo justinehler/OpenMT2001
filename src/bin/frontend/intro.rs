@@ -2042,6 +2042,7 @@ impl Intro {
         }
         self.menu_focused = focused;
         self.menu_updated = now;
+        self.camera_physical.set_focused(focused);
         self.dialog_keys.focus(focused);
         if !focused {
             self.city_keys.unfocus();
@@ -2055,6 +2056,37 @@ impl Intro {
             process.borrow_mut().note_sent(self.focus.sent());
         }
         Ok(())
+    }
+    /// A modal that owns every key and click until it is answered: the Engine
+    /// Settings panel or a notice about the player's own files.
+    pub(crate) fn engine_modal_open(&self) -> bool {
+        self.engine_settings_ui.visible() || self.end_failure.is_some()
+    }
+    /// While a modal is open its input never reaches the game underneath: a new
+    /// press, click or motion is dropped. Releases and focus loss still pass, so
+    /// nothing that was already held can stay held.
+    pub(crate) fn modal_drops_sample(&self, sample: process_frontend::PhysicalSample) -> bool {
+        use process_frontend::PhysicalSample;
+        self.engine_modal_open()
+            && matches!(
+                sample,
+                PhysicalSample::Key { down: true, .. }
+                    | PhysicalSample::SyntheticKey { down: true, .. }
+                    | PhysicalSample::Button { down: true, .. }
+                    | PhysicalSample::Motion(_)
+            )
+    }
+    /// Let go of everything already held, as a focus loss does but without the
+    /// window losing focus: the camera, the Return and Backspace edges, the
+    /// city keys, drags and every pressed control. A modal calls this as it
+    /// opens, so the key that opened it (`Cmd+,`) is not left behind as a tap.
+    pub(crate) fn release_held_input(&mut self) {
+        use process_frontend::PhysicalSample;
+        // Only a motion sample can fail; focus loss cleanup never does.
+        let _ = self.camera_physical_sample(PhysicalSample::Unfocus);
+        self.dialog_physical_sample(PhysicalSample::Unfocus);
+        self.city_keys.unfocus();
+        Self::unfocus_inspection(self.inspection.as_mut());
     }
     pub(crate) fn dialog_physical_sample(&mut self, sample: process_frontend::PhysicalSample) {
         self.attract_input.sample(sample);
@@ -3016,6 +3048,11 @@ impl Intro {
     pub fn inspecting(&self) -> bool {
         self.inspection.is_some()
     }
+    /// `F11` / `Alt+Enter` switched the window itself; show that in the panel.
+    pub(crate) fn sync_window_mode(&mut self, mode: crate::render_settings::WindowMode) {
+        self.engine_settings_ui
+            .sync_window_mode(mode, &self.engine_store);
+    }
     pub(crate) fn set_modern_camera(&mut self, enabled: bool) {
         self.camera_physical.set_modern_camera(enabled);
     }
@@ -3090,8 +3127,11 @@ impl Intro {
                 && self.camera_physical.alt_held()
                 && !self.camera_physical.shift_held()
             {
-                let next = !self.camera_physical.modern_camera();
-                self.set_modern_camera(next);
+                // Same persisted toggle as the panel row, so the panel and
+                // the saved settings never disagree with the live camera.
+                self.engine_settings_ui
+                    .toggle_modern_camera(&self.engine_store);
+                self.set_modern_camera(self.engine_settings_ui.settings.modern_camera);
             } else if let Some(action) = self.turbo_hotkey_action(code)
                 && let Some(sender) = &view._fresh_session
             {
@@ -3170,6 +3210,11 @@ impl Intro {
             self.inspection.as_mut(),
             sample,
         )?;
+        if matches!(sample, process_frontend::PhysicalSample::Unfocus) {
+            // Releasing held input is not always a focus loss (a modal opening,
+            // a suffix overflow): the window's own focus decides edge scroll.
+            self.camera_physical.set_focused(self.menu_focused);
+        }
         Ok(())
     }
     fn dispatch_camera_shortcut(
@@ -3985,6 +4030,9 @@ mod cursor_input_tests;
 #[cfg(test)]
 #[path = "intro/engine_button_tests.rs"]
 mod engine_button_tests;
+#[cfg(test)]
+#[path = "intro/engine_modal_tests.rs"]
+mod engine_modal_tests;
 
 #[cfg(test)]
 #[path = "intro/chat_input_tests.rs"]

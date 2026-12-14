@@ -55,7 +55,18 @@ pub(crate) enum PhysicalSample {
     Motion([f64; 2]),
     Unfocus,
 }
+/// Typed samples that may wait for one pending focus receipt.
+const MAX_PHYSICAL_SUFFIX: usize = 256;
 impl PhysicalSample {
+    /// A key or button going up ends a hold; it can never start one.
+    pub(crate) fn is_release(&self) -> bool {
+        matches!(
+            self,
+            Self::Key { down: false, .. }
+                | Self::SyntheticKey { down: false, .. }
+                | Self::Button { down: false, .. }
+        )
+    }
     pub(crate) fn from_event(event: &WindowEvent) -> Option<Self> {
         Some(match event {
             WindowEvent::KeyboardInput {
@@ -421,8 +432,20 @@ impl ProcessFrontend {
             self.ready.push_back(sample);
             return Ok(());
         }
+        if matches!(sample, PhysicalSample::Pointer) {
+            // The window pointer stays with the UI routing and no physical
+            // history reads it, so a fast mouse never queues behind a receipt.
+            return Ok(());
+        }
         if matches!(self.phase, Phase::Loading | Phase::Draining) {
-            self.cancelled_samples += 1;
+            if sample.is_release() {
+                // The press that this release ends was admitted before the
+                // cut. Dropping it would leave that key or button held across
+                // the new session until the next focus loss.
+                self.ready.push_back(sample);
+            } else {
+                self.cancelled_samples += 1;
+            }
             return Ok(());
         }
         if fence > completed && matches!(sample, PhysicalSample::Motion(_)) {
@@ -432,11 +455,14 @@ impl ProcessFrontend {
             return Ok(());
         }
         if fence > completed {
-            if self.physical.len() >= 256 {
-                let error =
-                    "Physical suffix overflow; attachment failed and suffix cancelled".to_owned();
-                self.fail(error.clone());
-                return Err(error);
+            if self.physical.len() >= MAX_PHYSICAL_SUFFIX {
+                // More input than the suffix can hold arrived before the focus
+                // receipt. Forget the whole suffix and release every held
+                // history instead of ending the session over typing.
+                self.cancelled_samples += self.physical.len() + 1;
+                self.physical.clear();
+                self.ready.push_back(PhysicalSample::Unfocus);
+                return Ok(());
             }
             self.physical.push_back(Deferred { fence, sample });
         } else {
@@ -664,6 +690,7 @@ pub(crate) fn project_camera_sample(
             if let Some(view) = view {
                 view.keys = [false; 4];
                 view.taps = [false; 4];
+                view.drag = [0; 2];
             }
         }
     }
