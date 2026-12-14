@@ -83,7 +83,8 @@ impl Intro {
         let now = Instant::now();
         let smooth = self.smooth_animations;
         if let Some(view) = &mut self.inspection {
-            view.motion_clock.set_enabled(smooth);
+            view.people_motion_clock.set_enabled(smooth);
+            view.transport_motion_clock.set_enabled(smooth);
             view.pulse_clock.set_enabled(smooth);
             view.poll_citizen()?;
             view.marker_updates.frame(
@@ -98,10 +99,12 @@ impl Intro {
                         let mut people = result?;
                         if let Some(previous) = &view.people {
                             people.replace_attachment(previous)?;
-                            if view.motion_clock.enabled() {
-                                people.retain_motion(previous);
-                                view.motion_clock.observe(people.tick(), now);
-                            }
+                            crate::smooth_motion::carry_motion(
+                                &mut people,
+                                Some(previous),
+                                &mut view.people_motion_clock,
+                                now,
+                            );
                             view.people = Some(people);
                             self.actor_reframes.people = true;
                         }
@@ -189,10 +192,12 @@ impl Intro {
                         let mut transport = result?;
                         if let Some(previous) = &view.transport {
                             transport.replace_attachment(previous)?;
-                            if view.motion_clock.enabled() {
-                                transport.retain_motion(previous);
-                                view.motion_clock.observe(transport.tick(), now);
-                            }
+                            crate::smooth_motion::carry_motion(
+                                &mut transport,
+                                Some(previous),
+                                &mut view.transport_motion_clock,
+                                now,
+                            );
                             view.transport = Some(transport);
                             self.actor_reframes.transport = true;
                         }
@@ -226,40 +231,27 @@ impl Intro {
                 view.transport_pending = Some(answer);
                 view.transport_tick = Some(current_tick);
             }
-            // Smooth Animations (visual only): the pulse clock follows the logic
-            // tick, the motion clock follows arriving actor snapshots, and the
-            // layers blend their previous and current poses by its fraction.
-            let running = view
-                .live_status
-                .as_ref()
-                .is_some_and(|s| s.running && !s.script_paused && s.failure.is_none());
-            view.pulse_clock.track(current_tick, running, now);
-            match view.motion_clock.frame(running, now) {
-                Some(frame) => {
-                    if let Some(people) = &mut view.people
-                        && people.set_blend(frame.alpha)
-                    {
-                        self.actor_reframes.people = true;
-                    }
-                    if let Some(transport) = &mut view.transport
-                        && transport.set_blend(frame.alpha)
-                    {
-                        self.actor_reframes.transport = true;
-                    }
-                }
-                None => {
-                    // Turned off: show the exact snapshots again.
-                    if let Some(people) = &mut view.people
-                        && people.clear_motion()
-                    {
-                        self.actor_reframes.people = true;
-                    }
-                    if let Some(transport) = &mut view.transport
-                        && transport.clear_motion()
-                    {
-                        self.actor_reframes.transport = true;
-                    }
-                }
+            // Smooth Animations (visual only): each actor layer blends its previous
+            // and current poses by the fraction of its own clock, which follows
+            // only that layer's arriving snapshots. The pulse clock is tracked
+            // later in the frame, once this frame's logic tick has been read
+            // (`Inspection::track_pulse`).
+            let running = view.world_running();
+            if crate::smooth_motion::blend_frame(
+                view.people.as_mut(),
+                &mut view.people_motion_clock,
+                running,
+                now,
+            ) {
+                self.actor_reframes.people = true;
+            }
+            if crate::smooth_motion::blend_frame(
+                view.transport.as_mut(),
+                &mut view.transport_motion_clock,
+                running,
+                now,
+            ) {
+                self.actor_reframes.transport = true;
             }
         }
         Ok(())

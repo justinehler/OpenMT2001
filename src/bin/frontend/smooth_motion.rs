@@ -217,6 +217,60 @@ pub fn is_continuous_step(from: [f32; 3], to: [f32; 3], span: u32, step_per_tick
     squared.is_finite() && squared <= limit * limit
 }
 
+/// An actor layer whose draws can blend its previous and current snapshot poses
+/// (the resident and the train/aircraft/boat layers).
+pub trait Blended {
+    /// Logic tick the layer's snapshot was taken at.
+    fn tick(&self) -> u32;
+    /// Keep `previous`'s poses to blend from; see the layer's own documentation.
+    fn retain_motion(&mut self, previous: &Self);
+    /// Set the blend fraction; true when the draws must be rebuilt.
+    fn set_blend(&mut self, alpha: f32) -> bool;
+    /// Drop retained motion; true when the draws showed a blend.
+    fn clear_motion(&mut self) -> bool;
+}
+
+/// A replacement layer `next` is about to take over from `previous`. While the
+/// mode is on, pair their poses, tell `clock` about the new snapshot and start
+/// the blend at the clock's current fraction, so the very first draw of `next`
+/// continues from `previous` instead of snapping to the exact snapshot. With
+/// the mode off, or no layer to replace, nothing changes.
+///
+/// Every layer needs a clock of its own: a clock restarts its fraction at zero
+/// whenever it sees a newer tick, and a layer that has not yet received that
+/// tick would be pulled back to its previous snapshot.
+pub fn carry_motion<L: Blended>(
+    next: &mut L,
+    previous: Option<&L>,
+    clock: &mut Smooth,
+    now: Instant,
+) {
+    let Some(previous) = previous else {
+        return;
+    };
+    if !clock.enabled() {
+        return;
+    }
+    next.retain_motion(previous);
+    clock.observe(next.tick(), now);
+    next.set_blend(clock.alpha(now));
+}
+
+/// Advance `layer`'s own `clock` one frame and apply its fraction. Returns
+/// whether the layer's draws must be rebuilt. Turned off, the exact snapshot is
+/// shown again.
+pub fn blend_frame<L: Blended>(
+    layer: Option<&mut L>,
+    clock: &mut Smooth,
+    running: bool,
+    now: Instant,
+) -> bool {
+    match clock.frame(running, now) {
+        Some(frame) => layer.is_some_and(|layer| layer.set_blend(frame.alpha)),
+        None => layer.is_some_and(Blended::clear_motion),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,6 +450,207 @@ mod tests {
         assert!((lerp_angle(-170., 170., 0.5) - -180.).abs() < 1e-4);
         assert!((lerp_angle(90., 180., 0.5) - 135.).abs() < 1e-4);
         assert!((shortest_turn(10., 350.) - -20.).abs() < 1e-4);
+    }
+
+    /// A one-dimensional stand-in for an actor layer: the snapshot of tick `n`
+    /// sits at position `n`, so a smooth layer moves one unit per tick.
+    struct Stub {
+        tick: u32,
+        prior: Option<f32>,
+        blend: f32,
+    }
+
+    impl Stub {
+        fn at(tick: u32) -> Self {
+            Self {
+                tick,
+                prior: None,
+                blend: 1.,
+            }
+        }
+
+        fn drawn(&self) -> f32 {
+            let to = self.tick as f32;
+            self.prior.map_or(to, |from| lerp(from, to, self.blend))
+        }
+    }
+
+    impl Blended for Stub {
+        fn tick(&self) -> u32 {
+            self.tick
+        }
+
+        fn retain_motion(&mut self, previous: &Self) {
+            let span = self.tick.wrapping_sub(previous.tick) as i32;
+            let continuous = span > 0 && span as u32 <= MAX_CONTINUOUS_SPAN;
+            self.prior = continuous.then_some(previous.tick as f32);
+            self.blend = 1.;
+        }
+
+        fn set_blend(&mut self, alpha: f32) -> bool {
+            if self.prior.is_none() {
+                return false;
+            }
+            let alpha = alpha.clamp(0., 1.);
+            let changed = self.blend.to_bits() != alpha.to_bits();
+            self.blend = alpha;
+            changed
+        }
+
+        fn clear_motion(&mut self) -> bool {
+            let blended = self.prior.take().is_some() && self.blend < 1.;
+            self.blend = 1.;
+            blended
+        }
+    }
+
+    /// Run 1.2 s of a 60 Hz display. The resident reply for each logic tick
+    /// lands one frame before the transport reply for the same tick, and the
+    /// transport worker skips ticks 7 and 15 entirely. Returns the position the
+    /// transport layer is drawn at on every frame.
+    fn transport_positions(shared_clock: bool) -> Vec<f32> {
+        let base = Instant::now();
+        let mut clocks = [Smooth::default(), Smooth::default()];
+        for clock in &mut clocks {
+            clock.set_enabled(true);
+        }
+        let (people_clock, transport_clock) = (0, if shared_clock { 0 } else { 1 });
+        let mut people = Stub::at(0);
+        let mut transport = Stub::at(0);
+        clocks[people_clock].observe(0, base);
+        clocks[transport_clock].observe(0, base);
+        let mut transport_due = None;
+        let mut positions = Vec::new();
+        for frame in 1..=72u64 {
+            let millis = frame * 100 / 6;
+            let now = ms(base, millis);
+            if let Some(tick) = transport_due.take()
+                && ![7, 15].contains(&tick)
+            {
+                let mut next = Stub::at(tick);
+                carry_motion(
+                    &mut next,
+                    Some(&transport),
+                    &mut clocks[transport_clock],
+                    now,
+                );
+                transport = next;
+            }
+            let newest = ((millis.saturating_sub(5)) / 40) as u32;
+            if newest > people.tick {
+                let mut next = Stub::at(newest);
+                carry_motion(&mut next, Some(&people), &mut clocks[people_clock], now);
+                people = next;
+                transport_due = Some(newest);
+            }
+            blend_frame(Some(&mut people), &mut clocks[people_clock], true, now);
+            blend_frame(
+                Some(&mut transport),
+                &mut clocks[transport_clock],
+                true,
+                now,
+            );
+            positions.push(transport.drawn());
+        }
+        positions
+    }
+
+    #[test]
+    fn a_clock_per_layer_keeps_transport_moving_forward_when_residents_land_first() {
+        let positions = transport_positions(false);
+        for pair in positions.windows(2) {
+            assert!(
+                pair[1] >= pair[0] - 1e-5,
+                "transport flicked backwards: {} -> {}",
+                pair[0],
+                pair[1]
+            );
+        }
+        // It keeps advancing (60 Hz frames spaced 50 ms between replies sit on
+        // the end of their interval for a frame), and the skipped ticks do not
+        // leave it stuck.
+        let moving = positions
+            .windows(2)
+            .filter(|pair| pair[1] > pair[0] + 1e-6)
+            .count();
+        assert!(moving >= 40, "only {moving} of 71 frames moved");
+        assert!(*positions.last().unwrap() >= 25.);
+    }
+
+    #[test]
+    fn one_shared_clock_pulls_the_other_layer_back_to_its_previous_snapshot() {
+        // The same schedule through a single clock: the resident reply restarts
+        // the fraction before the transport reply has landed.
+        let positions = transport_positions(true);
+        let worst = positions
+            .windows(2)
+            .map(|pair| pair[0] - pair[1])
+            .fold(0., f32::max);
+        assert!(
+            worst > 0.5,
+            "expected a visible backwards step, got {worst}"
+        );
+    }
+
+    #[test]
+    fn carry_motion_continues_from_the_replaced_layer_and_is_inert_when_off() {
+        let (mut clock, base) = enabled_clock();
+        clock.observe(10, base);
+        let before = Stub::at(10);
+        // The replacement arrives on schedule, one tick later.
+        let mut next = Stub::at(11);
+        carry_motion(&mut next, Some(&before), &mut clock, ms(base, 40));
+        assert_eq!(next.drawn(), 10.);
+        assert_eq!(clock.span(), 1);
+        // Half a period on, the same layer is half way between the snapshots.
+        blend_frame(Some(&mut next), &mut clock, true, ms(base, 60));
+        assert!((next.drawn() - 10.5).abs() < 1e-5);
+        // Nothing to replace: nothing to carry, and the clock stays untouched.
+        let (mut idle, base) = enabled_clock();
+        let mut first = Stub::at(5);
+        carry_motion(&mut first, None, &mut idle, base);
+        assert_eq!(first.drawn(), 5.);
+        assert_eq!(idle.span(), 0);
+
+        // Off (the Original preset): exact snapshot, clock never leaves idle.
+        let mut off = Smooth::default();
+        let mut plain = Stub::at(11);
+        carry_motion(&mut plain, Some(&Stub::at(10)), &mut off, base);
+        assert!(plain.prior.is_none());
+        assert_eq!(plain.drawn(), 11.);
+        assert!(!blend_frame(Some(&mut plain), &mut off, true, base));
+        assert_eq!(off.span(), 0);
+    }
+
+    #[test]
+    fn blend_frame_turns_a_live_blend_back_into_the_exact_snapshot() {
+        let (mut clock, base) = enabled_clock();
+        clock.observe(10, base);
+        let mut layer = Stub::at(11);
+        carry_motion(&mut layer, Some(&Stub::at(10)), &mut clock, ms(base, 40));
+        assert!(blend_frame(
+            Some(&mut layer),
+            &mut clock,
+            true,
+            ms(base, 50)
+        ));
+        assert!(layer.drawn() < 11.);
+        clock.set_enabled(false);
+        assert!(blend_frame(
+            Some(&mut layer),
+            &mut clock,
+            true,
+            ms(base, 60)
+        ));
+        assert_eq!(layer.drawn(), 11.);
+        assert!(!blend_frame(
+            Some(&mut layer),
+            &mut clock,
+            true,
+            ms(base, 70)
+        ));
+        // A missing layer never asks for a rebuild.
+        assert!(!blend_frame::<Stub>(None, &mut clock, true, ms(base, 80)));
     }
 
     #[test]

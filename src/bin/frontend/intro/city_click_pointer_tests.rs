@@ -89,6 +89,7 @@ pub(super) fn input_host(assets: Assets, root: &std::path::Path) -> Intro {
         opening: Default::default(),
         backdrop_audio: Default::default(),
         credit_rows: Vec::new(),
+        opening_overlays: Default::default(),
         restart_intro_music: false,
         attract_menu: None,
         attract_input: Default::default(),

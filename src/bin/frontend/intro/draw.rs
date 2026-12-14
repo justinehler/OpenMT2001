@@ -861,6 +861,11 @@ impl Intro {
         self.sync_management_selection()?;
         self.poll_planning()?;
         let refresh = self.poll_session_replies()?;
+        // The replies above are the last to move the logic tick this frame.
+        let now = Instant::now();
+        if let Some(view) = &mut self.inspection {
+            view.track_pulse(now);
+        }
         self.flush_actor_reframes()?;
         let counter = self
             .assets
