@@ -18,6 +18,7 @@ Keep a backup of your original game files and saves. You'll need:
 - **Installed folder:** Pick the folder containing `mc.exe`, `gamedata/`, `max/`, `parameters/`, `scripts/`, and `language/` (or its parent folder).
 - **CD / mounted disc / copied disc folder:** Pick the disc root or the game subfolder containing InstallShield `data1.hdr` + `data*.cab`, `mc.exe`, and `max/`. Setup extracts cabinets straight into private storage.
 - **ISO disc image:** Pick any standard 2048-byte-sector ISO 9660/Joliet image of the disc — no mounting needed.
+- **Discs in several languages:** A disc that holds more than one language is copied with all of them. Setup starts in English when the disc has it; switch with **Change language** in the setup window or `--locale CODE` (`gb`, `f`, `ger`, `hol`, `spa`, ...). If the disc's own game program is a build OpenMT2001 doesn't recognize and the disc carries a patch, setup applies that patch unless you choose another.
 - **Optional patch `.exe`:** Supply a supported self-extracting patch (`1.2`, `1.3`, or `1.4`) to overlay onto a private copy of a 1.0 source. A patch alone isn't a full game; setup reads its embedded Microsoft CAB + InstallShield data without running the `.exe`.
 
 Manually unpacked installer/patch folders aren't stitched together automatically — use the five explicit path flags below if you manage files yourself.
@@ -137,7 +138,7 @@ Substitute `openmt2001.exe` (Windows) or `OpenMT2001.app/Contents/MacOS/openmt20
 - `--help`: Print all CLI options and exit.
 - `--install-desktop-entry` / `--uninstall-desktop-entry`: Linux — add or remove the per-user app menu entry and icon.
 - `--setup`: Re-open setup, or save unattended setup when paired with `--source`.
-- `--source PATH --non-interactive --setup`: Prepare and validate game files without dialogs and save config (omit `--setup` for a dry run). Supports `--patch PATH`, `--locale CODE`, and `--data-dir PATH`; logs progress to stderr and JSON to stdout.
+- `--source PATH --non-interactive --setup`: Prepare and validate game files without dialogs and save config (omit `--setup` for a dry run). Supports `--patch PATH`, `--locale CODE`, and `--data-dir PATH`; logs progress to stderr and JSON to stdout. A `--locale` the source lacks is refused before anything is copied, and the message lists the languages it has.
 - `--assets PATH --scene-root PATH --executable PATH --intro-map PATH --language PATH`: Override game paths directly (bypasses setup dialogs and saved config when all five are given; see the [source-build example](../README.md#running-a-source-build)).
 - `--profile-dir PATH` / `--save-dir PATH`: Use an alternate writable profile root or extra save-load folder.
 - `--menu` / `--skip-splash`: Skip straight to the main menu, or skip only the splash movie.

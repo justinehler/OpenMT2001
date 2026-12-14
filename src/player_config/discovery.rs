@@ -76,6 +76,16 @@ pub fn languages() -> impl Iterator<Item = &'static str> {
     LANGUAGES.iter().map(|row| row.0)
 }
 
+/// The original shows its legal notice only when it runs in the language
+/// `usa`, and reads the picture from that language's folder. Every other
+/// language goes from the studio logo straight to its loading picture, and
+/// copies in those languages ship no notice picture.
+pub fn shows_warning(language: &Path) -> bool {
+    language
+        .file_name()
+        .is_some_and(|code| code.eq_ignore_ascii_case("usa"))
+}
+
 fn require(path: &Path, directory: bool) -> Result<(), String> {
     if if directory {
         path.is_dir()
@@ -242,10 +252,15 @@ pub(super) fn validate(paths: &GamePaths) -> Result<(), String> {
             .content_join("BuildEditorModels/BuildFile.dat"),
         asset_file(&paths.assets, "Screens/DeepRed.tga"),
         asset_file(&paths.assets, "sound/high/spot_any_ui_lightclick.wav"),
-        loading_image(&paths.assets, &paths.language, "Warning.tga"),
         loading_image(&paths.assets, &paths.language, "loading.tga"),
     ] {
         require(&path, false)?;
+    }
+    if shows_warning(&paths.language) {
+        require(
+            &loading_image(&paths.assets, &paths.language, "Warning.tga"),
+            false,
+        )?;
     }
     for path in [
         &paths.executable,
@@ -259,61 +274,70 @@ pub(super) fn validate(paths: &GamePaths) -> Result<(), String> {
 }
 
 /// Installed copies keep these images in language/<locale>; extracted installer
-/// assets retain US/language/usa while patched banks live in a separate payload.
+/// assets keep them in the folder of their disc group (`US/language/usa`,
+/// `English/language/gb`, ...) while patched banks live in a separate payload.
 pub fn loading_image(assets: &Path, language: &Path, name: &str) -> PathBuf {
-    [
-        language.content_join(name),
-        assets
-            .content_join("language")
-            .content_join(language.file_name().unwrap_or_default())
-            .content_join(name),
-        assets.content_join("US/language/usa").content_join(name),
-    ]
-    .into_iter()
-    .find(|p| p.is_file())
-    .unwrap_or_else(|| language.content_join(name))
+    let code = language.file_name().unwrap_or_default();
+    std::iter::once(language.content_join(name))
+        .chain(
+            super::language::language_parents(assets)
+                .into_iter()
+                .map(|parent| parent.content_join(code).content_join(name)),
+        )
+        .chain([assets.content_join("US/language/usa").content_join(name)])
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| language.content_join(name))
 }
 
-/// Where a locale's files can live: `language` in an installed game, or the
-/// cabinet groups of an extracted copy.
-pub(super) fn language_directories(assets: &Path, code: &str) -> [PathBuf; 4] {
-    [
-        "language",
-        "US/language",
-        "EURO1/language",
-        "EURO2/language",
-    ]
-    .map(|folder| assets.content_join(folder).content_join(code))
+/// Whether a folder holds the game as setup itself unpacks a disc, or as
+/// `unshield` and other extractors leave it: the asset folder under either
+/// of its names, the parameters and the scripts. Installer or patch pieces
+/// lack the last two.
+fn unpacked(folder: &Path) -> bool {
+    ["gamedata", "Standard"]
+        .iter()
+        .any(|name| folder.content_join(name).is_dir())
+        && folder.content_join("parameters").is_dir()
+        && folder.content_join("scripts").is_dir()
 }
 
-/// Accepts an installed game root (or its single Monopoly Tycoon child).
-/// Disc/cabinet/ISO sources are detected but never mounted or extracted here.
+/// Accepts an installed game root (or its single Monopoly Tycoon child), or a
+/// folder that holds the game already unpacked (`Standard`, `parameters`,
+/// `scripts`, the language folders of the disc's groups). Disc/cabinet/ISO
+/// sources are detected but never mounted or extracted here.
 /// Selection never descends through unrelated folders or follows a broad search.
 pub fn discover(folder: &Path, locale: Option<&str>) -> Result<GamePaths, String> {
-    if folder
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("iso"))
-    {
-        return Err("This is an ISO disc image. Use game source setup to read it without running an installer.".into());
+    if super::disc::is_disc_image_name(folder) {
+        let kind = if folder
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("iso"))
+        {
+            "an ISO disc image"
+        } else {
+            "a disc image"
+        };
+        return Err(format!(
+            "This is {kind}. Use game source setup to read it without running an installer."
+        ));
     }
     require(folder, true)?;
-    let folder = fs::canonicalize(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let folder = crate::path_resolve::canonicalize(folder)
+        .map_err(|e| format!("{}: {e}", folder.display()))?;
     let installed = [folder.clone(), folder.content_join("Monopoly Tycoon")]
         .into_iter()
-        .find(|p| p.content_join("gamedata").is_dir());
+        .find(|p| p.content_join("gamedata").is_dir() || unpacked(p));
     if let Some(root) = installed {
-        let mut codes = languages().collect::<Vec<_>>();
-        codes.sort_by_key(|code| (*code != locale.unwrap_or("usa"), *code));
-        let candidates = codes
-            .into_iter()
-            .flat_map(|code| language_directories(&root, code))
-            .collect::<Vec<_>>();
-        let language = candidates
+        if root.content_join(".incomplete").exists() {
+            return Err(format!(
+                "'{}' is a copy that did not finish. Run setup again to make a new one.",
+                folder.display()
+            ));
+        }
+        let languages = super::language::folders(&root, locale);
+        let language = languages
             .iter()
-            .find(|p| {
-                p.content_join("tycoon.off").is_file() && p.content_join("tycoon.bin").is_file()
-            })
-            .or_else(|| candidates.iter().find(|p| p.is_dir()))
+            .find(|p| super::language::is_complete(p))
+            .or_else(|| languages.first())
             .cloned()
             .unwrap_or_else(|| {
                 root.content_join("language")

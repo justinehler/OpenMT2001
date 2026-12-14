@@ -26,7 +26,7 @@ fn resolved(path: &Path) -> io::Result<PathBuf> {
             Component::Prefix(_) => result.push(component.as_os_str()),
             _ => {
                 result.push(component.as_os_str());
-                match fs::canonicalize(&result) {
+                match crate::path_resolve::canonicalize(&result) {
                     Ok(actual) => result = actual,
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
                         // A dangling alias is not an absent output directory.
@@ -106,13 +106,16 @@ pub fn protect_game_at(
         candidates.extend(game.scene_root.parent().map(Path::to_owned));
         candidates.extend(game.executable.parent().map(Path::to_owned));
         for source in candidates.iter().filter(|path| path.is_dir()) {
-            let source = fs::canonicalize(source)?;
+            let source = crate::path_resolve::canonicalize(source)?;
             let key = format!(
                 "{:x}",
                 Sha256::digest(source.as_os_str().as_encoded_bytes())
             );
             let expected = config_directory.join("installations").join(key);
-            if fs::canonicalize(&game.assets).ok().as_ref() == Some(&expected)
+            if crate::path_resolve::canonicalize(&game.assets)
+                .ok()
+                .as_ref()
+                == Some(&expected)
                 && fs::symlink_metadata(&expected).is_ok_and(|m| m.file_type().is_dir())
             {
                 roots.remove(0); // The wrapper is owned; its backing is input.

@@ -294,5 +294,6 @@ pub(crate) mod test_building_image;
 /// Feature-level notices for optional user-supplied content.
 pub mod content_notice;
 pub mod content_path;
+pub(crate) mod path_resolve;
 
 pub mod city_light_locators;

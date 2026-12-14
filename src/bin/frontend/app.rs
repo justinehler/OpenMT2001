@@ -206,7 +206,8 @@ struct Assets {
     audio: Vec<f32>,
     ui_light_click: Vec<f32>,
     deepred: Pixels,
-    warning: Pixels,
+    /// The legal notice; `None` in every language but `usa`, which skips it.
+    warning: Option<Pixels>,
     loading: Pixels,
     decoder_notice: Option<String>,
 }
@@ -377,11 +378,16 @@ impl Assets {
                 &root.content_join("Standard/sound/high/spot_any_ui_lightclick.wav"),
             )?,
             deepred: image(root.content_join("Standard/Screens/DeepRed.tga"))?,
-            warning: image(openmt2001::player_config::loading_image(
-                root,
-                language,
-                "Warning.tga",
-            ))?,
+            // The original shows the legal notice in the language `usa` only.
+            warning: if openmt2001::player_config::shows_warning(language) {
+                Some(image(openmt2001::player_config::loading_image(
+                    root,
+                    language,
+                    "Warning.tga",
+                ))?)
+            } else {
+                None
+            },
             loading: image(openmt2001::player_config::loading_image(
                 root,
                 language,
@@ -795,7 +801,10 @@ impl App {
         false
     }
     fn advance(&mut self, event: boot_input::Event) {
-        let next = boot_input::next(self.stage, event);
+        let next = boot_input::skip_absent_notice(
+            boot_input::next(self.stage, event),
+            self.assets.warning.is_some(),
+        );
         if next == self.stage {
             return;
         }
@@ -1587,7 +1596,7 @@ impl App {
                 } else {
                     let image = [
                         &self.assets.deepred,
-                        &self.assets.warning,
+                        self.assets.warning.as_ref().unwrap_or(&self.assets.loading),
                         &self.assets.loading,
                     ][self.stage - 1];
                     (image.width, image.height, image.bytes.as_slice())

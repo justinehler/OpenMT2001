@@ -49,20 +49,27 @@ fn shorten(text: String) -> String {
     format!("{first}…{}", last.into_iter().collect::<String>())
 }
 
-/// Engine-authored labels for the directory codes understood by discovery.
+/// Engine-authored labels for the folder names a language is found under: the
+/// codes of the original disc (`usa`, `f`, `hol`, ...) and the other names an
+/// edition may use (`gb`, `english`, `Deutsch`, ...). A name nobody knows is
+/// shown as it is.
 pub fn language_name(code: &str) -> &str {
     match code.to_ascii_lowercase().as_str() {
-        "dan" => "Danish",
-        "f" => "French",
-        "fin" => "Finnish",
-        "gb" => "English (UK)",
-        "ger" => "German",
-        "hol" => "Dutch",
-        "ita" => "Italian",
-        "nor" => "Norwegian",
-        "spa" => "Spanish",
-        "swe" => "Swedish",
-        "usa" => "English (US)",
+        "dan" | "dk" | "danish" | "dansk" => "Danish",
+        "f" | "fr" | "fra" | "fre" | "french" | "francais" | "français" => "French",
+        "fin" | "finnish" | "suomi" => "Finnish",
+        "gb" | "uk" => "English (UK)",
+        "usa" | "us" => "English (US)",
+        "eng" | "english" => "English",
+        "ger" | "de" | "deu" | "german" | "deutsch" => "German",
+        "hol" | "nl" | "nld" | "dut" | "dutch" | "nederlands" => "Dutch",
+        "ita" | "it" | "italian" | "italiano" => "Italian",
+        "nor" | "no" | "norwegian" | "norsk" => "Norwegian",
+        "por" | "pt" | "portuguese" | "portugues" | "português" => "Portuguese",
+        "spa" | "es" | "esp" | "spanish" | "espanol" | "español" => "Spanish",
+        "spa_bar" => "Spanish (Barcelona)",
+        "spa_mad" => "Spanish (Madrid)",
+        "swe" | "sv" | "swedish" | "svenska" => "Swedish",
         _ => code,
     }
 }
@@ -82,8 +89,7 @@ impl SourceSpec {
             _ => discovery::digest(&paths.executable)?,
         };
         Ok(Self {
-            path: if installed { &paths.assets } else { source }
-                .canonicalize()
+            path: crate::path_resolve::canonicalize(if installed { &paths.assets } else { source })
                 .map_err(|e| e.to_string())?,
             kind: if installed {
                 "Installed folder"
@@ -256,7 +262,7 @@ impl SetupReport {
 #[cfg(target_os = "linux")]
 fn mounted_disc(source: &Path) -> bool {
     std::fs::read_to_string("/proc/self/mountinfo").is_ok_and(|text| {
-        let Ok(source) = source.canonicalize() else {
+        let Ok(source) = crate::path_resolve::canonicalize(source) else {
             return false;
         };
         text.lines().any(|line| {
@@ -361,6 +367,17 @@ pub(crate) mod tests {
         assert_eq!(language_name("gb"), "English (UK)");
         assert_eq!(language_name("usa"), "English (US)");
         assert_eq!(language_name("invented-region"), "invented-region");
+        // The other names an edition may give its folders.
+        for (name, shown) in [
+            ("English", "English"),
+            ("uk", "English (UK)"),
+            ("Deutsch", "German"),
+            ("nederlands", "Dutch"),
+            ("FR", "French"),
+            ("Español", "Spanish"),
+        ] {
+            assert_eq!(language_name(name), shown, "{name}");
+        }
     }
     /// Every report shape the dialog can show: a disc image of each known
     /// version with and without the user's patch, an unrecognized copy, and

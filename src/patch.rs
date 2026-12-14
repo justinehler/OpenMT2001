@@ -48,7 +48,8 @@ impl Default for Limits {
 }
 
 /// The default selects essential runtime files. To add regional data, select
-/// its groups (e.g. `Groups(&["Essential", "US"])`) or the listed InstallShield
+/// its groups (e.g. `Groups(&["Essential", "US"])`, or `English` for another
+/// edition) or the listed InstallShield
 /// components. An empty locale list keeps every locale in the selected groups.
 #[derive(Clone, Copy)]
 pub struct Selection<'a> {
@@ -107,7 +108,7 @@ impl Source for Objects {
                 return Err(invalid("destination has no existing ancestor"));
             }
         }
-        let mut resolved = ancestor.canonicalize()?;
+        let mut resolved = crate::path_resolve::canonicalize(&ancestor)?;
         for part in missing.into_iter().rev() {
             // Reject `..` and `.` spellings rather than resolving them after
             // assembling a destination that might contain the input patch.
@@ -136,7 +137,7 @@ impl Patch {
     }
 
     pub fn with_limits(path: impl AsRef<Path>, limits: Limits) -> io::Result<Self> {
-        let source = path.as_ref().canonicalize()?;
+        let source = crate::path_resolve::canonicalize(path.as_ref())?;
         if !std::fs::metadata(&source)?.is_file() {
             return Err(invalid("patch source is not a regular file"));
         }
@@ -164,7 +165,7 @@ impl Patch {
         let groups: Vec<_> = cabinet
             .file_groups()
             .iter()
-            .filter(|g| runtime(&g.name))
+            .filter(|g| runtime(&cabinet, g))
             .map(|g| g.name.as_str())
             .collect();
         let plan = cabinet.plan(installshield::Selection::Groups(&groups))?;
@@ -332,8 +333,32 @@ impl Patch {
     }
 }
 
-fn runtime(group: &str) -> bool {
-    matches!(group, "Essential" | "Standard" | "US" | "EURO1" | "EURO2")
+/// A group a patch applies to the game: the program group, the shared data
+/// group, and every group that carries its own `language` folders, whatever the
+/// edition calls it (`US`, `EURO1`, `English`, `Dutch`, ...). Installer support
+/// groups (`<Support>`, ...) and anything else are left in the patch.
+fn runtime<S: Source>(cabinet: &Cabinet<S>, group: &installshield::FileGroup) -> bool {
+    let name = group.name.trim();
+    if name.starts_with('<') {
+        return false;
+    }
+    let files = || {
+        group
+            .files
+            .clone()
+            .filter_map(|index| cabinet.files().get(index))
+            .filter(|file| file.valid && !file.external)
+    };
+    if name.eq_ignore_ascii_case("Essential") || name.eq_ignore_ascii_case("Standard") {
+        return true;
+    }
+    !name.contains(['/', '\\'])
+        && files().any(|file| {
+            file.directory
+                .split(['/', '\\'])
+                .next()
+                .is_some_and(|first| first.eq_ignore_ascii_case("language"))
+        })
 }
 fn validate_paths(entries: &[Entry]) -> io::Result<()> {
     let mut paths = HashSet::new();

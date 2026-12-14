@@ -53,7 +53,7 @@ pub struct DirectorySource {
 impl DirectorySource {
     pub fn new(root: impl AsRef<Path>) -> io::Result<Self> {
         Ok(Self {
-            root: root.as_ref().canonicalize()?,
+            root: crate::path_resolve::canonicalize(root.as_ref())?,
         })
     }
 }
@@ -71,7 +71,14 @@ impl Source for DirectorySource {
                 if found.is_some() {
                     return Err(invalid("ambiguous cabinet object name"));
                 }
-                let path = entry.path().canonicalize()?;
+                // A plain file directly inside the (already resolved) root cannot
+                // escape it; only a link needs resolving and checking.
+                let plain = !entry.path().symlink_metadata()?.file_type().is_symlink();
+                let path = if plain {
+                    entry.path()
+                } else {
+                    crate::path_resolve::canonicalize(&entry.path())?
+                };
                 if !path.starts_with(&self.root) {
                     return Err(invalid("cabinet source symlink escapes directory"));
                 }
@@ -95,7 +102,7 @@ impl Source for DirectorySource {
                 return Err(invalid("destination has no existing ancestor"));
             }
         }
-        let mut resolved = ancestor.canonicalize()?;
+        let mut resolved = crate::path_resolve::canonicalize(&ancestor)?;
         for name in missing.into_iter().rev() {
             resolved.push(name);
         }

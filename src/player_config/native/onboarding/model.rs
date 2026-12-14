@@ -23,8 +23,11 @@ pub(super) struct SourceInfo {
     pub name: String,
     /// "1.0", "1.2", "1.3", "1.4" or "unrecognized".
     pub version: String,
-    /// The language folder ("usa"); empty when unknown.
+    /// The language folder ("usa") the game will run in; empty when unknown.
     pub locale: String,
+    /// Every language folder the copy offers, the default first. One entry,
+    /// or none, means there is nothing to choose.
+    pub locales: Vec<String>,
     /// The size to show: the image file, or the game's files.
     pub bytes: u64,
     /// What a copy writes (0 for an installed game: nothing is copied).
@@ -37,6 +40,22 @@ impl SourceInfo {
     /// Nothing a patch brings is missing from a 1.4 copy.
     pub fn is_current(&self) -> bool {
         self.version == "1.4"
+    }
+    /// The copy holds more than one language to choose from.
+    pub fn offers_languages(&self) -> bool {
+        self.locales.len() > 1
+    }
+    /// Moves to the next language the copy offers, around to the first.
+    fn next_language(&mut self) {
+        if !self.offers_languages() {
+            return;
+        }
+        let at = self
+            .locales
+            .iter()
+            .position(|code| code.eq_ignore_ascii_case(&self.locale))
+            .map_or(0, |at| (at + 1) % self.locales.len());
+        self.locale = self.locales[at].clone();
     }
 }
 
@@ -96,6 +115,8 @@ pub(super) enum Control {
     ChooseIso,
     ChooseFolder,
     UseAlternative,
+    /// Switches to the next language of a copy that holds several.
+    Language,
     PatchCheckbox,
     PatchChange,
     PatchAdd,
@@ -296,6 +317,11 @@ impl Model {
                     ..
                 }
             ),
+            Control::Language => {
+                self.ready_source()
+                    .is_some_and(SourceInfo::offers_languages)
+                    && !self.picking
+            }
             Control::PatchCheckbox | Control::PatchChange => {
                 matches!(self.patch, PatchState::Found { .. }) && !self.picking
             }
@@ -347,6 +373,7 @@ impl Model {
             source: info.path.clone(),
             patch: self.chosen_patch().map(|patch| patch.path.clone()),
             destination: self.copies().then(|| self.destination.path.clone()),
+            locale: Some(info.locale.clone()).filter(|code| !code.is_empty()),
         };
         self.screen = Screen::Working;
         self.banner = None;
@@ -485,6 +512,12 @@ impl Model {
                 };
                 alternative.map_or_else(Vec::new, |path| self.select(path, false))
             }
+            Control::Language => {
+                if let SourceState::Ready { info, .. } = &mut self.source {
+                    info.next_language();
+                }
+                Vec::new()
+            }
             Control::PatchCheckbox => {
                 if let PatchState::Found { enabled, .. } = &mut self.patch {
                     *enabled = !*enabled;
@@ -598,6 +631,7 @@ mod tests {
             name: "MonopolyTycoon.iso".into(),
             version: version.into(),
             locale: "usa".into(),
+            locales: vec!["usa".into()],
             bytes: 97 << 20,
             copy_bytes,
         }
@@ -622,6 +656,17 @@ mod tests {
         };
         let id = *id;
         model.update(Event::Inspected(id, Ok(source)))
+    }
+
+    /// Choose a source, let the worker answer, and let the search for a patch
+    /// find nothing, so the copy can start.
+    fn settled(model: &mut Model, source: SourceInfo) {
+        let effects = ready(model, source);
+        for effect in effects {
+            if let Effect::SearchPatch(id, ..) = effect {
+                model.update(Event::PatchSearched(id, None));
+            }
+        }
     }
 
     #[test]
@@ -846,6 +891,79 @@ mod tests {
         assert!(model.update(Event::Click(Control::Primary)).is_empty());
         assert!(model.update(Event::Click(Control::ChooseIso)).is_empty());
         assert!(model.enabled(Control::Cancel));
+    }
+
+    /// A disc in several languages, as reading it reports it.
+    fn several_languages() -> SourceInfo {
+        SourceInfo {
+            locale: "gb".into(),
+            locales: ["gb", "f", "ger", "hol", "spa"].map(String::from).to_vec(),
+            ..info(Kind::Iso, "1.0", 2 << 30)
+        }
+    }
+
+    #[test]
+    fn a_copy_in_several_languages_switches_in_place_and_sends_the_one_shown() {
+        let mut model = model();
+        settled(&mut model, several_languages());
+        assert!(model.enabled(Control::Language));
+        assert_eq!(model.ready_source().unwrap().locale, "gb", "English first");
+        // Each press moves to the next language and asks nothing of anyone.
+        for expected in ["f", "ger", "hol", "spa", "gb", "f"] {
+            assert!(model.update(Event::Click(Control::Language)).is_empty());
+            assert_eq!(model.ready_source().unwrap().locale, expected);
+            assert!(model.can_start() && !model.picking);
+            assert_eq!(model.screen, Screen::Form);
+        }
+        let effects = model.update(Event::Enter);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Send(FromWindow::Install { locale: Some(code), .. })] if code == "f"
+        ));
+        // Nothing changes once the copy has started.
+        assert!(!model.enabled(Control::Language));
+        assert!(model.update(Event::Click(Control::Language)).is_empty());
+    }
+
+    #[test]
+    fn a_copy_in_one_language_has_nothing_to_switch() {
+        let mut model = model();
+        settled(&mut model, info(Kind::Iso, "1.0", 2 << 30));
+        assert!(!model.enabled(Control::Language));
+        assert!(model.update(Event::Click(Control::Language)).is_empty());
+        assert_eq!(model.ready_source().unwrap().locale, "usa");
+        let effects = model.update(Event::Enter);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Send(FromWindow::Install { locale: Some(code), .. })] if code == "usa"
+        ));
+        // A copy whose language is unknown sends none: setup keeps its own.
+        let mut unknown = self::model();
+        let mut source = info(Kind::Installed, "1.4", 0);
+        source.locale.clear();
+        source.locales.clear();
+        settled(&mut unknown, source);
+        assert!(!unknown.enabled(Control::Language));
+        assert!(matches!(
+            unknown.update(Event::Enter).as_slice(),
+            [Effect::Send(FromWindow::Install { locale: None, .. })]
+        ));
+    }
+
+    #[test]
+    fn the_language_waits_while_a_chooser_is_open_and_resets_with_a_new_game() {
+        let mut model = model();
+        settled(&mut model, several_languages());
+        model.update(Event::Click(Control::Language));
+        assert_eq!(model.ready_source().unwrap().locale, "f");
+        model.update(Event::Click(Control::ChooseIso));
+        assert!(model.picking && !model.enabled(Control::Language));
+        assert!(model.update(Event::Click(Control::Language)).is_empty());
+        model.update(Event::Picked(Pick::Iso, None));
+        assert!(model.enabled(Control::Language));
+        // Another game starts from its own first language.
+        settled(&mut model, several_languages());
+        assert_eq!(model.ready_source().unwrap().locale, "gb");
     }
 
     #[test]

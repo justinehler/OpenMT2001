@@ -338,6 +338,7 @@ fn a_copy_that_is_already_version_1_4_is_not_offered_a_patch() {
             &mut flow,
             &|| Ok(scene.data()),
             source(version),
+            &[],
         );
         assert!(result.unwrap().is_none());
         let titles: Vec<_> = flow

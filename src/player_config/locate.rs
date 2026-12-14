@@ -15,7 +15,11 @@ mod tests;
 mod windows;
 
 use super::{GamePaths, content, disc::DiscPlan, discovery};
-use crate::{content_path::ContentPath as _, iso9660::IsoImage};
+use crate::{
+    content_path::ContentPath as _,
+    iso9660::IsoImage,
+    path_resolve::{resolve_with, system as system_canonicalize},
+};
 pub use environment::{Environment, Place};
 use std::{
     collections::{HashSet, VecDeque},
@@ -100,8 +104,9 @@ pub struct Limits {
     /// Files opened to check for a disc image.
     pub max_images: usize,
     pub max_candidates: usize,
-    /// The original disc holds well over 100 MB of cabinets and scene data;
-    /// nothing smaller or beyond a dual-layer DVD is opened as an image.
+    /// A full disc image is well over 100 MB of cabinets and scene data, and
+    /// a trimmed rip a little under that is still a game disc; nothing smaller
+    /// or beyond a dual-layer DVD is opened as an image.
     pub image_bytes: RangeInclusive<u64>,
     /// How long past the budget `find_with` waits for a search stuck in a
     /// system call (a share that stopped answering).
@@ -114,7 +119,7 @@ impl Default for Limits {
             max_entries: 40_000,
             max_images: 32,
             max_candidates: 12,
-            image_bytes: 100 << 20..=9 << 30,
+            image_bytes: 64 << 20..=9 << 30,
             grace: Duration::from_secs(2),
         }
     }
@@ -749,43 +754,6 @@ fn shown(path: &Path) -> String {
         .to_string()
 }
 
-fn system_canonicalize(path: &Path) -> io::Result<PathBuf> {
-    fs::canonicalize(path)
-}
-
-/// The real folder or file behind `path`, and why the system refused to give
-/// it when the answer is the path's own absolute spelling instead.
-///
-/// `fs::canonicalize` is not reliable for the roots of drives: on Windows it
-/// can fail with "Incorrect function" for the root of an optical or virtual
-/// drive, and such a drive is exactly where a game disc is. The fallback is
-/// the absolute path as written, and only for something that exists, is not a
-/// link (a link is what canonicalizing protects against) and has no `..`.
-fn resolve_with(
-    path: &Path,
-    canonicalize: fn(&Path) -> io::Result<PathBuf>,
-) -> io::Result<(PathBuf, Option<io::Error>)> {
-    let refused = match canonicalize(path) {
-        Ok(real) => return Ok((real, None)),
-        Err(error) => error,
-    };
-    let failure = |error: io::Error| {
-        io::Error::new(
-            error.kind(),
-            format!("{error}; resolving it said: {refused}"),
-        )
-    };
-    let metadata = fs::symlink_metadata(path).map_err(failure)?;
-    if metadata.file_type().is_symlink() {
-        return Err(failure(io::Error::other("it is a link")));
-    }
-    if path.components().any(|part| part == Component::ParentDir) {
-        return Err(failure(io::Error::other("it contains ..")));
-    }
-    let absolute = std::path::absolute(path).map_err(failure)?;
-    Ok((absolute, Some(refused)))
-}
-
 /// A Windows drive root (`D:\` or `\\?\D:\`): no parent, but a place, not
 /// the top of everything.
 fn is_drive_root(path: &Path) -> bool {
@@ -887,7 +855,7 @@ fn is_image_name(name: &str) -> bool {
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| {
-            ["iso", "img", "bin"]
+            ["iso", "img", "bin", "mdf"]
                 .iter()
                 .any(|k| ext.eq_ignore_ascii_case(k))
         })

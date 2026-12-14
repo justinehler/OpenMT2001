@@ -123,7 +123,7 @@ pub(super) fn choose(pick: Pick, last: Option<&Path>) -> Result<Option<PathBuf>,
     let picked = match pick {
         Pick::Iso => dialog
             .set_title(super::copy::PICK_ISO_TITLE)
-            .add_filter("ISO disc image", &["iso"])
+            .add_filter("Disc image", &crate::player_config::disc::IMAGE_EXTENSIONS)
             .pick_file(&mut backend),
         Pick::Folder => dialog
             .set_title(super::copy::PICK_FOLDER_TITLE)
