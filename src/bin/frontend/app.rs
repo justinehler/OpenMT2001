@@ -564,6 +564,29 @@ impl App {
             None => DEFAULT_WINDOW,
         }
     }
+    fn apply_window_size(&mut self, window_size: Option<(u32, u32)>) {
+        self.window_size = window_size;
+        self.render_settings.window_size = window_size;
+        let Some(presenter) = &self.presenter else {
+            return;
+        };
+        let window = &presenter.window;
+        if window.fullscreen().is_some() {
+            // Keep the new preference for when the user returns to windowed mode.
+            self.saved_windowed = None;
+            return;
+        }
+        match self.wanted_window_size() {
+            WantedSize::Physical(width, height) => {
+                let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+            }
+            WantedSize::Logical(width, height) => {
+                let _ = window.request_inner_size(winit::dpi::LogicalSize::new(width, height));
+            }
+        }
+        self.next_redraw = Instant::now();
+        window.request_redraw();
+    }
     fn apply_window_mode(&mut self, mode: crate::render_settings::WindowMode) {
         self.render_settings.window_mode = mode;
         let Some(presenter) = &self.presenter else {
@@ -1138,16 +1161,55 @@ impl App {
                 self.modifiers,
             );
             let pending_mode = intro.take_pending_window_mode();
+            let pending_size = intro.take_pending_window_size();
             let pending_fps_cap = intro.take_pending_fps_cap();
             let pending_audio = intro.take_pending_audio_mixer();
+            let pending_presenter = intro.take_pending_presenter_update();
             if let Some(mode) = pending_mode {
                 self.apply_window_mode(mode);
+            }
+            if let Some(window_size) = pending_size {
+                self.apply_window_size(window_size);
             }
             if let Some(fps_cap) = pending_fps_cap {
                 self.apply_fps_cap(fps_cap);
             }
             if let Some(mixer) = pending_audio {
                 self.apply_audio_mixer(mixer);
+            }
+            if let Some(update) = pending_presenter {
+                let mut effective_msaa = None;
+                let mut window_px = [size.width, size.height];
+                if let Some(presenter) = &mut self.presenter {
+                    if let Some(layout) = update.frame_layout {
+                        presenter.set_frame_layout(layout);
+                        self.render_settings.frame_layout = layout;
+                    }
+                    if let Some(filter) = update.present_filter {
+                        presenter.set_present_filter(filter);
+                        self.render_settings.present_filter = filter;
+                    }
+                    if let Some(msaa) = update.msaa {
+                        self.render_settings.msaa = msaa;
+                        effective_msaa = Some(presenter.set_msaa(msaa));
+                    }
+                    let current = presenter.window.inner_size();
+                    window_px = [current.width, current.height];
+                }
+                if let (Some(intro), Some(presenter)) = (&mut self.intro, &self.presenter) {
+                    if let Err(error) = intro.finish_live_graphics_update(
+                        presenter,
+                        window_px,
+                        update.frame_layout,
+                        effective_msaa,
+                        update.present_filter.is_some(),
+                        update.reprepare_scenes,
+                    ) {
+                        eprintln!("Graphics: live settings update failed: {error}");
+                    }
+                    self.next_redraw = Instant::now();
+                    presenter.window.request_redraw();
+                }
             }
             if handled {
                 return;
@@ -2011,9 +2073,7 @@ pub fn run(
         "Hotkeys: {} Engine Settings | F3 FPS | F5/F9 Quick-Save/Load | F8 Mute | F12 Screenshot",
         crate::engine_settings_ui::SHORTCUT_LABEL
     );
-    let texture_override_directory = render_settings
-        .texture_overrides
-        .then(|| profile_root.join("texture-overrides"));
+    let texture_override_directory = Some(profile_root.join("texture-overrides"));
     let Some(openmt2001::player_config::GamePaths {
         assets: root,
         scene_root,
