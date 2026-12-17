@@ -4852,6 +4852,8 @@ impl Scene {
         let Some(patches) = &self.runtime_patches else {
             return Ok(None);
         };
+        let before = crate::building_pool::indexed(before);
+        let after = crate::building_pool::indexed(after);
         if before.len() != after.len() {
             return Ok(None);
         }

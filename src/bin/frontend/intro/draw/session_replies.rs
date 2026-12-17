@@ -575,18 +575,27 @@ impl Intro {
                     .map_err(|e| e.to_string())?;
                 view.environment_pending = Some(result);
             }
-            let snapshot_due = view.snapshot_needed
-                || (view.last_snapshot.elapsed()
-                    >= city_snapshot_interval(view.construction_active)
-                    && view.live_status.is_some()
-                    && view.logic_tick() != view.snapshot_tick);
+            // Ordinary periodic snapshots pause while the Build Planner is open
+            // so quotes stay responsive, but a structural building change
+            // (admission, completion, or demolition) must still refresh the city
+            // as soon as no planner quote/placement request is in flight—otherwise
+            // a just-built building stays invisible while placing the next one.
+            let planning_idle = view.planning_pending.is_none()
+                && view
+                    .planning
+                    .as_ref()
+                    .is_none_or(|p| p.pending.is_none() && p.placement_pending.is_none());
+            let periodic_due = view.planning.is_none()
+                && view.planning_pending.is_none()
+                && view.last_snapshot.elapsed() >= city_snapshot_interval(view.construction_active)
+                && view.live_status.is_some()
+                && view.logic_tick() != view.snapshot_tick;
+            let structural_due = view.snapshot_needed && planning_idle;
             refresh = self.loading.is_none()
                 && self.refresh_retry.error.is_none()
                 && view.auction.scene.is_none()
                 && view.adjustment.is_none()
-                && view.planning.is_none()
-                && view.planning_pending.is_none()
-                && snapshot_due;
+                && (periodic_due || structural_due);
         }
         if tutorial_completed {
             refresh = false;
