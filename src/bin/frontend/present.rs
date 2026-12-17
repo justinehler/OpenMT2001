@@ -253,12 +253,11 @@ impl Presenter {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("OpenMT2001 native"),
                 required_limits,
-                // 2x/8x may exceed WebGPU's guaranteed format capabilities.
-                required_features: if settings.msaa > 1 {
-                    adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
-                } else {
-                    wgpu::Features::empty()
-                },
+                // Always query adapter-specific format features when supported
+                // so the player can toggle 2x/4x/8x MSAA live without recreating
+                // the device. Has no effect on 1x rendering.
+                required_features: adapter.features()
+                    & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES,
                 ..Default::default()
             })
             .await?;
@@ -359,6 +358,55 @@ impl Presenter {
 
     pub fn sample_count(&self) -> u32 {
         self.sample_count
+    }
+
+    /// Update the active MSAA sample count live, clamping to what the adapter
+    /// supports for both color and depth resolve. Returns the effective count.
+    pub fn set_msaa(&mut self, requested: u8) -> u32 {
+        use openmt2001::render::{COLOR_FORMAT, DEPTH_FORMAT};
+        let flags = |format: wgpu::TextureFormat| {
+            let supported = self.adapter.get_texture_format_features(format).flags;
+            if self
+                .device
+                .features()
+                .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+            {
+                supported
+            } else {
+                supported
+                    & format
+                        .guaranteed_format_features(self.device.features())
+                        .flags
+            }
+        };
+        let sample_count = clamp_sample_count(requested, flags(COLOR_FORMAT), flags(DEPTH_FORMAT));
+        if sample_count != u32::from(requested) {
+            eprintln!("Graphics: MSAA {requested}x unsupported for color/depth resolve; using 1x");
+        }
+        self.sample_count = sample_count;
+        sample_count
+    }
+
+    /// Update the presentation scaling filter live without restarting.
+    pub fn set_present_filter(&mut self, filter: PresentFilter) {
+        if self.blit.filter == filter {
+            return;
+        }
+        let layout = self.blit.frame_layout;
+        let format = self.config.borrow().format;
+        let mut blit = Blit::with_filter(&self.device, format, filter);
+        blit.frame_layout = layout;
+        self.blit = blit;
+        self.cached = None;
+    }
+
+    /// Update the presentation frame layout live without restarting.
+    pub fn set_frame_layout(&mut self, layout: FrameLayout) {
+        if self.blit.frame_layout == layout {
+            return;
+        }
+        self.blit.frame_layout = layout;
+        self.blit.sharp_binding.borrow_mut().take();
     }
 
     /// Reconfigure the surface present mode live when the player changes `fps_cap`.

@@ -226,8 +226,7 @@ const WINDOW_SIZE_CHOICES: &[Option<(u32, u32)>] = &[
 pub enum ApplyTiming {
     Preset,
     Live,
-    NextScene,
-    Restart,
+    NextLaunch,
 }
 
 /// Every configurable row in the Engine Settings overlay.
@@ -359,12 +358,21 @@ impl SettingRow {
     pub fn timing(self) -> ApplyTiming {
         match self {
             Self::Preset => ApplyTiming::Preset,
+            Self::SkipSplash => ApplyTiming::NextLaunch,
             Self::WindowMode
+            | Self::WindowSize
+            | Self::FrameLayout
             | Self::FpsCap
             | Self::RenderScale
+            | Self::Msaa
             | Self::PostAa
+            | Self::Anisotropy
+            | Self::PresentFilter
+            | Self::UiFilter
             | Self::SmoothAnimations
+            | Self::DrawDistance
             | Self::Fog
+            | Self::TextureOverrides
             | Self::FpsOverlay
             | Self::TurboSpeed
             | Self::ModernCamera
@@ -374,13 +382,6 @@ impl SettingRow {
             | Self::MusicVolume
             | Self::SfxVolume
             | Self::AudioMuted => ApplyTiming::Live,
-            Self::Anisotropy | Self::UiFilter | Self::DrawDistance => ApplyTiming::NextScene,
-            Self::WindowSize
-            | Self::FrameLayout
-            | Self::Msaa
-            | Self::PresentFilter
-            | Self::TextureOverrides
-            | Self::SkipSplash => ApplyTiming::Restart,
         }
     }
 
@@ -527,14 +528,19 @@ pub enum KeyAction {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LiveApply {
     pub window_mode: Option<WindowMode>,
+    pub window_size: Option<Option<(u32, u32)>>,
+    pub frame_layout: Option<FrameLayout>,
     pub fps_cap: Option<FpsCap>,
     pub render_scale: Option<RenderScale>,
+    pub msaa: Option<u8>,
     pub post_aa: Option<PostAa>,
     pub anisotropy: Option<u8>,
+    pub present_filter: Option<PresentFilter>,
     pub ui_filter: Option<UiFilter>,
     pub smooth_animations: Option<bool>,
     pub draw_distance_scale: Option<f32>,
     pub fog: Option<bool>,
+    pub texture_overrides: Option<bool>,
     pub show_fps_overlay: Option<bool>,
     pub turbo_speed: Option<bool>,
     pub modern_camera: Option<bool>,
@@ -544,8 +550,7 @@ pub struct LiveApply {
     pub music_volume: Option<u8>,
     pub sfx_volume: Option<u8>,
     pub audio_muted: Option<bool>,
-    pub needs_restart: bool,
-    pub needs_next_scene: bool,
+    pub needs_next_launch: bool,
 }
 
 impl LiveApply {
@@ -558,14 +563,19 @@ impl LiveApply {
 
     pub fn has_live_change(&self) -> bool {
         self.window_mode.is_some()
+            || self.window_size.is_some()
+            || self.frame_layout.is_some()
             || self.fps_cap.is_some()
             || self.render_scale.is_some()
+            || self.msaa.is_some()
             || self.post_aa.is_some()
             || self.anisotropy.is_some()
+            || self.present_filter.is_some()
             || self.ui_filter.is_some()
             || self.smooth_animations.is_some()
             || self.draw_distance_scale.is_some()
             || self.fog.is_some()
+            || self.texture_overrides.is_some()
             || self.show_fps_overlay.is_some()
             || self.turbo_speed.is_some()
             || self.modern_camera.is_some()
@@ -584,8 +594,8 @@ struct RenderKey {
     pressed: Option<Control>,
     save_error: Option<String>,
     saved_notice: bool,
-    needs_restart: bool,
-    needs_next_scene: bool,
+    last_next_launch_only: bool,
+    settings_generation: u64,
 }
 
 /// Stateful controller and surface builder for the `F10` Engine Settings overlay.
@@ -602,6 +612,7 @@ pub struct EngineSettingsUi {
     dirty: bool,
     pub save_error: Option<String>,
     saved_notice: bool,
+    last_next_launch_only: bool,
     prepared: Option<(RenderKey, PreparedScene)>,
 }
 
@@ -622,6 +633,7 @@ impl EngineSettingsUi {
             dirty: false,
             save_error: None,
             saved_notice: false,
+            last_next_launch_only: false,
             prepared: None,
         }
     }
@@ -1002,16 +1014,9 @@ impl EngineSettingsUi {
         self.commit_change(&before, store, preset_changed)
     }
 
-    pub fn needs_restart(&self) -> bool {
+    pub fn needs_next_launch(&self) -> bool {
         SettingRow::ALL.iter().any(|row| {
-            row.timing() == ApplyTiming::Restart
-                && row.differs_from_startup(&self.settings, &self.startup)
-        })
-    }
-
-    pub fn needs_next_scene(&self) -> bool {
-        SettingRow::ALL.iter().any(|row| {
-            row.timing() == ApplyTiming::NextScene
+            row.timing() == ApplyTiming::NextLaunch
                 && row.differs_from_startup(&self.settings, &self.startup)
         })
     }
@@ -1038,14 +1043,20 @@ impl EngineSettingsUi {
             }
         }
         let after = &self.settings;
-        LiveApply {
+        let apply = LiveApply {
             window_mode: (after.window_mode != before.window_mode).then_some(after.window_mode),
+            window_size: (after.window_size != before.window_size).then_some(after.window_size),
+            frame_layout: (preset_reset || after.frame_layout != before.frame_layout)
+                .then_some(after.frame_layout),
             fps_cap: (preset_reset || after.fps_cap != before.fps_cap).then_some(after.fps_cap),
             render_scale: (preset_reset || after.render_scale != before.render_scale)
                 .then_some(after.render_scale),
+            msaa: (preset_reset || after.msaa != before.msaa).then_some(after.msaa),
             post_aa: (preset_reset || after.post_aa != before.post_aa).then_some(after.post_aa),
             anisotropy: (preset_reset || after.anisotropy != before.anisotropy)
                 .then_some(after.anisotropy),
+            present_filter: (preset_reset || after.present_filter != before.present_filter)
+                .then_some(after.present_filter),
             ui_filter: (preset_reset || after.ui_filter != before.ui_filter)
                 .then_some(after.ui_filter),
             smooth_animations: (preset_reset
@@ -1055,6 +1066,9 @@ impl EngineSettingsUi {
                 || (after.draw_distance_scale - before.draw_distance_scale).abs() > 1e-4)
                 .then_some(after.draw_distance_scale),
             fog: (preset_reset || after.fog != before.fog).then_some(after.fog),
+            texture_overrides: (preset_reset
+                || after.texture_overrides != before.texture_overrides)
+                .then_some(after.texture_overrides),
             show_fps_overlay: (after.show_fps_overlay != before.show_fps_overlay)
                 .then_some(after.show_fps_overlay),
             turbo_speed: (preset_reset || after.turbo_speed != before.turbo_speed)
@@ -1070,9 +1084,11 @@ impl EngineSettingsUi {
             music_volume: (after.music_volume != before.music_volume).then_some(after.music_volume),
             sfx_volume: (after.sfx_volume != before.sfx_volume).then_some(after.sfx_volume),
             audio_muted: (after.audio_muted != before.audio_muted).then_some(after.audio_muted),
-            needs_restart: self.needs_restart(),
-            needs_next_scene: self.needs_next_scene(),
-        }
+            needs_next_launch: self.needs_next_launch(),
+        };
+        self.last_next_launch_only =
+            after.skip_splash != before.skip_splash && !apply.has_live_change();
+        apply
     }
 
     fn hit(&self) -> Option<Control> {
@@ -1105,7 +1121,7 @@ impl EngineSettingsUi {
         None
     }
 
-    fn render_key(&self) -> RenderKey {
+    fn render_key(&self, settings_generation: u64) -> RenderKey {
         RenderKey {
             settings: self.settings.clone(),
             active_tab: self.active_tab,
@@ -1114,8 +1130,8 @@ impl EngineSettingsUi {
             pressed: self.pressed,
             save_error: self.save_error.clone(),
             saved_notice: self.saved_notice,
-            needs_restart: self.needs_restart(),
-            needs_next_scene: self.needs_next_scene(),
+            last_next_launch_only: self.last_next_launch_only,
+            settings_generation,
         }
     }
 
@@ -1149,8 +1165,8 @@ impl EngineSettingsUi {
         draw_ascii_style9(
             &mut small,
             fonts.small_tab,
-            &format!("{SHORTCUT_LABEL} | F3: FPS | F8: Mute"),
-            [pr - 258., pt + 7., pr - 12., pt + 27.],
+            &format!("{SHORTCUT_LABEL}  -  F3: FPS  -  F8: Mute"),
+            [pr - 270., pt + 7., pr - 12., pt + 27.],
             0xffd4c2f5,
         )?;
 
@@ -1257,30 +1273,10 @@ impl EngineSettingsUi {
             )?;
             draw_ascii_style9(&mut body, fonts.body_tab, ">", right_bounds, 0xffffffff)?;
 
-            let pending = row.differs_from_startup(&self.settings, &self.startup);
             let (tag_text, tag_color) = match row.timing() {
-                ApplyTiming::Preset => {
-                    if self.needs_restart() {
-                        ("*Restart", 0xfffbbf24)
-                    } else {
-                        ("Preset", 0xffcbd5e1)
-                    }
-                }
+                ApplyTiming::Preset => ("Preset", 0xffcbd5e1),
                 ApplyTiming::Live => ("Live", 0xff6ee7b7),
-                ApplyTiming::NextScene => {
-                    if pending {
-                        ("+Next scene", 0xff38bdf8)
-                    } else {
-                        ("Next scene", 0xff7dd3fc)
-                    }
-                }
-                ApplyTiming::Restart => {
-                    if pending {
-                        ("*Restart", 0xfffbbf24)
-                    } else {
-                        ("Restart", 0xfffcd34d)
-                    }
-                }
+                ApplyTiming::NextLaunch => ("Next launch", 0xff7dd3fc),
             };
             draw_ascii_style9(
                 &mut small,
@@ -1300,7 +1296,7 @@ impl EngineSettingsUi {
                 draw_ascii_style9(
                     &mut small,
                     fonts.small_tab,
-                    "Alt+M toggles Modern Camera live  |  Speed & Edge Scroll apply in Modern mode",
+                    "Alt+M toggles Modern Camera live  -  Speed & Edge Scroll apply in Modern mode",
                     [
                         tip_bounds[0] + 8.,
                         tip_bounds[1] + 5.,
@@ -1315,9 +1311,9 @@ impl EngineSettingsUi {
                 art.rect(tip_bounds, [0x441c2c47; 4]);
                 draw_border(&mut art, tip_bounds, 0xff334966);
                 let tip = if self.settings.audio_muted {
-                    "Audio is muted  |  Press F8 or Alt+Shift+M to unmute"
+                    "Audio is muted  -  Press F8 or Alt+Shift+M to unmute"
                 } else {
-                    "Quick mute: F8 or Alt+Shift+M  |  Volume changes apply live"
+                    "Quick mute: F8 or Alt+Shift+M  -  Volume changes apply live"
                 };
                 draw_ascii_style9(
                     &mut small,
@@ -1370,21 +1366,13 @@ impl EngineSettingsUi {
         // Footer status + key legend.
         let (status_line, status_color) = if let Some(error) = &self.save_error {
             (format!("Couldn't save settings: {error}"), 0xffff7b72)
-        } else if self.needs_restart() {
-            (
-                "Saved. Restart the game for (*) changes to take effect.".into(),
-                0xfffbbf24,
-            )
-        } else if self.needs_next_scene() {
-            (
-                "Saved. (+) changes take effect on the next scene.".into(),
-                0xff7dd3fc,
-            )
+        } else if self.saved_notice && self.last_next_launch_only {
+            ("Saved. Takes effect on next launch.".into(), 0xff7dd3fc)
         } else if self.saved_notice {
-            ("Saved. Live changes applied.".into(), 0xff6ee7b7)
+            ("Saved. Changes applied live.".into(), 0xff6ee7b7)
         } else {
             (
-                "Live settings apply right away.  (*) Restart  (+) Next scene".into(),
+                "All display, controls, and audio settings apply live.".into(),
                 0xffcbd5e1,
             )
         };
@@ -1423,7 +1411,7 @@ impl EngineSettingsUi {
             self.prepared = None;
             return Ok(());
         }
-        let key = self.render_key();
+        let key = self.render_key(renderer.settings_generation());
         if self.prepared.as_ref().is_none_or(|(old, _)| *old != key) {
             let surfaces = self.build_surfaces(&assets.overlay_fonts())?;
             let scene = assets.prepare_overlay(renderer, &surfaces)?;
@@ -1681,7 +1669,9 @@ mod tests {
         assert_eq!(ui.settings.frame_layout, FrameLayout::Stretch);
         let apply = ui.mouse_left(false, &store);
         assert_eq!(ui.settings.frame_layout, FrameLayout::Pillarbox);
-        assert!(apply.needs_restart);
+        assert_eq!(apply.frame_layout, Some(FrameLayout::Pillarbox));
+        assert!(apply.has_live_change());
+        assert!(!apply.needs_next_launch);
         assert!(path.is_file(), "saved immediately on change");
         assert_eq!(
             storage::load(&scratch.0, &path).unwrap().frame_layout,
@@ -1712,7 +1702,7 @@ mod tests {
         assert_eq!(ui.settings.master_volume, 90);
         assert_eq!(vol_apply.master_volume, Some(90));
         assert!(vol_apply.audio_mixer_changed());
-        assert!(!vol_apply.needs_restart);
+        assert!(!vol_apply.needs_next_launch);
 
         // Restore Master Volume to 100% before verifying Enhanced/Original presets.
         ui.pointer(Some(center(EngineSettingsUi::row_right_arrow_bounds(
@@ -1727,18 +1717,27 @@ mod tests {
         ui.mouse_left(true, &store);
         let enhanced_apply = ui.mouse_left(false, &store);
         assert_eq!(ui.settings, RenderSettings::enhanced());
+        assert_eq!(enhanced_apply.frame_layout, Some(FrameLayout::Widescreen));
+        assert_eq!(enhanced_apply.msaa, Some(4));
         assert_eq!(enhanced_apply.anisotropy, Some(16));
+        assert_eq!(
+            enhanced_apply.present_filter,
+            Some(PresentFilter::SharpBilinear)
+        );
         assert_eq!(enhanced_apply.ui_filter, Some(UiFilter::Mmpx2x));
-        assert!(enhanced_apply.needs_restart);
-        assert!(enhanced_apply.needs_next_scene);
+        assert_eq!(enhanced_apply.texture_overrides, Some(false));
+        assert!(!enhanced_apply.needs_next_launch);
 
         // Click Reset: Original button.
         ui.pointer(Some(center(RESET_ORIGINAL_BUTTON)));
         ui.mouse_left(true, &store);
         let reset_apply = ui.mouse_left(false, &store);
         assert_eq!(ui.settings, RenderSettings::original());
-        assert!(!reset_apply.needs_restart);
-        assert!(!reset_apply.needs_next_scene);
+        assert_eq!(reset_apply.frame_layout, Some(FrameLayout::Stretch));
+        assert_eq!(reset_apply.msaa, Some(1));
+        assert_eq!(reset_apply.present_filter, Some(PresentFilter::Linear));
+        assert_eq!(reset_apply.texture_overrides, Some(false));
+        assert!(!reset_apply.needs_next_launch);
         assert_eq!(
             storage::load(&scratch.0, &path).unwrap(),
             RenderSettings::original()
@@ -1821,7 +1820,7 @@ mod tests {
         let mute = ui.toggle_audio_muted(&store);
         assert_eq!(mute.audio_muted, Some(true));
         assert!(mute.audio_mixer_changed());
-        assert!(!mute.needs_restart);
+        assert!(!mute.needs_next_launch);
         assert_eq!(ui.settings.preset, Preset::Original);
         let reloaded = storage::load(&scratch.0, &path).unwrap();
         assert!(reloaded.show_fps_overlay);
@@ -1832,15 +1831,15 @@ mod tests {
         ui.open();
         let cap = ui.cycle_row(SettingRow::FpsCap, 1, &store);
         assert_eq!(cap.fps_cap, Some(FpsCap::Cap60));
-        assert!(!cap.needs_restart);
+        assert!(!cap.needs_next_launch);
 
         let spd = ui.cycle_row(SettingRow::CameraSpeed, 1, &store);
         assert_eq!(spd.camera_speed, Some(125));
-        assert!(!spd.needs_restart);
+        assert!(!spd.needs_next_launch);
 
         let edge = ui.cycle_row(SettingRow::EdgeScroll, 1, &store);
         assert_eq!(edge.edge_scroll, Some(false));
-        assert!(!edge.needs_restart);
+        assert!(!edge.needs_next_launch);
 
         let music = ui.cycle_row(SettingRow::MusicVolume, -1, &store);
         assert_eq!(music.music_volume, Some(90));
@@ -1943,8 +1942,7 @@ mod tests {
         assert_eq!(SettingRow::TurboSpeed.display_value(&ui.settings), "On");
         assert_eq!(turbo_on.turbo_speed, Some(true));
         assert!(turbo_on.has_live_change());
-        assert!(!turbo_on.needs_restart);
-        assert!(!turbo_on.needs_next_scene);
+        assert!(!turbo_on.needs_next_launch);
         assert!(storage::load(&scratch.0, &path).unwrap().turbo_speed);
 
         // Toggle Modern Camera via keyboard confirmation in F10.
@@ -1954,8 +1952,7 @@ mod tests {
         assert_eq!(SettingRow::ModernCamera.display_value(&ui.settings), "On");
         assert_eq!(cam_on.modern_camera, Some(true));
         assert!(cam_on.has_live_change());
-        assert!(!cam_on.needs_restart);
-        assert!(!cam_on.needs_next_scene);
+        assert!(!cam_on.needs_next_launch);
         let reloaded = storage::load(&scratch.0, &path).unwrap();
         assert!(reloaded.turbo_speed);
         assert!(reloaded.modern_camera);
@@ -2057,7 +2054,7 @@ mod tests {
         );
         assert_eq!(on.smooth_animations, Some(true));
         assert!(on.has_live_change());
-        assert!(!on.needs_restart && !on.needs_next_scene);
+        assert!(!on.needs_next_launch);
         assert!(storage::load(&scratch.0, &path).unwrap().smooth_animations);
 
         // Keyboard confirm toggles it back off and persists.
@@ -2151,7 +2148,8 @@ mod tests {
                 SettingRow::FrameLayout.display_value(&ui.settings),
                 expected.1
             );
-            assert!(apply.needs_restart);
+            assert_eq!(apply.frame_layout, Some(expected.0));
+            assert!(!apply.needs_next_launch);
         }
         assert_eq!(
             storage::load(&scratch.0, &path).unwrap().frame_layout,
@@ -2333,7 +2331,8 @@ mod tests {
             Preset::Enhanced,
             "not a graphics choice"
         );
-        assert!(apply.needs_restart, "it applies from the next launch");
+        assert!(apply.needs_next_launch, "it applies from the next launch");
+        assert!(!apply.has_live_change());
         assert!(storage::load(&scratch.0, &path).unwrap().skip_splash);
 
         // Resetting the graphics preset keeps the start-up choice, and it can
@@ -2357,5 +2356,75 @@ mod tests {
         const {
             assert!(358. < RESET_ORIGINAL_BUTTON[1]);
         }
+    }
+
+    #[test]
+    fn all_display_controls_and_audio_rows_apply_live_except_skip_splash() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-ui-all-live");
+        let path = scratch.0.join("config.json");
+        let store = shared_store(&path);
+        let mut ui = EngineSettingsUi::new(RenderSettings::original(), RenderSettings::original());
+        ui.open();
+
+        for row in SettingRow::ALL {
+            match row {
+                SettingRow::Preset => assert_eq!(row.timing(), ApplyTiming::Preset),
+                SettingRow::SkipSplash => assert_eq!(row.timing(), ApplyTiming::NextLaunch),
+                _ => assert_eq!(row.timing(), ApplyTiming::Live, "{row:?} should be Live"),
+            }
+        }
+
+        // Window size, frame layout, MSAA, anisotropy, present filter, UI filter,
+        // draw distance, and texture overrides all emit live-apply payloads.
+        let win_size = ui.cycle_row(SettingRow::WindowSize, 1, &store);
+        assert!(win_size.window_size.is_some());
+        assert!(win_size.has_live_change());
+        assert!(!win_size.needs_next_launch);
+
+        let msaa = ui.cycle_row(SettingRow::Msaa, 1, &store);
+        assert_eq!(msaa.msaa, Some(2));
+        assert!(msaa.has_live_change());
+        assert!(!msaa.needs_next_launch);
+
+        let filter = ui.cycle_row(SettingRow::PresentFilter, 1, &store);
+        assert!(filter.present_filter.is_some());
+        assert!(filter.has_live_change());
+
+        let aniso = ui.cycle_row(SettingRow::Anisotropy, 1, &store);
+        assert_eq!(aniso.anisotropy, Some(2));
+        assert!(aniso.has_live_change());
+
+        let ui_filter = ui.cycle_row(SettingRow::UiFilter, 1, &store);
+        assert!(ui_filter.ui_filter.is_some());
+        assert!(ui_filter.has_live_change());
+
+        let dist = ui.cycle_row(SettingRow::DrawDistance, 1, &store);
+        assert!(dist.draw_distance_scale.is_some());
+        assert!(dist.has_live_change());
+
+        let overrides = ui.cycle_row(SettingRow::TextureOverrides, 1, &store);
+        assert_eq!(overrides.texture_overrides, Some(true));
+        assert!(overrides.has_live_change());
+
+        // Switching presets live emits every graphics field and never requests restart.
+        let enhanced = ui.apply_enhanced_preset(&store);
+        assert_eq!(enhanced.frame_layout, Some(FrameLayout::Widescreen));
+        assert_eq!(enhanced.msaa, Some(4));
+        assert_eq!(enhanced.anisotropy, Some(16));
+        assert_eq!(enhanced.present_filter, Some(PresentFilter::SharpBilinear));
+        assert_eq!(enhanced.ui_filter, Some(UiFilter::Mmpx2x));
+        assert_eq!(enhanced.texture_overrides, Some(false));
+        assert!(!enhanced.needs_next_launch);
+        assert!(!ui.needs_next_launch());
+
+        // Resetting back to Original also emits every Original value live.
+        let original = ui.reset_to_original(&store);
+        assert_eq!(original.frame_layout, Some(FrameLayout::Stretch));
+        assert_eq!(original.msaa, Some(1));
+        assert_eq!(original.anisotropy, Some(1));
+        assert_eq!(original.present_filter, Some(PresentFilter::Linear));
+        assert_eq!(original.ui_filter, Some(UiFilter::Original));
+        assert_eq!(original.texture_overrides, Some(false));
+        assert!(!original.needs_next_launch);
     }
 }

@@ -35,6 +35,7 @@ pub enum Click {
 struct Look {
     hovered: bool,
     pressed: bool,
+    settings_generation: u64,
 }
 
 #[derive(Default)]
@@ -85,10 +86,11 @@ impl EngineSettingsButton {
         self.pressed = false;
     }
 
-    fn look(&self, available: bool) -> Look {
+    fn look(&self, available: bool, settings_generation: u64) -> Look {
         Look {
             hovered: self.hovered(available),
             pressed: self.pressed && self.over(),
+            settings_generation,
         }
     }
 
@@ -135,7 +137,7 @@ impl EngineSettingsButton {
             self.prepared = None;
             return Ok(());
         }
-        let look = self.look(true);
+        let look = self.look(true, renderer.settings_generation());
         if self.prepared.as_ref().is_none_or(|(old, _)| *old != look) {
             let surfaces =
                 Self::build_surfaces(&assets.overlay_fonts(), look.hovered, look.pressed)?;

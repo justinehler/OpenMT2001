@@ -1547,12 +1547,50 @@ pub fn without_debug_utils_for_tests(descriptor: &mut wgpu::InstanceDescriptor) 
     }
 }
 
+struct PipelineLayouts {
+    shader: wgpu::ShaderModule,
+    single_tex: wgpu::PipelineLayout,
+    static_lit: wgpu::PipelineLayout,
+    facade: wgpu::PipelineLayout,
+    water_multi: wgpu::PipelineLayout,
+    scaled_star: wgpu::PipelineLayout,
+}
+
+struct SurfacePipelines {
+    pipeline: wgpu::RenderPipeline,
+    overlay_pipeline: wgpu::RenderPipeline,
+    ui_depth_pipeline: wgpu::RenderPipeline,
+    single_sample_ui: Option<[wgpu::RenderPipeline; 2]>,
+    static_pipeline: wgpu::RenderPipeline,
+    static_cutout_pipeline: wgpu::RenderPipeline,
+    sky_pipeline: wgpu::RenderPipeline,
+    star_pipeline: wgpu::RenderPipeline,
+    result_particle_pipeline: wgpu::RenderPipeline,
+    result_firework_pipeline: wgpu::RenderPipeline,
+    halo_pipeline: wgpu::RenderPipeline,
+    light_pool_volume_pipeline: wgpu::RenderPipeline,
+    light_pool_glow_pipeline: wgpu::RenderPipeline,
+    chimney_smoke_pipeline: wgpu::RenderPipeline,
+    tree_foliage_pipeline: wgpu::RenderPipeline,
+    celestial_pipeline: wgpu::RenderPipeline,
+    cloud_pipeline: wgpu::RenderPipeline,
+    static_opaque_pipeline: wgpu::RenderPipeline,
+    facade_pipeline: wgpu::RenderPipeline,
+    facade_opaque_pipeline: wgpu::RenderPipeline,
+    landlord_medallion_pipeline: wgpu::RenderPipeline,
+    water_pipeline: wgpu::RenderPipeline,
+    water_fallback_pipeline: wgpu::RenderPipeline,
+    water_first_pipeline: wgpu::RenderPipeline,
+    water_quality_pipeline: wgpu::RenderPipeline,
+}
+
 pub struct Renderer {
     pub submission_profile: Option<SubmissionProfile>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter_name: String,
     sample_count: u32,
+    pipeline_layouts: PipelineLayouts,
     pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
     ui_depth_pipeline: wgpu::RenderPipeline,
@@ -1638,6 +1676,343 @@ struct PendingBatch {
     encode: std::time::Duration,
 }
 const CAMERA_SLOT_BYTES: u64 = 96;
+
+fn build_surface_pipelines(
+    device: &wgpu::Device,
+    layouts: &PipelineLayouts,
+    use_scaled_stars: bool,
+    sample_count: u32,
+) -> SurfacePipelines {
+    let make_pipeline = |mode: SurfaceMode, sample_count| {
+        let scaled_stars = mode == SurfaceMode::Stars && use_scaled_stars;
+        let water = matches!(
+            mode,
+            SurfaceMode::WaterBase
+                | SurfaceMode::WaterFallback
+                | SurfaceMode::WaterFirst
+                | SurfaceMode::WaterQuality
+        );
+        use crate::water::multitexture::{Material, Pass};
+        let water_material = match mode {
+            SurfaceMode::WaterFirst => Some(Material::original(Pass::First)),
+            SurfaceMode::WaterQuality => Some(Material::original(Pass::Quality)),
+            _ => None,
+        };
+        let static_lit = matches!(
+            mode,
+            SurfaceMode::Sky
+                | SurfaceMode::Celestial
+                | SurfaceMode::StaticLit
+                | SurfaceMode::StaticCutout
+                | SurfaceMode::StaticOpaque
+                | SurfaceMode::FacadeOpaque
+                | SurfaceMode::FacadeBlend
+                | SurfaceMode::LandlordMedallion
+        );
+        let blend = if let Some(material) = water_material {
+            let factor = |offset| match material.field(offset).unwrap() {
+                1 => wgpu::BlendFactor::Zero,
+                2 => wgpu::BlendFactor::One,
+                4 => wgpu::BlendFactor::Src,
+                _ => unreachable!("original water blend selector"),
+            };
+            let component = wgpu::BlendComponent {
+                src_factor: factor(0x3c),
+                dst_factor: factor(0x40),
+                operation: wgpu::BlendOperation::Add,
+            };
+            Some(wgpu::BlendState {
+                color: component,
+                alpha: component,
+            })
+        } else if matches!(
+            mode,
+            SurfaceMode::Diagnostic
+                | SurfaceMode::StaticOpaque
+                | SurfaceMode::FacadeOpaque
+                | SurfaceMode::StaticCutout
+                | SurfaceMode::FacadeBlend
+        ) {
+            None
+        } else {
+            let component = wgpu::BlendComponent {
+                src_factor: if mode == SurfaceMode::LightPoolVolume {
+                    wgpu::BlendFactor::Dst
+                } else if matches!(mode, SurfaceMode::Clouds | SurfaceMode::TreeFoliage) {
+                    wgpu::BlendFactor::One
+                } else if mode != SurfaceMode::WaterFallback {
+                    wgpu::BlendFactor::SrcAlpha
+                } else {
+                    wgpu::BlendFactor::Zero
+                },
+                dst_factor: if mode == SurfaceMode::LightPoolVolume {
+                    wgpu::BlendFactor::SrcAlpha
+                } else if mode == SurfaceMode::TreeFoliage {
+                    wgpu::BlendFactor::Zero
+                } else if matches!(
+                    mode,
+                    SurfaceMode::Clouds
+                        | SurfaceMode::ResultFireworks
+                        | SurfaceMode::LightHalos
+                        | SurfaceMode::LightPoolGlow
+                ) {
+                    wgpu::BlendFactor::One
+                } else if mode != SurfaceMode::WaterFallback {
+                    wgpu::BlendFactor::OneMinusSrcAlpha
+                } else {
+                    wgpu::BlendFactor::Src
+                },
+                operation: wgpu::BlendOperation::Add,
+            };
+            Some(wgpu::BlendState {
+                color: component,
+                alpha: component,
+            })
+        };
+        const STATIC_ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
+            0 => Float32x3,
+            2 => Float32x2,
+            4 => Float32x2,
+            5 => Float32
+        ];
+        const LIT_STATIC_ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
+            0 => Float32x3,
+            2 => Float32x2,
+            4 => Float32x2,
+            5 => Float32,
+            6 => Uint32
+        ];
+        let uses_light_table = mode_supports_light_table(mode);
+        let layout = if matches!(mode, SurfaceMode::FacadeBlend | SurfaceMode::FacadeOpaque) {
+            &layouts.facade
+        } else if uses_light_table {
+            &layouts.static_lit
+        } else if matches!(
+            mode,
+            SurfaceMode::Clouds | SurfaceMode::WaterFirst | SurfaceMode::WaterQuality
+        ) {
+            &layouts.water_multi
+        } else if scaled_stars {
+            &layouts.scaled_star
+        } else {
+            &layouts.single_tex
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("scene surfaces"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: &layouts.shader,
+                entry_point: Some(if scaled_stars {
+                    "star_vertex"
+                } else if uses_light_table {
+                    "lit_vertex_main"
+                } else {
+                    "vertex_main"
+                }),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    // Only single-sample attachments, as in the original: the
+                    // offset puts pixel-aligned edges on pixel centers, so
+                    // multisampling would blend every UI and screen edge.
+                    constants: if sample_count == 1
+                        && matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
+                    {
+                        &[("d3d_pixel_centers", 1.)]
+                    } else {
+                        &[]
+                    },
+                    ..Default::default()
+                },
+                // Two streams: geometry (plus light key) that only moves
+                // with the scene, and direct colours for unkeyed vertices.
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: STATIC_STRIDE,
+                        step_mode: if scaled_stars {
+                            wgpu::VertexStepMode::Instance
+                        } else {
+                            wgpu::VertexStepMode::Vertex
+                        },
+                        attributes: if uses_light_table {
+                            LIT_STATIC_ATTRS
+                        } else {
+                            STATIC_ATTRS
+                        },
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: COLOUR_STRIDE,
+                        step_mode: if scaled_stars {
+                            wgpu::VertexStepMode::Instance
+                        } else {
+                            wgpu::VertexStepMode::Vertex
+                        },
+                        attributes: &[
+                            wgpu::VertexAttribute {
+                                format: wgpu::VertexFormat::Float32x3,
+                                offset: 0,
+                                shader_location: 1,
+                            },
+                            wgpu::VertexAttribute {
+                                format: wgpu::VertexFormat::Float32x3,
+                                offset: 12,
+                                shader_location: 3,
+                            },
+                        ],
+                    }),
+                ],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: if mode == SurfaceMode::Stars && !scaled_stars {
+                    wgpu::PrimitiveTopology::PointList
+                } else {
+                    wgpu::PrimitiveTopology::TriangleList
+                },
+                // D3D CULL_CW discards clockwise screen triangles.
+                cull_mode: (static_lit
+                    || matches!(
+                        mode,
+                        SurfaceMode::LightPoolVolume | SurfaceMode::LightPoolGlow
+                    ))
+                .then_some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(!matches!(
+                    mode,
+                    SurfaceMode::WaterBase
+                        | SurfaceMode::Sky
+                        | SurfaceMode::Clouds
+                        | SurfaceMode::Stars
+                        | SurfaceMode::ResultParticles
+                        | SurfaceMode::ResultFireworks
+                        | SurfaceMode::LightHalos
+                        | SurfaceMode::LightPoolVolume
+                        | SurfaceMode::LightPoolGlow
+                        | SurfaceMode::ChimneySmoke
+                        | SurfaceMode::Celestial
+                        | SurfaceMode::Overlay
+                        | SurfaceMode::LandlordMedallion
+                )),
+                depth_compare: Some(
+                    if water
+                        || matches!(
+                            mode,
+                            SurfaceMode::Clouds
+                                | SurfaceMode::Stars
+                                | SurfaceMode::Celestial
+                                | SurfaceMode::Overlay
+                        )
+                    {
+                        wgpu::CompareFunction::Always
+                    } else if static_lit
+                        || matches!(
+                            mode,
+                            SurfaceMode::UiDepth
+                                | SurfaceMode::TreeFoliage
+                                | SurfaceMode::ResultFireworks
+                                | SurfaceMode::LightHalos
+                                | SurfaceMode::LightPoolVolume
+                                | SurfaceMode::LightPoolGlow
+                                | SurfaceMode::ChimneySmoke
+                        )
+                    {
+                        wgpu::CompareFunction::LessEqual
+                    } else {
+                        wgpu::CompareFunction::Less
+                    },
+                ),
+                stencil: Default::default(),
+                bias: if mode == SurfaceMode::LandlordMedallion {
+                    wgpu::DepthBiasState {
+                        constant: -4,
+                        slope_scale: -2.,
+                        clamp: 0.,
+                    }
+                } else {
+                    Default::default()
+                },
+            }),
+            multisample: wgpu::MultisampleState {
+                count: sample_count,
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &layouts.shader,
+                entry_point: Some(match mode {
+                    SurfaceMode::WaterBase => "water_fragment",
+                    SurfaceMode::WaterFallback => "water_fallback_fragment",
+                    SurfaceMode::WaterFirst | SurfaceMode::WaterQuality => {
+                        "water_multitexture_fragment"
+                    }
+                    SurfaceMode::Diagnostic => "fragment_main",
+                    SurfaceMode::Sky
+                    | SurfaceMode::Celestial
+                    | SurfaceMode::StaticLit
+                    | SurfaceMode::StaticOpaque
+                    | SurfaceMode::FacadeOpaque
+                    | SurfaceMode::LandlordMedallion => "static_fragment",
+                    SurfaceMode::StaticCutout => "cutout_fragment",
+                    SurfaceMode::TreeFoliage => "tree_fragment",
+                    SurfaceMode::ChimneySmoke => "smoke_fragment",
+                    SurfaceMode::FacadeBlend => "facade_fragment",
+                    SurfaceMode::Clouds => "cloud_fragment",
+                    SurfaceMode::Stars
+                    | SurfaceMode::Overlay
+                    | SurfaceMode::UiDepth
+                    | SurfaceMode::ResultParticles
+                    | SurfaceMode::ResultFireworks => "star_fragment",
+                    SurfaceMode::LightPoolVolume => "light_pool_volume_fragment",
+                    SurfaceMode::LightHalos | SurfaceMode::LightPoolGlow => {
+                        "light_pool_glow_fragment"
+                    }
+                }),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: diffuse_fragment_constants(mode),
+                    ..Default::default()
+                },
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR_FORMAT,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    SurfacePipelines {
+        overlay_pipeline: make_pipeline(SurfaceMode::Overlay, sample_count),
+        ui_depth_pipeline: make_pipeline(SurfaceMode::UiDepth, sample_count),
+        single_sample_ui: (sample_count > 1).then(|| {
+            [
+                make_pipeline(SurfaceMode::Overlay, 1),
+                make_pipeline(SurfaceMode::UiDepth, 1),
+            ]
+        }),
+        pipeline: make_pipeline(SurfaceMode::Diagnostic, sample_count),
+        water_pipeline: make_pipeline(SurfaceMode::WaterBase, sample_count),
+        water_fallback_pipeline: make_pipeline(SurfaceMode::WaterFallback, sample_count),
+        water_first_pipeline: make_pipeline(SurfaceMode::WaterFirst, sample_count),
+        water_quality_pipeline: make_pipeline(SurfaceMode::WaterQuality, sample_count),
+        static_pipeline: make_pipeline(SurfaceMode::StaticLit, sample_count),
+        static_cutout_pipeline: make_pipeline(SurfaceMode::StaticCutout, sample_count),
+        sky_pipeline: make_pipeline(SurfaceMode::Sky, sample_count),
+        star_pipeline: make_pipeline(SurfaceMode::Stars, sample_count),
+        result_particle_pipeline: make_pipeline(SurfaceMode::ResultParticles, sample_count),
+        result_firework_pipeline: make_pipeline(SurfaceMode::ResultFireworks, sample_count),
+        halo_pipeline: make_pipeline(SurfaceMode::LightHalos, sample_count),
+        light_pool_volume_pipeline: make_pipeline(SurfaceMode::LightPoolVolume, sample_count),
+        light_pool_glow_pipeline: make_pipeline(SurfaceMode::LightPoolGlow, sample_count),
+        chimney_smoke_pipeline: make_pipeline(SurfaceMode::ChimneySmoke, sample_count),
+        tree_foliage_pipeline: make_pipeline(SurfaceMode::TreeFoliage, sample_count),
+        celestial_pipeline: make_pipeline(SurfaceMode::Celestial, sample_count),
+        cloud_pipeline: make_pipeline(SurfaceMode::Clouds, sample_count),
+        static_opaque_pipeline: make_pipeline(SurfaceMode::StaticOpaque, sample_count),
+        facade_pipeline: make_pipeline(SurfaceMode::FacadeBlend, sample_count),
+        facade_opaque_pipeline: make_pipeline(SurfaceMode::FacadeOpaque, sample_count),
+        landlord_medallion_pipeline: make_pipeline(SurfaceMode::LandlordMedallion, sample_count),
+    }
+}
 
 impl Renderer {
     /// Monotonic counter incremented whenever settings that affect prepared
@@ -1745,12 +2120,9 @@ impl Renderer {
             label: Some("diagnostic surfaces"),
             source: wgpu::ShaderSource::Wgsl(include_str!("surface.wgsl").into()),
         });
-        // Prepared UI bindings must work with both sample counts. Automatic
-        // layouts are pipeline-exclusive, so MSAA variants share an explicit
-        // layout. Original keeps its existing automatic pipeline descriptors.
-        let ui_layout = (sample_count > 1).then(|| {
-            let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("shared UI bindings"),
+        let single_tex_bindings =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("shared single-texture surface bindings"),
                 entries: &[
                     wgpu::BindGroupLayoutEntry {
                         binding: 0,
@@ -1780,11 +2152,10 @@ impl Renderer {
                     },
                 ],
             });
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("shared UI pipeline layout"),
-                bind_group_layouts: &[Some(&bindings)],
-                immediate_size: 0,
-            })
+        let single_tex_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shared single-texture pipeline layout"),
+            bind_group_layouts: &[Some(&single_tex_bindings)],
+            immediate_size: 0,
         });
         let light_table_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1814,48 +2185,16 @@ impl Renderer {
                 resource: empty_light_table_buffer.as_entire_binding(),
             }],
         });
-        let static_lit_bindings =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("shared static lit bindings"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: std::num::NonZeroU64::new(96),
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
         let static_lit_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shared static lit pipeline layout"),
-            bind_group_layouts: &[Some(&static_lit_bindings), Some(&light_table_layout)],
+            bind_group_layouts: &[Some(&single_tex_bindings), Some(&light_table_layout)],
             immediate_size: 0,
         });
-        // Retained facades can switch their fragment operation without
-        // rebuilding bindings. Automatic layouts are pipeline-exclusive, so
-        // both routes use this exact layout, including the dormant image.
-        let facade_bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("shared facade bindings"),
+        // Retained facades and multi-texture water share this explicit 4-binding
+        // group-0 layout so pipelines can be rebuilt across MSAA changes without
+        // invalidating any existing PreparedScene bind groups.
+        let dual_tex_bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shared dual-texture surface bindings"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -1897,331 +2236,75 @@ impl Renderer {
         });
         let facade_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shared facade pipeline layout"),
-            bind_group_layouts: &[Some(&facade_bindings), Some(&light_table_layout)],
+            bind_group_layouts: &[Some(&dual_tex_bindings), Some(&light_table_layout)],
             immediate_size: 0,
         });
-        let make_pipeline = |mode: SurfaceMode, sample_count| {
-            let scaled_stars = mode == SurfaceMode::Stars && logical_size.is_some();
-            let water = matches!(
-                mode,
-                SurfaceMode::WaterBase
-                    | SurfaceMode::WaterFallback
-                    | SurfaceMode::WaterFirst
-                    | SurfaceMode::WaterQuality
-            );
-            use crate::water::multitexture::{Material, Pass};
-            let water_material = match mode {
-                SurfaceMode::WaterFirst => Some(Material::original(Pass::First)),
-                SurfaceMode::WaterQuality => Some(Material::original(Pass::Quality)),
-                _ => None,
-            };
-            let static_lit = matches!(
-                mode,
-                SurfaceMode::Sky
-                    | SurfaceMode::Celestial
-                    | SurfaceMode::StaticLit
-                    | SurfaceMode::StaticCutout
-                    | SurfaceMode::StaticOpaque
-                    | SurfaceMode::FacadeOpaque
-                    | SurfaceMode::FacadeBlend
-                    | SurfaceMode::LandlordMedallion
-            );
-            let blend = if let Some(material) = water_material {
-                let factor = |offset| match material.field(offset).unwrap() {
-                    1 => wgpu::BlendFactor::Zero,
-                    2 => wgpu::BlendFactor::One,
-                    4 => wgpu::BlendFactor::Src,
-                    _ => unreachable!("original water blend selector"),
-                };
-                let component = wgpu::BlendComponent {
-                    src_factor: factor(0x3c),
-                    dst_factor: factor(0x40),
-                    operation: wgpu::BlendOperation::Add,
-                };
-                Some(wgpu::BlendState {
-                    color: component,
-                    alpha: component,
-                })
-            } else if matches!(
-                mode,
-                SurfaceMode::Diagnostic
-                    | SurfaceMode::StaticOpaque
-                    | SurfaceMode::FacadeOpaque
-                    | SurfaceMode::StaticCutout
-                    | SurfaceMode::FacadeBlend
-            ) {
-                None
-            } else {
-                let component = wgpu::BlendComponent {
-                    src_factor: if mode == SurfaceMode::LightPoolVolume {
-                        wgpu::BlendFactor::Dst
-                    } else if matches!(mode, SurfaceMode::Clouds | SurfaceMode::TreeFoliage) {
-                        wgpu::BlendFactor::One
-                    } else if mode != SurfaceMode::WaterFallback {
-                        wgpu::BlendFactor::SrcAlpha
-                    } else {
-                        wgpu::BlendFactor::Zero
-                    },
-                    dst_factor: if mode == SurfaceMode::LightPoolVolume {
-                        wgpu::BlendFactor::SrcAlpha
-                    } else if mode == SurfaceMode::TreeFoliage {
-                        wgpu::BlendFactor::Zero
-                    } else if matches!(
-                        mode,
-                        SurfaceMode::Clouds
-                            | SurfaceMode::ResultFireworks
-                            | SurfaceMode::LightHalos
-                            | SurfaceMode::LightPoolGlow
-                    ) {
-                        wgpu::BlendFactor::One
-                    } else if mode != SurfaceMode::WaterFallback {
-                        wgpu::BlendFactor::OneMinusSrcAlpha
-                    } else {
-                        wgpu::BlendFactor::Src
-                    },
-                    operation: wgpu::BlendOperation::Add,
-                };
-                Some(wgpu::BlendState {
-                    color: component,
-                    alpha: component,
-                })
-            };
-            const STATIC_ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
-                0 => Float32x3,
-                2 => Float32x2,
-                4 => Float32x2,
-                5 => Float32
-            ];
-            const LIT_STATIC_ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
-                0 => Float32x3,
-                2 => Float32x2,
-                4 => Float32x2,
-                5 => Float32,
-                6 => Uint32
-            ];
-            let uses_light_table = mode_supports_light_table(mode);
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("scene surfaces"),
-                layout: if matches!(mode, SurfaceMode::FacadeBlend | SurfaceMode::FacadeOpaque) {
-                    Some(&facade_layout)
-                } else if uses_light_table {
-                    Some(&static_lit_layout)
-                } else if matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth) {
-                    ui_layout.as_ref()
-                } else {
-                    None
-                },
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(if scaled_stars {
-                        "star_vertex"
-                    } else if uses_light_table {
-                        "lit_vertex_main"
-                    } else {
-                        "vertex_main"
-                    }),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        // Only single-sample attachments, as in the original: the
-                        // offset puts pixel-aligned edges on pixel centers, so
-                        // multisampling would blend every UI and screen edge.
-                        constants: if sample_count == 1
-                            && matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
-                        {
-                            &[("d3d_pixel_centers", 1.)]
-                        } else {
-                            &[]
-                        },
-                        ..Default::default()
-                    },
-                    // Two streams: geometry (plus light key) that only moves
-                    // with the scene, and direct colours for unkeyed vertices.
-                    buffers: &[
-                        Some(wgpu::VertexBufferLayout {
-                            array_stride: STATIC_STRIDE,
-                            step_mode: if scaled_stars {
-                                wgpu::VertexStepMode::Instance
-                            } else {
-                                wgpu::VertexStepMode::Vertex
-                            },
-                            attributes: if uses_light_table {
-                                LIT_STATIC_ATTRS
-                            } else {
-                                STATIC_ATTRS
-                            },
-                        }),
-                        Some(wgpu::VertexBufferLayout {
-                            array_stride: COLOUR_STRIDE,
-                            step_mode: if scaled_stars {
-                                wgpu::VertexStepMode::Instance
-                            } else {
-                                wgpu::VertexStepMode::Vertex
-                            },
-                            attributes: &[
-                                wgpu::VertexAttribute {
-                                    format: wgpu::VertexFormat::Float32x3,
-                                    offset: 0,
-                                    shader_location: 1,
-                                },
-                                wgpu::VertexAttribute {
-                                    format: wgpu::VertexFormat::Float32x3,
-                                    offset: 12,
-                                    shader_location: 3,
-                                },
-                            ],
-                        }),
-                    ],
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: if mode == SurfaceMode::Stars && !scaled_stars {
-                        wgpu::PrimitiveTopology::PointList
-                    } else {
-                        wgpu::PrimitiveTopology::TriangleList
-                    },
-                    // D3D CULL_CW discards clockwise screen triangles.
-                    cull_mode: (static_lit
-                        || matches!(
-                            mode,
-                            SurfaceMode::LightPoolVolume | SurfaceMode::LightPoolGlow
-                        ))
-                    .then_some(wgpu::Face::Back),
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(!matches!(
-                        mode,
-                        SurfaceMode::WaterBase
-                            | SurfaceMode::Sky
-                            | SurfaceMode::Clouds
-                            | SurfaceMode::Stars
-                            | SurfaceMode::ResultParticles
-                            | SurfaceMode::ResultFireworks
-                            | SurfaceMode::LightHalos
-                            | SurfaceMode::LightPoolVolume
-                            | SurfaceMode::LightPoolGlow
-                            | SurfaceMode::ChimneySmoke
-                            | SurfaceMode::Celestial
-                            | SurfaceMode::Overlay
-                            | SurfaceMode::LandlordMedallion
-                    )),
-                    depth_compare: Some(
-                        if water
-                            || matches!(
-                                mode,
-                                SurfaceMode::Clouds
-                                    | SurfaceMode::Stars
-                                    | SurfaceMode::Celestial
-                                    | SurfaceMode::Overlay
-                            )
-                        {
-                            wgpu::CompareFunction::Always
-                        } else if static_lit
-                            || matches!(
-                                mode,
-                                SurfaceMode::UiDepth
-                                    | SurfaceMode::TreeFoliage
-                                    | SurfaceMode::ResultFireworks
-                                    | SurfaceMode::LightHalos
-                                    | SurfaceMode::LightPoolVolume
-                                    | SurfaceMode::LightPoolGlow
-                                    | SurfaceMode::ChimneySmoke
-                            )
-                        {
-                            wgpu::CompareFunction::LessEqual
-                        } else {
-                            wgpu::CompareFunction::Less
-                        },
-                    ),
-                    stencil: Default::default(),
-                    bias: if mode == SurfaceMode::LandlordMedallion {
-                        wgpu::DepthBiasState {
-                            constant: -4,
-                            slope_scale: -2.,
-                            clamp: 0.,
-                        }
-                    } else {
-                        Default::default()
-                    },
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: sample_count,
-                    ..Default::default()
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(match mode {
-                        SurfaceMode::WaterBase => "water_fragment",
-                        SurfaceMode::WaterFallback => "water_fallback_fragment",
-                        SurfaceMode::WaterFirst | SurfaceMode::WaterQuality => {
-                            "water_multitexture_fragment"
-                        }
-                        SurfaceMode::Diagnostic => "fragment_main",
-                        SurfaceMode::Sky
-                        | SurfaceMode::Celestial
-                        | SurfaceMode::StaticLit
-                        | SurfaceMode::StaticOpaque
-                        | SurfaceMode::FacadeOpaque
-                        | SurfaceMode::LandlordMedallion => "static_fragment",
-                        SurfaceMode::StaticCutout => "cutout_fragment",
-                        SurfaceMode::TreeFoliage => "tree_fragment",
-                        SurfaceMode::ChimneySmoke => "smoke_fragment",
-                        SurfaceMode::FacadeBlend => "facade_fragment",
-                        SurfaceMode::Clouds => "cloud_fragment",
-                        SurfaceMode::Stars
-                        | SurfaceMode::Overlay
-                        | SurfaceMode::UiDepth
-                        | SurfaceMode::ResultParticles
-                        | SurfaceMode::ResultFireworks => "star_fragment",
-                        SurfaceMode::LightPoolVolume => "light_pool_volume_fragment",
-                        SurfaceMode::LightHalos | SurfaceMode::LightPoolGlow => {
-                            "light_pool_glow_fragment"
-                        }
-                    }),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: diffuse_fragment_constants(mode),
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: COLOR_FORMAT,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let overlay_pipeline = make_pipeline(SurfaceMode::Overlay, sample_count);
-        let ui_depth_pipeline = make_pipeline(SurfaceMode::UiDepth, sample_count);
-        let single_sample_ui = (sample_count > 1).then(|| {
-            [
-                make_pipeline(SurfaceMode::Overlay, 1),
-                make_pipeline(SurfaceMode::UiDepth, 1),
-            ]
+        let water_multi_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shared multitexture water pipeline layout"),
+            bind_group_layouts: &[Some(&dual_tex_bindings)],
+            immediate_size: 0,
         });
-        let pipeline = make_pipeline(SurfaceMode::Diagnostic, sample_count);
-        let water_pipeline = make_pipeline(SurfaceMode::WaterBase, sample_count);
-        let water_fallback_pipeline = make_pipeline(SurfaceMode::WaterFallback, sample_count);
-        let water_first_pipeline = make_pipeline(SurfaceMode::WaterFirst, sample_count);
-        let water_quality_pipeline = make_pipeline(SurfaceMode::WaterQuality, sample_count);
-        let static_pipeline = make_pipeline(SurfaceMode::StaticLit, sample_count);
-        let static_cutout_pipeline = make_pipeline(SurfaceMode::StaticCutout, sample_count);
-        let sky_pipeline = make_pipeline(SurfaceMode::Sky, sample_count);
-        let star_pipeline = make_pipeline(SurfaceMode::Stars, sample_count);
-        let result_particle_pipeline = make_pipeline(SurfaceMode::ResultParticles, sample_count);
-        let result_firework_pipeline = make_pipeline(SurfaceMode::ResultFireworks, sample_count);
-        let halo_pipeline = make_pipeline(SurfaceMode::LightHalos, sample_count);
-        let light_pool_volume_pipeline = make_pipeline(SurfaceMode::LightPoolVolume, sample_count);
-        let light_pool_glow_pipeline = make_pipeline(SurfaceMode::LightPoolGlow, sample_count);
-        let chimney_smoke_pipeline = make_pipeline(SurfaceMode::ChimneySmoke, sample_count);
-        let tree_foliage_pipeline = make_pipeline(SurfaceMode::TreeFoliage, sample_count);
-        let celestial_pipeline = make_pipeline(SurfaceMode::Celestial, sample_count);
-        let cloud_pipeline = make_pipeline(SurfaceMode::Clouds, sample_count);
-        let static_opaque_pipeline = make_pipeline(SurfaceMode::StaticOpaque, sample_count);
-        let facade_pipeline = make_pipeline(SurfaceMode::FacadeBlend, sample_count);
-        let facade_opaque_pipeline = make_pipeline(SurfaceMode::FacadeOpaque, sample_count);
-        let landlord_medallion_pipeline =
-            make_pipeline(SurfaceMode::LandlordMedallion, sample_count);
+        let scaled_star_bindings =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("shared scaled-star surface bindings"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: std::num::NonZeroU64::new(96),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: std::num::NonZeroU64::new(8),
+                        },
+                        count: None,
+                    },
+                ],
+            });
+        let scaled_star_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shared scaled-star pipeline layout"),
+            bind_group_layouts: &[Some(&scaled_star_bindings)],
+            immediate_size: 0,
+        });
+        let pipeline_layouts = PipelineLayouts {
+            shader,
+            single_tex: single_tex_layout,
+            static_lit: static_lit_layout,
+            facade: facade_layout,
+            water_multi: water_multi_layout,
+            scaled_star: scaled_star_layout,
+        };
+        let pipelines = build_surface_pipelines(
+            &device,
+            &pipeline_layouts,
+            logical_size.is_some(),
+            sample_count,
+        );
         let surface_sampler = device.create_sampler(&surface_sampler_descriptor(1));
         Self {
             submission_profile: None,
@@ -2252,11 +2335,12 @@ impl Renderer {
             last_batch_render_passes: Cell::new(0),
             #[cfg(any(test, feature = "capture"))]
             bypass_texture_cache: std::cell::Cell::new(false),
-            overlay_pipeline,
-            ui_depth_pipeline,
-            single_sample_ui,
-            sky_pipeline,
-            star_pipeline,
+            pipeline_layouts,
+            overlay_pipeline: pipelines.overlay_pipeline,
+            ui_depth_pipeline: pipelines.ui_depth_pipeline,
+            single_sample_ui: pipelines.single_sample_ui,
+            sky_pipeline: pipelines.sky_pipeline,
+            star_pipeline: pipelines.star_pipeline,
             star_size: logical_size.map(|size| {
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("scaled star half extents"),
@@ -2268,33 +2352,76 @@ impl Renderer {
                         | wgpu::BufferUsages::COPY_SRC,
                 })
             }),
-            result_particle_pipeline,
-            result_firework_pipeline,
-            halo_pipeline,
-            light_pool_volume_pipeline,
-            light_pool_glow_pipeline,
-            chimney_smoke_pipeline,
-            tree_foliage_pipeline,
-            celestial_pipeline,
-            cloud_pipeline,
-            static_pipeline,
-            static_cutout_pipeline,
-            static_opaque_pipeline,
-            facade_pipeline,
-            facade_opaque_pipeline,
-            landlord_medallion_pipeline,
-            water_fallback_pipeline,
-            water_first_pipeline,
-            water_quality_pipeline,
-            water_pipeline,
+            result_particle_pipeline: pipelines.result_particle_pipeline,
+            result_firework_pipeline: pipelines.result_firework_pipeline,
+            halo_pipeline: pipelines.halo_pipeline,
+            light_pool_volume_pipeline: pipelines.light_pool_volume_pipeline,
+            light_pool_glow_pipeline: pipelines.light_pool_glow_pipeline,
+            chimney_smoke_pipeline: pipelines.chimney_smoke_pipeline,
+            tree_foliage_pipeline: pipelines.tree_foliage_pipeline,
+            celestial_pipeline: pipelines.celestial_pipeline,
+            cloud_pipeline: pipelines.cloud_pipeline,
+            static_pipeline: pipelines.static_pipeline,
+            static_cutout_pipeline: pipelines.static_cutout_pipeline,
+            static_opaque_pipeline: pipelines.static_opaque_pipeline,
+            facade_pipeline: pipelines.facade_pipeline,
+            facade_opaque_pipeline: pipelines.facade_opaque_pipeline,
+            landlord_medallion_pipeline: pipelines.landlord_medallion_pipeline,
+            water_fallback_pipeline: pipelines.water_fallback_pipeline,
+            water_first_pipeline: pipelines.water_first_pipeline,
+            water_quality_pipeline: pipelines.water_quality_pipeline,
+            water_pipeline: pipelines.water_pipeline,
             light_table_layout,
             empty_light_table,
             device,
             queue,
-            pipeline,
+            pipeline: pipelines.pipeline,
             adapter_name,
             sample_count,
         }
+    }
+
+    /// Rebuild all sample-count-dependent pipelines in place so MSAA can switch
+    /// live without recreating the device or invalidating prepared bind groups.
+    pub fn set_sample_count(&mut self, sample_count: u32) {
+        let sample_count = sample_count.max(1);
+        if self.sample_count == sample_count {
+            return;
+        }
+        self.flush_batch();
+        let pipelines = build_surface_pipelines(
+            &self.device,
+            &self.pipeline_layouts,
+            self.star_size.is_some(),
+            sample_count,
+        );
+        self.pipeline = pipelines.pipeline;
+        self.overlay_pipeline = pipelines.overlay_pipeline;
+        self.ui_depth_pipeline = pipelines.ui_depth_pipeline;
+        self.single_sample_ui = pipelines.single_sample_ui;
+        self.static_pipeline = pipelines.static_pipeline;
+        self.static_cutout_pipeline = pipelines.static_cutout_pipeline;
+        self.sky_pipeline = pipelines.sky_pipeline;
+        self.star_pipeline = pipelines.star_pipeline;
+        self.result_particle_pipeline = pipelines.result_particle_pipeline;
+        self.result_firework_pipeline = pipelines.result_firework_pipeline;
+        self.halo_pipeline = pipelines.halo_pipeline;
+        self.light_pool_volume_pipeline = pipelines.light_pool_volume_pipeline;
+        self.light_pool_glow_pipeline = pipelines.light_pool_glow_pipeline;
+        self.chimney_smoke_pipeline = pipelines.chimney_smoke_pipeline;
+        self.tree_foliage_pipeline = pipelines.tree_foliage_pipeline;
+        self.celestial_pipeline = pipelines.celestial_pipeline;
+        self.cloud_pipeline = pipelines.cloud_pipeline;
+        self.static_opaque_pipeline = pipelines.static_opaque_pipeline;
+        self.facade_pipeline = pipelines.facade_pipeline;
+        self.facade_opaque_pipeline = pipelines.facade_opaque_pipeline;
+        self.landlord_medallion_pipeline = pipelines.landlord_medallion_pipeline;
+        self.water_pipeline = pipelines.water_pipeline;
+        self.water_fallback_pipeline = pipelines.water_fallback_pipeline;
+        self.water_first_pipeline = pipelines.water_first_pipeline;
+        self.water_quality_pipeline = pipelines.water_quality_pipeline;
+        self.sample_count = sample_count;
+        self.settings_generation += 1;
     }
 
     /// Update scaled stars in retained scenes without rebuilding their pipeline.
@@ -5703,6 +5830,49 @@ mod texture_override_tests {
         let native_windows = renderer.window_texture.borrow();
         let image = native_windows.as_ref().unwrap();
         assert_eq!((image.texture.width(), image.texture.height()), (64, 64));
+    }
+
+    #[test]
+    fn live_sample_count_switch_rebuilds_pipelines_and_reuses_prepared_scenes() {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(windows) {
+            descriptor.backends = wgpu::Backends::DX12;
+        }
+        let mut renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+        let identity = [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        let vertices = [
+            [-1., -1., 0.5, 1., 1., 1., 0., 0.],
+            [3., -1., 0.5, 1., 1., 1., 2., 0.],
+            [-1., 3., 0.5, 1., 1., 1., 0., 2.],
+        ];
+        let red = [255, 0, 0, 255].repeat(4);
+        let draw = TexturedDraw {
+            view_projection: None,
+            vertices: &vertices,
+            specular: None,
+            diffuse_alpha: None,
+            light_keys: None,
+            mode: SurfaceMode::Diagnostic,
+            width: 2,
+            height: 2,
+            rgba: &red,
+            mipmaps: true,
+            secondary: None,
+        };
+        let scene = renderer.prepare(&[draw], identity, None).unwrap();
+        let before = capture(&renderer, &scene);
+        let gen0 = renderer.settings_generation();
+
+        renderer.set_sample_count(4);
+        assert_eq!(renderer.sample_count(), 4);
+        assert!(renderer.settings_generation() > gen0);
+
+        renderer.set_sample_count(1);
+        assert_eq!(renderer.sample_count(), 1);
+        // Existing PreparedScene bind groups remain compatible across live MSAA switches.
+        assert_eq!(capture(&renderer, &scene), before);
     }
 }
 

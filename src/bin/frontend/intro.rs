@@ -1939,6 +1939,36 @@ fn retire_city_audio(transport: &mut crate::transport_audio::Player) {
     transport.apply(crate::transport_audio::Operation::Reset);
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PresenterUpdate {
+    pub frame_layout: Option<crate::render_settings::FrameLayout>,
+    pub msaa: Option<u8>,
+    pub present_filter: Option<crate::render_settings::PresentFilter>,
+    pub reprepare_scenes: bool,
+}
+
+impl PresenterUpdate {
+    pub(crate) fn merge(&mut self, other: Self) {
+        if let Some(layout) = other.frame_layout {
+            self.frame_layout = Some(layout);
+        }
+        if let Some(msaa) = other.msaa {
+            self.msaa = Some(msaa);
+        }
+        if let Some(filter) = other.present_filter {
+            self.present_filter = Some(filter);
+        }
+        self.reprepare_scenes |= other.reprepare_scenes;
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.frame_layout.is_none()
+            && self.msaa.is_none()
+            && self.present_filter.is_none()
+            && !self.reprepare_scenes
+    }
+}
+
 pub struct Intro {
     software_cursor: Option<crate::cursor::Software>,
     camera_worker: Option<camera_producer::WorkerExit>,
@@ -1984,10 +2014,13 @@ pub struct Intro {
     /// Visible way into Engine Settings on the menu and Options screens only.
     engine_button: crate::engine_settings_button::EngineSettingsButton,
     engine_store: crate::render_settings::storage::Store,
+    texture_override_directory: Option<PathBuf>,
     audio_mixer: crate::audio_bus::AudioMixer,
     pending_window_mode: Option<crate::render_settings::WindowMode>,
+    pending_window_size: Option<Option<(u32, u32)>>,
     pending_fps_cap: Option<crate::render_settings::FpsCap>,
     pending_audio_mixer: Option<crate::audio_bus::AudioMixer>,
+    pending_presenter_update: Option<PresenterUpdate>,
     fps_overlay: crate::fps_overlay::FpsOverlay,
     screenshot_toast: crate::screenshot_toast::ScreenshotToast,
     screenshot_toast_overlay: crate::screenshot_toast::ScreenshotToastOverlay,
@@ -2475,9 +2508,14 @@ impl Intro {
                 .then_some(crate::frame_target::LOGICAL_SIZE),
             presenter.sample_count(),
         );
-        // Original passes None, so the override directory is never listed.
+        // Original passes settings.texture_overrides == false, so the override
+        // directory is never listed unless enabled.
         renderer.set_texture_overrides(
-            texture_override_directory.map(openmt2001::texture_override::OverrideIndex::new),
+            settings
+                .texture_overrides
+                .then(|| texture_override_directory.clone())
+                .flatten()
+                .map(openmt2001::texture_override::OverrideIndex::new),
         );
         renderer.set_surface_anisotropy(settings.anisotropy);
         // One command encoder and queue submission for all of a frame's UI
@@ -2573,10 +2611,13 @@ impl Intro {
             engine_settings_ui,
             engine_button: Default::default(),
             engine_store: engine_store.clone(),
+            texture_override_directory,
             audio_mixer,
             pending_window_mode: None,
+            pending_window_size: None,
             pending_fps_cap: None,
             pending_audio_mixer: None,
+            pending_presenter_update: None,
             fps_overlay,
             screenshot_toast: Default::default(),
             screenshot_toast_overlay: Default::default(),
@@ -2685,11 +2726,136 @@ impl Intro {
     ) -> Option<crate::render_settings::WindowMode> {
         self.pending_window_mode.take()
     }
+    pub(crate) fn take_pending_window_size(&mut self) -> Option<Option<(u32, u32)>> {
+        self.pending_window_size.take()
+    }
     pub(crate) fn take_pending_fps_cap(&mut self) -> Option<crate::render_settings::FpsCap> {
         self.pending_fps_cap.take()
     }
     pub(crate) fn take_pending_audio_mixer(&mut self) -> Option<crate::audio_bus::AudioMixer> {
         self.pending_audio_mixer.take()
+    }
+    pub(crate) fn take_pending_presenter_update(&mut self) -> Option<PresenterUpdate> {
+        self.pending_presenter_update.take()
+    }
+
+    /// Finish applying live display settings after `App` has updated `Presenter`
+    /// (frame layout, MSAA sample count, present filter) and re-prepare active
+    /// GPU scenes so changes take visual effect on the very next frame.
+    pub(crate) fn finish_live_graphics_update(
+        &mut self,
+        presenter: &impl crate::frame_target::FramePresenter,
+        window: [u32; 2],
+        frame_layout: Option<crate::render_settings::FrameLayout>,
+        effective_msaa: Option<u32>,
+        present_filter_changed: bool,
+        reprepare_scenes: bool,
+    ) -> Result<(), String> {
+        let mut rebuild_target = present_filter_changed;
+        let mut needs_reprepare = reprepare_scenes;
+        if let Some(sample_count) = effective_msaa
+            && self.renderer.sample_count() != sample_count
+        {
+            self.renderer.set_sample_count(sample_count);
+            rebuild_target = true;
+            needs_reprepare = true;
+        }
+        if let Some(layout) = frame_layout {
+            self.frame_layout = layout;
+            self.renderer
+                .set_aspect_ui(layout.preserves_ui_aspect_over_world());
+            if !window.contains(&0) {
+                self.world_size = crate::frame_target::world_logical_size(window, layout);
+                self.assets.scene.world_size = self.world_size;
+                self.renderer.set_star_logical_size(self.world_size);
+                if let Some(view) = &mut self.inspection {
+                    view.scene.world_size = self.world_size;
+                    view.reframe_pending = true;
+                }
+            }
+            rebuild_target = true;
+            needs_reprepare = true;
+        }
+        if rebuild_target && !window.contains(&0) {
+            self.frame_target = FrameTarget::for_scale(
+                presenter,
+                &self.renderer,
+                self.render_scale,
+                self.frame_layout,
+                window,
+            );
+            self.frame_target.set_post_aa(&self.renderer, self.post_aa);
+        }
+        if needs_reprepare {
+            self.reprepare_active_scenes()?;
+        }
+        Ok(())
+    }
+
+    fn reprepare_active_scenes(&mut self) -> Result<(), String> {
+        let draws: Vec<_> = self
+            .assets
+            .scene
+            .draws
+            .iter()
+            .map(|d| d.borrowed())
+            .collect();
+        let mut prepared =
+            self.renderer
+                .prepare_city(&draws, self.assets.scene.camera, self.assets.scene.fog)?;
+        self.renderer.sync_light_table(
+            &mut prepared,
+            self.assets.scene.light_table(),
+            self.assets.scene.light_table_generation(),
+        )?;
+        self.prepared = prepared;
+        let actor = crate::auction_scene::result_layout((10, 10))?;
+        let actor_draws = self.assets.result_actors.draws(&actor)?;
+        self.mr_monopoly = self.renderer.prepare(
+            &actor_draws
+                .iter()
+                .map(|draw| draw.borrowed())
+                .collect::<Vec<_>>(),
+            self.assets.scene.camera,
+            self.assets.scene.fog,
+        )?;
+        let (sidewalk_labels, _) = self
+            .assets
+            .sidewalk_labels
+            .prepare(&self.renderer, &self.assets.scene)?;
+        self.sidewalk_labels = sidewalk_labels;
+        self.software_cursor = self
+            .assets
+            .cursors
+            .as_ref()
+            .map(|images| crate::cursor::Software::new(images, &self.renderer))
+            .transpose()?;
+        self.strategic_scene = crate::strategic_scene::View::default();
+        if let Some(menu) = &mut self.menu {
+            menu.invalidate();
+        }
+        if let Some(menu) = &mut self.attract_menu {
+            menu.invalidate();
+        }
+        if let Some(view) = &mut self.inspection {
+            let city_draws: Vec<_> = view.scene.draws.iter().map(|d| d.borrowed()).collect();
+            let mut city_prepared =
+                self.renderer
+                    .prepare_city(&city_draws, view.scene.camera, view.scene.fog)?;
+            self.renderer.sync_light_table(
+                &mut city_prepared,
+                view.scene.light_table(),
+                view.scene.light_table_generation(),
+            )?;
+            view.prepared = city_prepared;
+            view.reframe_pending = true;
+            view.hud_cache = Default::default();
+            if let Some(planning) = &mut view.planning {
+                planning.dirty = true;
+                planning.reset_preview();
+            }
+        }
+        Ok(())
     }
     /// Whether the main menu or an Options screen (from the menu or in a game)
     /// is showing with nothing modal over it, so the Engine Settings button is

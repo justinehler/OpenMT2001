@@ -270,16 +270,29 @@ impl Intro {
         if let Some(mode) = apply.window_mode {
             self.pending_window_mode = Some(mode);
         }
+        if let Some(window_size) = apply.window_size {
+            self.pending_window_size = Some(window_size);
+        }
         if let Some(fps_cap) = apply.fps_cap {
             self.pending_fps_cap = Some(fps_cap);
         }
+        let mut presenter_update = PresenterUpdate {
+            frame_layout: apply.frame_layout,
+            msaa: apply.msaa,
+            present_filter: apply.present_filter,
+            reprepare_scenes: false,
+        };
         if let Some(post_aa) = apply.post_aa {
             self.post_aa = post_aa;
             self.frame_target.set_post_aa(&self.renderer, post_aa);
         }
         if let Some(render_scale) = apply.render_scale {
             self.render_scale = render_scale;
-            if !size.contains(&0) {
+            if !size.contains(&0)
+                && presenter_update.frame_layout.is_none()
+                && presenter_update.msaa.is_none()
+                && presenter_update.present_filter.is_none()
+            {
                 self.frame_target = FrameTarget::for_scale(
                     presenter,
                     &self.renderer,
@@ -292,20 +305,34 @@ impl Intro {
         }
         if let Some(anisotropy) = apply.anisotropy {
             self.renderer.set_surface_anisotropy(anisotropy);
+            presenter_update.reprepare_scenes = true;
         }
         if let Some(ui_filter) = apply.ui_filter {
             self.ui_filter = ui_filter;
             self.renderer
                 .set_ui_mmpx(ui_filter == crate::render_settings::UiFilter::Mmpx2x);
+            presenter_update.reprepare_scenes = true;
+        }
+        if let Some(enabled) = apply.texture_overrides {
+            self.renderer.set_texture_overrides(
+                enabled
+                    .then(|| self.texture_override_directory.clone())
+                    .flatten()
+                    .map(openmt2001::texture_override::OverrideIndex::new),
+            );
+            presenter_update.reprepare_scenes = true;
         }
         if let Some(scale) = apply.draw_distance_scale {
             let _ = self.assets.scene.set_draw_distance_scale(scale);
+            let _ = self.assets.scene.reframe(self.sidewalk_camera);
             if let Some(view) = &mut self.inspection {
                 view.set_draw_distance_scale(scale);
             }
+            presenter_update.reprepare_scenes = true;
         }
         if let Some(fog) = apply.fog {
             self.fog_enabled = fog;
+            let _ = self.assets.scene.set_fog_enabled(fog);
         }
         if let Some(show) = apply.show_fps_overlay {
             self.fps_overlay.set_enabled(show);
@@ -329,6 +356,12 @@ impl Intro {
             let mixer =
                 crate::audio_bus::AudioMixer::from_settings(&self.engine_settings_ui.settings);
             self.set_audio_mixer(mixer);
+        }
+        if !presenter_update.is_empty() {
+            match &mut self.pending_presenter_update {
+                Some(existing) => existing.merge(presenter_update),
+                None => self.pending_presenter_update = Some(presenter_update),
+            }
         }
     }
     /// Record a window key event in the city's physical key history and say

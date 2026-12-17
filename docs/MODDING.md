@@ -159,7 +159,7 @@ Both **`Preset::Original`** and **`Preset::Enhanced`** keep `texture_overrides =
 
 Turn overrides on in any of three ways:
 
-1. **In-game (`F10`):** Open **Engine Settings** → **Controls & Sim**, toggle **Texture Overrides** to **On**, and restart.
+1. **In-game (`F10` / `Cmd+,` / `Ctrl+,`):** Open **Engine Settings** → **Controls & Sim**, and toggle **Texture Overrides** to **On** (applies live).
 2. **CLI (one run):**
    ```bash
    openmt2001 --preset enhanced --render texture_overrides=true
