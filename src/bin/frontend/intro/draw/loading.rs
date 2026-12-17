@@ -645,6 +645,7 @@ impl Intro {
                                     std::mem::take(&mut previous.retiring_adjustments);
                                 view.planning = previous.planning.take();
                                 view.planning_pending = previous.planning_pending.take();
+                                view.planning_pressed = previous.planning_pressed;
                                 view.live_status = previous.live_status.take();
                                 view.chat_panel = std::mem::take(&mut previous.chat_panel);
                                 view.time_panel = std::mem::take(&mut previous.time_panel);
@@ -697,10 +698,10 @@ impl Intro {
                                 view.hud_cache = std::mem::take(&mut previous.hud_cache);
                                 view.hud_cache.invalidate_city_effects();
                                 let snap_tick = view.environment_tick;
+                                view.snapshot_needed = previous.snapshot_needed;
                                 view.build_submitted_tick =
                                     previous.build_submitted_tick.filter(|&submitted| {
-                                        !view.construction_active
-                                            && (snap_tick.wrapping_sub(submitted) as i32) <= 0
+                                        (snap_tick.wrapping_sub(submitted) as i32) <= 0
                                     });
                                 if view.build_submitted_tick.is_some() {
                                     view.construction_active = true;
@@ -1223,12 +1224,18 @@ impl Intro {
         previous.transport_tick = loaded.logic_tick;
         previous.environment_pending = None;
         let snap_tick = loaded.logic_tick.unwrap_or(0);
-        previous.build_submitted_tick = previous.build_submitted_tick.filter(|&submitted| {
-            !loaded.construction_active && (snap_tick.wrapping_sub(submitted) as i32) <= 0
-        });
+        let construction_is_newer = match (&previous.construction, &loaded.construction) {
+            (Some(prev), Some(next)) => (prev.tick().wrapping_sub(next.tick()) as i32) > 0,
+            _ => false,
+        };
+        previous.build_submitted_tick = previous
+            .build_submitted_tick
+            .filter(|&submitted| (snap_tick.wrapping_sub(submitted) as i32) <= 0);
         previous.construction_active =
             loaded.construction_active || previous.build_submitted_tick.is_some();
-        previous.construction = loaded.construction;
+        if !construction_is_newer {
+            previous.construction = loaded.construction;
+        }
         previous.environment_tick = snap_tick;
         previous.environment_time = loaded.environment_time;
         previous.last_snapshot = Instant::now();
@@ -1324,25 +1331,31 @@ pub(in crate::intro) fn apply_retained_scene_delta(
         geometry_changed.extend(scene.set_window_pixels(pixels)?);
         *ctx.window_texture_revision = Some(revision);
     }
-    if let (Some(prev_c), Some(next_c)) = (ctx.previous_construction, ctx.next_construction)
-        && prev_c.buildings() != next_c.buildings()
-    {
-        let patched = scene
-            .patch_runtime_poses(prev_c.buildings(), next_c.buildings())?
-            .ok_or("retained scene pose patch unexpectedly rejected")?;
-        geometry_changed.extend(patched);
-    }
-    if let Some(draws) = update.scaffold_draws {
-        for (index, draw) in update.scaffold_range.clone().zip(draws) {
-            scene.vertex_count -= scene.draws[index].vertices.len();
-            scene.vertex_count += draw.vertices.len();
-            scene.draws[index] = draw;
-            geometry_changed.push(index);
+    let construction_is_newer = match (ctx.previous_construction, ctx.next_construction) {
+        (Some(prev), Some(next)) => (prev.tick().wrapping_sub(next.tick()) as i32) > 0,
+        _ => false,
+    };
+    if !construction_is_newer {
+        if let (Some(prev_c), Some(next_c)) = (ctx.previous_construction, ctx.next_construction)
+            && prev_c.buildings() != next_c.buildings()
+        {
+            let patched = scene
+                .patch_runtime_poses(prev_c.buildings(), next_c.buildings())?
+                .ok_or("retained scene pose patch unexpectedly rejected")?;
+            geometry_changed.extend(patched);
         }
-    } else if ctx.construction_active
-        && let Some(prev_c) = ctx.previous_construction
-    {
-        geometry_changed.extend(prev_c.clear_draws(scene)?);
+        if let Some(draws) = update.scaffold_draws {
+            for (index, draw) in update.scaffold_range.clone().zip(draws) {
+                scene.vertex_count -= scene.draws[index].vertices.len();
+                scene.vertex_count += draw.vertices.len();
+                scene.draws[index] = draw;
+                geometry_changed.push(index);
+            }
+        } else if ctx.construction_active
+            && let Some(prev_c) = ctx.previous_construction
+        {
+            geometry_changed.extend(prev_c.clear_draws(scene)?);
+        }
     }
     if *ctx.relight_hour != Some(update.hour) {
         geometry_changed.extend(scene.relight_for_hour(update.hour, ctx.camera)?);

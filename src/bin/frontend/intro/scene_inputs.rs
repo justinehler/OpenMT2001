@@ -2907,11 +2907,12 @@ impl SceneInputs {
             && cache.vehicles.is_some()
             && cache.transport.is_some();
         let profile_snapshot = std::env::var_os("OPENMT2001_PROFILE_SNAPSHOTS").is_some();
+        let indexed_buildings = openmt2001::building_pool::indexed(&session.world.buildings);
         let cache_observation = profile_snapshot.then(|| {
             (
                 cache.hour,
                 cache.city.is_some(),
-                cache.buildings.as_slice() == session.world.buildings.as_slice(),
+                cache.buildings.as_slice() == indexed_buildings,
                 cache.scaffolds_active,
             )
         });
@@ -2931,14 +2932,14 @@ impl SceneInputs {
         if cache.appearance_business_states == business_states
             && let Some(mut city) = cache.city.take()
         {
-            if cache.buildings.as_slice() == session.world.buildings.as_slice() {
+            if cache.buildings.as_slice() == indexed_buildings {
                 reuse_city = true;
             } else if let Some(draws) =
-                city.patch_runtime_poses(&cache.buildings, &session.world.buildings)?
+                city.patch_runtime_poses(&cache.buildings, indexed_buildings)?
             {
                 reuse_city = true;
                 updated_city_draws = draws;
-                cache.buildings = session.world.buildings.to_vec();
+                cache.buildings = indexed_buildings.to_vec();
             }
             if reuse_city {
                 cache.hour = hour;
@@ -3028,11 +3029,11 @@ impl SceneInputs {
             let base_reusable = use_warm_cache
                 && cache.base_watermark.is_some()
                 && cache.city.is_some()
-                && cache.buildings.len() == session.world.buildings.len()
+                && cache.buildings.len() == indexed_buildings.len()
                 && cache
                     .buildings
                     .iter()
-                    .zip(session.world.buildings.iter())
+                    .zip(indexed_buildings.iter())
                     .all(|(old, new)| base_city_building_unchanged(old, new));
             let mut scene = if base_reusable {
                 let mut city = cache.city.take().unwrap();
@@ -3103,7 +3104,7 @@ impl SceneInputs {
             cache.hour = hour;
             cache.city_hour = hour;
             cache.appearance_business_states = business_states;
-            cache.buildings = session.world.buildings.to_vec();
+            cache.buildings = indexed_buildings.to_vec();
             cache.detail_visibility = detail_visibility.clone();
             cache.city = Some(scene.clone());
             full_scene = Some(scene);

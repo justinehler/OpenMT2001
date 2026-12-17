@@ -197,26 +197,28 @@ impl Source {
         buildings: &[openmt2001::pending_world::Building],
         dust: &[openmt2001::demolition_effect::Point],
     ) {
+        let indexed = openmt2001::building_pool::indexed(buildings);
         let mut latest = self.0.lock().unwrap();
         if let Some(previous) = latest.as_ref() {
-            if previous.tick == tick && previous.pending == *pending {
+            let structural = has_structural_building_change(&previous.buildings, indexed);
+            if !structural && previous.tick == tick && previous.pending == *pending {
                 return;
             }
-            // Publish the final empty frame once, then allocate nothing while idle.
-            if !has_active(pending)
+            // Publish the final empty frame once, then allocate nothing while idle
+            // unless a building structurally changed (admitted, completed, removed).
+            if !structural
+                && !has_active(pending)
                 && dust.is_empty()
                 && !has_active(&previous.pending)
                 && previous.dust.is_empty()
             {
                 return;
             }
-        } else if !has_active(pending) && dust.is_empty() {
-            return;
         }
         *latest = Some(Arc::new(Frame {
             tick,
             pending: pending.clone(),
-            buildings: buildings.to_vec(),
+            buildings: indexed.to_vec(),
             dust: dust.to_vec(),
         }));
     }
@@ -255,6 +257,8 @@ fn has_structural_building_change(
     before: &[openmt2001::pending_world::Building],
     after: &[openmt2001::pending_world::Building],
 ) -> bool {
+    let before = openmt2001::building_pool::indexed(before);
+    let after = openmt2001::building_pool::indexed(after);
     before.len() != after.len()
         || before
             .iter()
@@ -284,7 +288,7 @@ impl Layer {
             source,
             resources,
             range,
-            buildings: buildings.to_vec(),
+            buildings: openmt2001::building_pool::indexed(buildings).to_vec(),
             active: active_buildings(pending),
             last: None,
             tick,
@@ -305,6 +309,10 @@ impl Layer {
 
     pub fn buildings(&self) -> &[openmt2001::pending_world::Building] {
         &self.buildings
+    }
+
+    pub fn tick(&self) -> u32 {
+        self.tick
     }
 
     pub fn clear_draws(&self, scene: &mut Scene) -> Result<Vec<usize>, String> {
@@ -355,11 +363,15 @@ impl Layer {
         let mut changed = Vec::new();
         let mut after = self.buildings.clone();
         let active = active_buildings(&frame.pending);
-        // Copy only auxiliary poses into the scene's original structural
-        // baseline. Admission/completion and all other world edits still go
-        // through full snapshots; they must not block an existing pose patch.
-        for &slot in self.active.iter().chain(&active) {
-            if let (Some(new), Some(row)) = (frame.buildings.get(slot), after.get_mut(slot)) {
+        // Copy auxiliary poses into the scene's original structural baseline for
+        // every active building slot (not only those still listed in `pending`, so
+        // a building whose transition completed before this frame still receives
+        // its final scale). Structural edits still go through full snapshots.
+        for (slot, (row, new)) in after.iter_mut().zip(frame.buildings.iter()).enumerate() {
+            if (row[0x3f] != 0 && new[0x3f] != 0)
+                || self.active.contains(&slot)
+                || active.contains(&slot)
+            {
                 row[0x58..0x64].copy_from_slice(&new[0x58..0x64]);
                 row[0x70..0x7c].copy_from_slice(&new[0x70..0x7c]);
             }
@@ -836,5 +848,41 @@ mod tests {
             std::slice::from_ref(&old_row),
             &[old_row, new_row]
         ));
+
+        // The planner's temporary preview row at slot COUNT (600) must not
+        // trigger false structural changes against the 600 real building slots.
+        let mut real_pool = vec![[0u8; 0x394]; openmt2001::building_pool::COUNT];
+        real_pool[0][0x3f] = 1;
+        let mut with_preview = real_pool.clone();
+        let mut preview = [0u8; 0x394];
+        preview[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        preview[0x3f] = 1;
+        with_preview.push(preview);
+        assert!(!has_structural_building_change(&real_pool, &with_preview));
+        assert!(!has_structural_building_change(&with_preview, &real_pool));
+
+        // A real building admitted while the preview row is present still triggers.
+        with_preview[1][0x3f] = 1;
+        assert!(has_structural_building_change(&real_pool, &with_preview));
+    }
+
+    #[test]
+    fn source_publish_emits_structural_change_even_when_pending_is_idle() {
+        let source = Source::default();
+        let pending = openmt2001::pending_world::State::default();
+        let mut buildings = vec![[0u8; 0x394]; 4];
+        source.publish(10, &pending, &buildings, &[]);
+        let first = source.0.lock().unwrap().clone().expect("baseline frame");
+        // No change while idle -> same Arc (no extra allocation).
+        source.publish(11, &pending, &buildings, &[]);
+        let second = source.0.lock().unwrap().clone().unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        // Structural admission while pending is idle -> must publish new frame,
+        // even on the same tick.
+        buildings[2][0x3f] = 1;
+        source.publish(10, &pending, &buildings, &[]);
+        let third = source.0.lock().unwrap().clone().unwrap();
+        assert!(!Arc::ptr_eq(&first, &third));
+        assert_eq!(third.buildings[2][0x3f], 1);
     }
 }
