@@ -26,7 +26,14 @@ wgpu = { version = "30.0.1", optional = true }
 winit = { version = "0.30", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_System_Registry"] }
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_System_Registry", "Win32_UI_Input_XboxController"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["NSArray", "NSString"] }
+objc2-game-controller = { version = "0.3.2", optional = true, default-features = false, features = ["std", "GCController", "GCControllerAxisInput", "GCControllerButtonInput", "GCControllerDirectionPad", "GCControllerElement", "GCDevice", "GCExtendedGamepad", "GCPhysicalInputProfile"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 openmt2001 = { path = "../..", features = ["test-support"] }
@@ -37,4 +44,4 @@ test-support = ["openmt2001/test-support"]
 lua4 = ["openmt2001/lua4"]
 graphics = ["openmt2001/graphics", "dep:wgpu", "dep:bytemuck", "dep:glam"]
 capture = ["openmt2001/capture", "graphics", "dep:pollster", "dep:png"]
-native = ["openmt2001/native", "graphics", "lua4", "dep:pollster", "dep:winit", "dep:image", "dep:rodio", "dep:chrono", "dep:windows-sys"]
+native = ["openmt2001/native", "graphics", "lua4", "dep:pollster", "dep:winit", "dep:image", "dep:rodio", "dep:chrono", "dep:windows-sys", "dep:objc2-foundation", "dep:objc2-game-controller", "dep:libc"]

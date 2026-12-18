@@ -8,10 +8,11 @@ OpenMT2001 is an independent, MIT-licensed reimplementation of the 2001 city-bui
 
 **Bring your own copy of the game.** OpenMT2001 ships zero original assets, code, text, audio, or video — it reads your own copy of *Monopoly Tycoon* as read-only data (never executing the original binary or installer). Versions **1.0, 1.2, 1.3, and 1.4** are recognized, with **1.4 recommended**. Every copy runs on the 1.4 rule set. You can point setup at an installed folder, a physical/mounted CD, or a `.iso` disc image — and optionally supply your own patch file (`1.2`, `1.3`, or `1.4`) to patch a 1.0 copy in place inside private storage.
 
-## What's in `v0.1.0`
+## What's in `v0.1.1`
 
-- **Widescreen & HiDPI:** True Hor+ widescreen 3D (`frame_layout = widescreen`, default in the `Enhanced` preset) with a centered 4:3 UI canvas, crisp HiDPI/Retina scaling, MSAA, anisotropic filtering, MMPX 2x UI scaling, and live `Alt+Enter` / `F11` fullscreen toggle.
-- **In-game Engine Settings (`F10`) & FPS HUD (`F3`):** Press `F10` anywhere for tabbed **Display**, **Controls & Sim**, and **Audio** settings — live volume mixer with `F8` / `Alt+Shift+M` quick-mute, camera speed & edge scroll, FPS cap, and an optional `F3` FPS/frame-time counter.
+- **Widescreen & HiDPI:** True Hor+ widescreen 3D (`frame_layout = widescreen`, default in the `Enhanced` preset) with a centered 4:3 UI canvas, crisp HiDPI/Retina scaling, MSAA, anisotropic filtering, MMPX 2x UI scaling, Smooth Animations (`60`/`120Hz` interpolation), and live `Alt+Enter` / `F11` fullscreen toggle.
+- **Native Controller / Gamepad support:** Plug-and-play Xbox, PlayStation, and Steam Deck controllers over Bluetooth or USB on **macOS** (`GameController.framework`), **Windows** (XInput), and **Linux** (`evdev`) — seamless mouse/keyboard auto-switching, dual-stick camera (`RS` pan, `LB/RB` orbit, `LT/RT` zoom), magnetic virtual cursor, context shortcuts for live auctions (`A`/`X`/`Y` bid, `B` pass) and Build Planner (`D-Pad` 7×7 lot snapping & style, `Hold A` footprint drag, `X` build, `LB/RB` floors), a context-aware bottom button hint bar (`Auto` / `Always` / `Off`, toggled with `R3`), and a built-in **Controller** settings tab with live device status and a full controls reference card.
+- **In-game Engine Settings (`Cmd+,` / `Ctrl+,` / `F10` / `View`) & FPS HUD (`F3`):** Open anywhere (or from the **Engine Settings** button in the main menu and in-game Options) for tabbed **Display**, **Controls & Sim**, **Audio**, and **Controller** settings — all display, audio, simulation, and controller options apply live without restarting, alongside `F8` / `Alt+Shift+M` quick-mute, splash screen skip (`Esc`/`Space`/`Enter`/click or permanent toggle), and an optional `F3` FPS/frame-time counter.
 - **Quick-Save & rolling autosave:** `F5` Quick-Save and `F9` Quick-Load alongside a 5-slot rolling midnight autosave ring.
 - **Modern controls (opt-in):** `8x` / `16x` Turbo Speed (`Shift+4`), Modern Camera (`Alt+M` for WASD pan, middle-drag orbit, wheel zoom, and edge scroll), and `F12` / `Alt+F5` PNG screenshots with an on-screen toast.
 - **Custom maps & HD texture overrides:** Drop custom Skirmish `.lua` maps in `<user_data>/maps/` and local HD PNG texture overrides in `<user_data>/texture-overrides/`. Validate maps and benchmark simulation speed with `headless` — see [docs/MODDING.md](docs/MODDING.md).
@@ -101,7 +102,7 @@ See [SUPPORT.md](SUPPORT.md) for what to expect on issue responses.
 
 ## Engine preferences
 
-Press **F10** anywhere to open **Engine Settings** (**Display**, **Controls & Sim**, **Audio**). Audio, camera feel, FPS cap, FPS HUD, and turbo speed apply live; display/GPU pipeline settings apply on restart. The default preset is **Original**; **Enhanced** enables true Hor+ `widescreen` 3D, MSAA 4x, 16x anisotropy, sharp-bilinear presentation, and MMPX 2x UI scaling.
+Press **`Cmd+,`** (macOS), **`Ctrl+,`** (Windows/Linux), **`F10`**, or **`View`** (controller) anywhere — or click **Engine Settings** from the main menu or in-game Options — to open **Engine Settings** (**Display**, **Controls & Sim**, **Audio**, **Controller**). Every display, simulation, audio, and controller option applies live without restarting (custom texture override packs apply on the next scene load). The default preset is **Original**; **Enhanced** enables true Hor+ `widescreen` 3D, MSAA 4x, 16x anisotropy, sharp-bilinear presentation, MMPX 2x UI scaling, and Smooth Animations.
 
 Settings precedence: **CLI flags → `config.json` → profile `engine.ini` → Original defaults.** Passing `--profile-dir` or all five game-path flags isolates that launch to its own `engine.ini` instead of reading shared `config.json`. See [docs/ALPHA.md](docs/ALPHA.md) for all flags and data paths.
 
@@ -139,7 +140,7 @@ cargo run --locked --features texture-upscale --bin openmt-texture-upscale -- \
   --profile-dir "/path/to/writable/openmt2001-data" --scaler mmpx
 ```
 
-Supports `--scaler mmpx` (2×), `--scaler lanczos --factor 2|4`, `--dump` (1× originals), and `--external 'your-upscaler -i {in} -o {out}' --factor 2` (leave `{in}`/`{out}` unquoted; no model weights are bundled or downloaded). Enable with `F10` → **Texture Overrides** or `--render texture_overrides=true` and restart. Outputs are derived from your own copy — keep them local and never redistribute them.
+Supports `--scaler mmpx` (2×), `--scaler lanczos --factor 2|4`, `--dump` (1× originals), and `--external 'your-upscaler -i {in} -o {out}' --factor 2` (leave `{in}`/`{out}` unquoted; no model weights are bundled or downloaded). Enable with **Engine Settings** → **Texture Overrides** or `--render texture_overrides=true` (takes effect on the next scene load). Outputs are derived from your own copy — keep them local and never redistribute them.
 
 ## Building from source
 

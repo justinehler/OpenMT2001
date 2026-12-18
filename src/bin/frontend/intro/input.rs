@@ -357,12 +357,531 @@ impl Intro {
                 crate::audio_bus::AudioMixer::from_settings(&self.engine_settings_ui.settings);
             self.set_audio_mixer(mixer);
         }
+        if apply.controller_changed() {
+            let s = &self.engine_settings_ui.settings;
+            self.controller_hints_mode = s.controller_hints;
+            self.pending_controller_config = Some(crate::gamepad::Config {
+                enabled: s.controller_enabled,
+                cursor_speed: s.controller_cursor_speed,
+                camera_speed: s.controller_camera_speed,
+                magnetism: s.controller_magnetism,
+            });
+            if !s.controller_enabled {
+                self.set_controller_status(None, false);
+            }
+        }
         if !presenter_update.is_empty() {
             match &mut self.pending_presenter_update {
                 Some(existing) => existing.merge(presenter_update),
                 None => self.pending_presenter_update = Some(presenter_update),
             }
         }
+    }
+
+    /// Apply one frame of polled controller actions (Tier 1 virtual cursor,
+    /// analog dual-stick camera, and Tier 2 context-aware gameplay shortcuts).
+    ///
+    /// Returns `Some(logical_pos)` if a context shortcut snapped the cursor
+    /// (such as Build Planner 7x7 grid snapping) so the caller can keep the
+    /// virtual cursor coordinates in sync.
+    pub(crate) fn apply_gamepad_frame(
+        &mut self,
+        presenter: &Presenter,
+        actions: &crate::gamepad::FrameActions,
+        cursor_logical: [f32; 2],
+        device_name: Option<&str>,
+        controller_active: bool,
+    ) -> Result<(Option<[f32; 2]>, bool), String> {
+        use crate::engine_settings_ui::KeyAction;
+        use winit::{
+            event::MouseButton,
+            keyboard::{KeyCode, NamedKey, PhysicalKey},
+        };
+
+        let _scope = self.assets.inputs.capabilities.enter();
+        self.set_controller_status(device_name, controller_active);
+
+        let win = presenter.window.inner_size();
+        let size = [win.width, win.height];
+        let mut snapped_cursor: Option<[f32; 2]> = None;
+        let mut menu_click = false;
+
+        let sync_cursor = |this: &mut Self, logical: [f32; 2]| {
+            this.engine_settings_ui.pointer(Some(logical));
+            this.engine_button.pointer(Some(logical));
+            if let Some(px) =
+                crate::gamepad::logical_to_window_pixels(logical, size, this.frame_layout)
+            {
+                presenter.cursor_pointer.set(Some(px));
+                if this.inspecting() {
+                    this.inspection_cursor(px, size);
+                } else if let Some(menu) = &mut this.menu
+                    && (menu.pending.is_none() || menu.desktop_quit_active())
+                {
+                    menu.pointer(logical);
+                }
+            }
+        };
+
+        if let Some(moved) = actions.cursor_moved {
+            sync_cursor(self, moved);
+        }
+
+        // R3 cycles controller button hint bar visibility (Auto -> Off -> Always).
+        if actions.r3_pressed {
+            let apply = self
+                .engine_settings_ui
+                .toggle_controller_hints(&self.engine_store);
+            self.apply_engine_live(presenter, size, apply);
+        }
+
+        // File/content notice modal: A or B dismisses.
+        if self.end_failure.is_some() {
+            self.camera_physical
+                .set_gamepad_camera(crate::gamepad::CameraAxes::default());
+            if actions.a_pressed || actions.b_pressed {
+                self.end_failure = None;
+                self.notice_armed = None;
+            }
+            return Ok((snapped_cursor, menu_click));
+        }
+
+        // View button toggles Engine Settings anywhere (matching Cmd+, / F10).
+        if actions.view_pressed {
+            if self.engine_settings_ui.visible() {
+                self.engine_settings_ui
+                    .handle_key(KeyAction::Close, &self.engine_store);
+            } else if self.loading.is_none() {
+                self.open_engine_settings();
+            }
+            self.camera_physical
+                .set_gamepad_camera(crate::gamepad::CameraAxes::default());
+            return Ok((snapped_cursor, menu_click));
+        }
+
+        // Engine Settings open: full native D-Pad + LB/RB + A/B navigation.
+        if self.engine_settings_ui.visible() {
+            self.camera_physical
+                .set_gamepad_camera(crate::gamepad::CameraAxes::default());
+            let mut apply = crate::engine_settings_ui::LiveApply::default();
+            if actions.dpad.up {
+                self.engine_settings_ui.pointer(None);
+                apply = self
+                    .engine_settings_ui
+                    .handle_key(KeyAction::Up, &self.engine_store);
+            } else if actions.dpad.down {
+                self.engine_settings_ui.pointer(None);
+                apply = self
+                    .engine_settings_ui
+                    .handle_key(KeyAction::Down, &self.engine_store);
+            } else if actions.dpad.left {
+                self.engine_settings_ui.pointer(None);
+                apply = self
+                    .engine_settings_ui
+                    .handle_key(KeyAction::Left, &self.engine_store);
+            } else if actions.dpad.right {
+                self.engine_settings_ui.pointer(None);
+                apply = self
+                    .engine_settings_ui
+                    .handle_key(KeyAction::Right, &self.engine_store);
+            } else if actions.lb_pressed {
+                self.engine_settings_ui.pointer(None);
+                apply = self
+                    .engine_settings_ui
+                    .handle_key(KeyAction::PrevTab, &self.engine_store);
+            } else if actions.rb_pressed {
+                self.engine_settings_ui.pointer(None);
+                apply = self
+                    .engine_settings_ui
+                    .handle_key(KeyAction::NextTab, &self.engine_store);
+            } else if actions.b_pressed {
+                apply = self
+                    .engine_settings_ui
+                    .handle_key(KeyAction::Close, &self.engine_store);
+            } else if let Some(down) = actions.left_button {
+                if self.engine_settings_ui.hovering_interactive() || !down {
+                    apply = self.engine_settings_ui.mouse_left(down, &self.engine_store);
+                } else if down {
+                    apply = self
+                        .engine_settings_ui
+                        .handle_key(KeyAction::Confirm, &self.engine_store);
+                }
+            }
+            if apply.has_live_change() {
+                self.apply_engine_live(presenter, size, apply);
+            }
+            return Ok((snapped_cursor, menu_click));
+        }
+
+        // Non-city screens: 3D intro flyby or Main Menu / Setup / Load.
+        if !self.inspecting() {
+            self.camera_physical
+                .set_gamepad_camera(crate::gamepad::CameraAxes::default());
+            if self.menu.is_some() {
+                if let Some(down) = actions.left_button {
+                    let available = self.engine_button_available();
+                    match self.engine_button.mouse_left(down, available) {
+                        crate::engine_settings_button::Click::Ignored => {
+                            if let Some(menu) = &mut self.menu
+                                && (menu.pending.is_none() || menu.desktop_quit_active())
+                            {
+                                menu.mouse_button_with_participant_press(down, down);
+                                menu_click = menu.light_click_on_held_entry();
+                            }
+                        }
+                        crate::engine_settings_button::Click::Taken => {}
+                        crate::engine_settings_button::Click::Open => {
+                            self.open_engine_settings();
+                            return Ok((snapped_cursor, menu_click));
+                        }
+                    }
+                }
+                if let Some(menu) = &mut self.menu {
+                    if actions.b_pressed {
+                        menu.back();
+                    }
+                    let mut scroll = actions.scroll_steps;
+                    if actions.dpad.up {
+                        scroll -= 1;
+                    }
+                    if actions.dpad.down {
+                        scroll += 1;
+                    }
+                    if scroll != 0 {
+                        menu.scroll(scroll);
+                    }
+                }
+            } else if actions.a_pressed || actions.b_pressed || actions.start_pressed {
+                self.skip_opening(NamedKey::Enter);
+            }
+            return Ok((snapped_cursor, menu_click));
+        }
+
+        // Live city gameplay!
+        let allow_camera = self.inspection.as_ref().is_some_and(|view| {
+            !view.auction_visible()
+                && !view.options_visible()
+                && !view.settings_visible()
+                && !view.save_visible()
+                && !view.prompts.blocks_controls()
+        });
+        if allow_camera {
+            self.camera_physical.set_gamepad_camera(actions.camera);
+        } else {
+            self.camera_physical
+                .set_gamepad_camera(crate::gamepad::CameraAxes::default());
+        }
+
+        // Priority 1: Quit confirmation prompt over In-Game Options.
+        let quit_prompt_visible = self
+            .inspection
+            .as_ref()
+            .is_some_and(|view| view.game_options.quit_prompt.request().is_some());
+        if quit_prompt_visible {
+            if let Some(down) = actions.left_button {
+                if self.controller_hovering_interactive() || !down {
+                    self.inspection_mouse(MouseButton::Left, down);
+                } else if down {
+                    self.dialog_keys.tap_controller(0);
+                }
+            }
+            if actions.b_pressed {
+                self.dialog_keys.tap_controller(1);
+            }
+            return Ok((snapped_cursor, menu_click));
+        }
+
+        // Priority 2: In-Game Save / Settings / Options overlays (sit above prompts,
+        // auctions, build planning, and business adjustment when opened).
+        let options_overlay_visible = self.inspection.as_ref().is_some_and(|view| {
+            view.save_visible() || view.settings_visible() || view.options_visible()
+        });
+        if options_overlay_visible {
+            if let Some(down) = actions.left_button {
+                let available = self.engine_button_available();
+                match self.engine_button.mouse_left(down, available) {
+                    crate::engine_settings_button::Click::Ignored => {
+                        self.inspection_mouse(MouseButton::Left, down);
+                    }
+                    crate::engine_settings_button::Click::Taken => {}
+                    crate::engine_settings_button::Click::Open => {
+                        self.open_engine_settings();
+                        return Ok((snapped_cursor, menu_click));
+                    }
+                }
+            }
+            if actions.b_pressed
+                && let Some(view) = &mut self.inspection
+            {
+                if view.save_visible() {
+                    view.save_dialog.back();
+                } else if view.settings_visible() {
+                    view.settings_menu.back();
+                } else if view.options_visible()
+                    && let Err(error) = view.close_options()
+                {
+                    eprintln!("[Options] {error}");
+                }
+            }
+            let mut scroll = actions.scroll_steps;
+            if actions.dpad.up {
+                scroll -= 1;
+            }
+            if actions.dpad.down {
+                scroll += 1;
+            }
+            if scroll != 0 {
+                self.inspection_scroll(scroll);
+            }
+            return Ok((snapped_cursor, menu_click));
+        }
+
+        // Priority 3: In-city modal prompt / notice dialog.
+        let prompt_visible = self
+            .inspection
+            .as_ref()
+            .is_some_and(|view| view.prompts.visible());
+        if prompt_visible {
+            if let Some(down) = actions.left_button {
+                if self.controller_hovering_interactive() || !down {
+                    self.inspection_mouse(MouseButton::Left, down);
+                } else if down {
+                    self.dialog_keys.tap_controller(0);
+                }
+            }
+            if actions.b_pressed {
+                self.dialog_keys.tap_controller(1);
+            }
+            if actions.start_pressed {
+                self.inspection_keyboard(NamedKey::Escape, true, true)?;
+            }
+            return Ok((snapped_cursor, menu_click));
+        }
+
+        // Priority 4: Auction panel — 1-button fast bidding (A/X/Y = Bid +/++/+++, B = Pass).
+        let auction_visible = self
+            .inspection
+            .as_ref()
+            .is_some_and(Inspection::auction_visible);
+        if auction_visible {
+            let hovering_auction_btn = self.controller_hovering_interactive();
+            let mut auction_shortcut = None;
+            if let Some(down) = actions.left_button {
+                if hovering_auction_btn || !down {
+                    self.inspection_mouse(MouseButton::Left, down);
+                } else if down {
+                    auction_shortcut = Some(0u32);
+                }
+            } else if actions.x_pressed {
+                auction_shortcut = Some(1u32);
+            } else if actions.y_pressed {
+                auction_shortcut = Some(2u32);
+            } else if actions.b_pressed {
+                // Button indices: 0=+50, 1=+100, 2=+500, 3=Pull Out, 4=Pass.
+                auction_shortcut = Some(4u32);
+            }
+            if let Some(btn) = auction_shortcut
+                && let Some(view) = &mut self.inspection
+            {
+                let spectating = view.live_status.as_ref().is_some_and(|s| s.is_spectating);
+                let enabled = view
+                    .live_status
+                    .as_ref()
+                    .and_then(|s| s.auction.as_ref())
+                    .is_some_and(|a| a.controls.buttons_enabled & (1 << btn) != 0);
+                if enabled
+                    && !crate::spectator_overlay::blocks_gameplay_mutation(spectating)
+                    && let Some(sender) = &view._fresh_session
+                {
+                    let _ = sender.stall_send(
+                        FreshRequest::AuctionButton(btn),
+                        openmt2001::stall_site!("channel send"),
+                    );
+                    view.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
+                    let _ = view
+                        .gameplay_sound_player
+                        .apply(crate::gameplay_sound::Operation::UiLightClick);
+                }
+            }
+            if actions.start_pressed {
+                self.inspection_keyboard(NamedKey::Escape, true, true)?;
+            }
+            return Ok((snapped_cursor, menu_click));
+        }
+
+        // Priority 5: Build Planner — D-Pad 7x7 grid snapping (or Step 3 style),
+        // X = Build, LB/RB = Adjust, B = Step Back / Cancel.
+        let planning_open = self
+            .inspection
+            .as_ref()
+            .is_some_and(|view| view.planning.is_some());
+        if planning_open {
+            let dcol = i32::from(actions.dpad.right) - i32::from(actions.dpad.left);
+            let drow = i32::from(actions.dpad.down) - i32::from(actions.dpad.up);
+            if dcol != 0 || drow != 0 {
+                if let Some(target) = self
+                    .inspection
+                    .as_ref()
+                    .and_then(|v| v.planning.as_ref())
+                    .and_then(|p| p.grid_step_target(dcol, drow))
+                {
+                    sync_cursor(self, target);
+                    snapped_cursor = Some(target);
+                } else if dcol != 0
+                    && let Some(planning) =
+                        self.inspection.as_mut().and_then(|v| v.planning.as_mut())
+                {
+                    planning.adjust_style_with_dpad(dcol);
+                }
+            }
+            if actions.lb_pressed || actions.rb_pressed {
+                let delta = if actions.rb_pressed { 1 } else { -1 };
+                if let Some(planning) = self
+                    .inspection
+                    .as_mut()
+                    .and_then(|view| view.planning.as_mut())
+                {
+                    planning.adjust_with_bumpers(delta);
+                }
+            }
+            if actions.x_pressed
+                && let Some(center) = self
+                    .inspection
+                    .as_ref()
+                    .and_then(|v| v.planning.as_ref())
+                    .and_then(|p| p.accept_button_center())
+            {
+                sync_cursor(self, center);
+                snapped_cursor = Some(center);
+                self.inspection_mouse(MouseButton::Left, true);
+                self.inspection_mouse(MouseButton::Left, false);
+                return Ok((snapped_cursor, menu_click));
+            }
+            if let Some(down) = actions.left_button {
+                self.inspection_mouse(MouseButton::Left, down);
+            }
+            if actions.b_pressed
+                && let Some(planning) = self
+                    .inspection
+                    .as_mut()
+                    .and_then(|view| view.planning.as_mut())
+            {
+                planning.step_back_or_cancel();
+            }
+            if actions.start_pressed {
+                self.inspection_keyboard(NamedKey::Escape, true, true)?;
+            }
+            if actions.scroll_steps != 0 {
+                self.inspection_scroll(actions.scroll_steps);
+            }
+            return Ok((snapped_cursor, menu_click));
+        }
+
+        // Priority 6: Live City, Strategic Map, Business Adjustment, and Resident View.
+        if let Some(down) = actions.left_button {
+            let available = self.engine_button_available();
+            match self.engine_button.mouse_left(down, available) {
+                crate::engine_settings_button::Click::Ignored => {
+                    self.inspection_mouse(MouseButton::Left, down);
+                }
+                crate::engine_settings_button::Click::Taken => {}
+                crate::engine_settings_button::Click::Open => {
+                    self.open_engine_settings();
+                    return Ok((snapped_cursor, menu_click));
+                }
+            }
+        }
+
+        if actions.b_pressed {
+            let mut handled_overlay = false;
+            if let Some(view) = &mut self.inspection {
+                if let Some(adjustment) = &mut view.adjustment {
+                    if adjustment.request_close() {
+                        view.adjustment = None;
+                    }
+                    handled_overlay = true;
+                } else if view.citizen.active.is_some() {
+                    if let Err(error) = view.close_citizen() {
+                        eprintln!("[Citizen] {error}");
+                    }
+                    handled_overlay = true;
+                }
+            }
+            if !handled_overlay {
+                // In the open city, B acts as right-click back/deselect.
+                self.inspection_mouse(MouseButton::Right, true);
+                self.inspection_mouse(MouseButton::Right, false);
+            }
+        }
+
+        // X = Pause / Resume via native P key path (only outside text entry/options).
+        if actions.x_pressed && !self.text_focused() {
+            let _ = self.camera_physical_sample(process_frontend::PhysicalSample::Key {
+                key: PhysicalKey::Code(KeyCode::KeyP),
+                down: true,
+                repeat: false,
+            });
+            let _ = self.camera_physical_sample(process_frontend::PhysicalSample::Key {
+                key: PhysicalKey::Code(KeyCode::KeyP),
+                down: false,
+                repeat: false,
+            });
+        }
+
+        // Y = Toggle Strategic City Map via native Tab key path.
+        if actions.y_pressed && !self.text_focused() {
+            let _ = self.camera_physical_sample(process_frontend::PhysicalSample::Key {
+                key: PhysicalKey::Code(KeyCode::Tab),
+                down: true,
+                repeat: false,
+            });
+            let _ = self.camera_physical_sample(process_frontend::PhysicalSample::Key {
+                key: PhysicalKey::Code(KeyCode::Tab),
+                down: false,
+                repeat: false,
+            });
+        }
+
+        // D-Pad Left / Right steps simulation speed cleanly.
+        if (actions.dpad.left || actions.dpad.right)
+            && !self.text_focused()
+            && let Some(view) = &self.inspection
+            && !view.options_visible()
+            && !view.settings_visible()
+            && !view.save_visible()
+            && let Some(sender) = &view._fresh_session
+        {
+            let action = if actions.dpad.right {
+                crate::live_host::turbo_speed::Action::Faster
+            } else {
+                crate::live_host::turbo_speed::Action::Slower
+            };
+            let _ = sender.send(FreshRequest::StepSpeed {
+                action,
+                turbo_enabled: self.turbo_speed_enabled,
+            });
+        }
+
+        // D-Pad Up/Down and scroll steps scroll active city lists/ledgers.
+        let mut scroll = actions.scroll_steps;
+        if actions.dpad.up {
+            scroll -= 1;
+        }
+        if actions.dpad.down {
+            scroll += 1;
+        }
+        if scroll != 0 {
+            self.inspection_scroll(scroll);
+        }
+
+        // Start = Game Options / Pause menu (Escape).
+        if actions.start_pressed {
+            self.inspection_keyboard(NamedKey::Escape, true, true)?;
+        }
+
+        // Keep unused parameter quiet if no snap occurred.
+        let _ = cursor_logical;
+        Ok((snapped_cursor, menu_click))
     }
     /// Record a window key event in the city's physical key history and say
     /// whether a city shortcut may act on it; see `city_keys`. Called for
@@ -801,7 +1320,14 @@ impl Intro {
         }
     }
     pub fn inspection_cursor(&mut self, position: [f64; 2], size: [u32; 2]) {
-        self.camera_physical.set_edge_pointer(Some(position), size);
+        self.camera_physical.set_edge_pointer(
+            if self.controller_active {
+                None
+            } else {
+                Some(position)
+            },
+            size,
+        );
         if let Some(view) = &mut self.inspection {
             if view.adjustment.is_none()
                 && !view.options_visible()

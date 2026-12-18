@@ -604,3 +604,28 @@ fn return_released_while_the_world_loads_cannot_swallow_the_next_press() {
     h.event1(true);
     assert_eq!(h.prompts.take_dialog_replies().len(), 1);
 }
+
+#[test]
+fn controller_taps_confirm_and_decline_dialogs_and_clear_on_unfocus() {
+    for (tap_idx, expected_button) in [(0usize, 0u32), (1, 1)] {
+        let mut h = Harness::new();
+        h.open(2);
+        h.input.tap_controller(tap_idx);
+        h.event1(true);
+        let replies = h.prompts.take_dialog_replies();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].button, expected_button);
+        // Tap is drained after one event1 tick.
+        h.event1(true);
+        h.no_reply();
+    }
+
+    // Focus loss drops any queued controller tap.
+    let mut h = Harness::new();
+    h.open(2);
+    h.input.tap_controller(0);
+    h.input.focus(false);
+    h.input.focus(true);
+    h.event1(true);
+    h.no_reply();
+}

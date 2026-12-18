@@ -447,6 +447,8 @@ struct App {
     /// An input modal (Engine Settings, a file notice) was open at the last drain.
     input_modal: bool,
     window_focus: Option<bool>,
+    gamepad: crate::gamepad::GamepadController,
+    last_real_mouse: Option<[f64; 2]>,
 }
 struct FrameProfile {
     started: Instant,
@@ -557,6 +559,121 @@ impl App {
             presenter.set_fps_cap(fps_cap);
         }
         self.next_redraw = Instant::now();
+    }
+    fn drain_intro_pending_updates(&mut self) {
+        let Some(intro) = &mut self.intro else {
+            return;
+        };
+        let pending_mode = intro.take_pending_window_mode();
+        let pending_size = intro.take_pending_window_size();
+        let pending_fps_cap = intro.take_pending_fps_cap();
+        let pending_audio = intro.take_pending_audio_mixer();
+        let pending_presenter = intro.take_pending_presenter_update();
+        let pending_controller = intro.take_pending_controller_config();
+        if let Some(mode) = pending_mode {
+            self.apply_window_mode(mode);
+        }
+        if let Some(window_size) = pending_size {
+            self.apply_window_size(window_size);
+        }
+        if let Some(fps_cap) = pending_fps_cap {
+            self.apply_fps_cap(fps_cap);
+        }
+        if let Some(mixer) = pending_audio {
+            self.apply_audio_mixer(mixer);
+        }
+        if let Some(config) = pending_controller {
+            self.render_settings.controller_enabled = config.enabled;
+            self.render_settings.controller_cursor_speed = config.cursor_speed;
+            self.render_settings.controller_camera_speed = config.camera_speed;
+            self.render_settings.controller_magnetism = config.magnetism;
+            self.gamepad.set_config(config);
+        }
+        if let Some(update) = pending_presenter {
+            let mut effective_msaa = None;
+            let mut window_px = [0, 0];
+            if let Some(presenter) = &mut self.presenter {
+                if let Some(layout) = update.frame_layout {
+                    presenter.set_frame_layout(layout);
+                    self.render_settings.frame_layout = layout;
+                }
+                if let Some(filter) = update.present_filter {
+                    presenter.set_present_filter(filter);
+                    self.render_settings.present_filter = filter;
+                }
+                if let Some(msaa) = update.msaa {
+                    self.render_settings.msaa = msaa;
+                    effective_msaa = Some(presenter.set_msaa(msaa));
+                }
+                let current = presenter.window.inner_size();
+                window_px = [current.width, current.height];
+            }
+            if let (Some(intro), Some(presenter)) = (&mut self.intro, &self.presenter) {
+                if let Err(error) = intro.finish_live_graphics_update(
+                    presenter,
+                    window_px,
+                    update.frame_layout,
+                    effective_msaa,
+                    update.present_filter.is_some(),
+                    update.reprepare_scenes,
+                ) {
+                    eprintln!("Graphics: live settings update failed: {error}");
+                }
+                self.next_redraw = Instant::now();
+                presenter.window.request_redraw();
+            }
+        }
+    }
+    fn poll_gamepad(&mut self, event_loop: &ActiveEventLoop) {
+        let focused = self.window_focus == Some(true);
+        let hovering_interactive = self
+            .intro
+            .as_ref()
+            .is_some_and(crate::intro::Intro::controller_hovering_interactive);
+        let allow_right_stick_scroll = self
+            .intro
+            .as_ref()
+            .is_none_or(crate::intro::Intro::controller_allow_right_stick_scroll);
+        let actions = self.gamepad.poll(
+            Instant::now(),
+            focused,
+            hovering_interactive,
+            allow_right_stick_scroll,
+        );
+        let device_name = self.gamepad.device_name().map(str::to_owned);
+        let active = self.gamepad.active();
+        let cursor = self.gamepad.cursor();
+
+        if self.intro.is_none() {
+            if self.stage < 3 && (actions.a_pressed || actions.b_pressed || actions.start_pressed) {
+                self.advance(boot_input::Event::Click);
+            }
+            return;
+        }
+        if let (Some(intro), Some(presenter)) = (&mut self.intro, &self.presenter) {
+            match intro.apply_gamepad_frame(
+                presenter,
+                &actions,
+                cursor,
+                device_name.as_deref(),
+                active,
+            ) {
+                Ok((snapped, menu_click)) => {
+                    if let Some(pos) = snapped {
+                        self.gamepad.set_cursor(pos);
+                    }
+                    if menu_click {
+                        self.menu_click_pending = true;
+                    }
+                }
+                Err(error) => {
+                    self.failure = Some(error);
+                    event_loop.exit();
+                    return;
+                }
+            }
+        }
+        self.drain_intro_pending_updates();
     }
     fn wanted_window_size(&self) -> WantedSize {
         match self.window_size {
@@ -1048,9 +1165,31 @@ impl App {
         if let Some(presenter) = &self.presenter {
             match &event {
                 WindowEvent::CursorMoved { position, .. } => {
-                    presenter.cursor_pointer.set(Some([position.x, position.y]))
+                    let moved_enough = self.last_real_mouse.is_none_or(|prev| {
+                        (position.x - prev[0]).hypot(position.y - prev[1]) > 1.5
+                    });
+                    if moved_enough || !self.gamepad.active() {
+                        self.last_real_mouse = Some([position.x, position.y]);
+                        let size = presenter.window.inner_size();
+                        let logical = menu_pointer(
+                            [position.x, position.y],
+                            [size.width, size.height],
+                            self.render_settings.frame_layout,
+                        );
+                        self.gamepad.notify_mouse_activity(logical);
+                        let dev = self.gamepad.device_name().map(str::to_owned);
+                        if let Some(intro) = &mut self.intro {
+                            intro.set_controller_status(dev.as_deref(), false);
+                        }
+                        presenter.cursor_pointer.set(Some([position.x, position.y]));
+                    } else {
+                        return;
+                    }
                 }
                 WindowEvent::CursorLeft { .. } => {
+                    if self.gamepad.active() {
+                        return;
+                    }
                     presenter.cursor_pointer.set(None);
                     presenter.window.set_cursor_visible(true);
                     presenter
@@ -1059,6 +1198,11 @@ impl App {
                     self.cursor_mode = None;
                 }
                 WindowEvent::Focused(false) => {
+                    self.gamepad.clear_held();
+                    let dev = self.gamepad.device_name().map(str::to_owned);
+                    if let Some(intro) = &mut self.intro {
+                        intro.set_controller_status(dev.as_deref(), false);
+                    }
                     presenter.window.set_cursor_visible(true);
                     presenter
                         .window
@@ -1066,6 +1210,19 @@ impl App {
                     self.cursor_mode = None;
                 }
                 _ => {}
+            }
+        }
+        if let WindowEvent::KeyboardInput {
+            event: key_ev,
+            is_synthetic: false,
+            ..
+        } = &event
+            && key_ev.state == ElementState::Pressed
+        {
+            self.gamepad.notify_keyboard_activity();
+            let dev = self.gamepad.device_name().map(str::to_owned);
+            if let Some(intro) = &mut self.intro {
+                intro.set_controller_status(dev.as_deref(), false);
             }
         }
         // Process focus and modifier state are observed even during loading and
@@ -1160,57 +1317,7 @@ impl App {
                 [size.width, size.height],
                 self.modifiers,
             );
-            let pending_mode = intro.take_pending_window_mode();
-            let pending_size = intro.take_pending_window_size();
-            let pending_fps_cap = intro.take_pending_fps_cap();
-            let pending_audio = intro.take_pending_audio_mixer();
-            let pending_presenter = intro.take_pending_presenter_update();
-            if let Some(mode) = pending_mode {
-                self.apply_window_mode(mode);
-            }
-            if let Some(window_size) = pending_size {
-                self.apply_window_size(window_size);
-            }
-            if let Some(fps_cap) = pending_fps_cap {
-                self.apply_fps_cap(fps_cap);
-            }
-            if let Some(mixer) = pending_audio {
-                self.apply_audio_mixer(mixer);
-            }
-            if let Some(update) = pending_presenter {
-                let mut effective_msaa = None;
-                let mut window_px = [size.width, size.height];
-                if let Some(presenter) = &mut self.presenter {
-                    if let Some(layout) = update.frame_layout {
-                        presenter.set_frame_layout(layout);
-                        self.render_settings.frame_layout = layout;
-                    }
-                    if let Some(filter) = update.present_filter {
-                        presenter.set_present_filter(filter);
-                        self.render_settings.present_filter = filter;
-                    }
-                    if let Some(msaa) = update.msaa {
-                        self.render_settings.msaa = msaa;
-                        effective_msaa = Some(presenter.set_msaa(msaa));
-                    }
-                    let current = presenter.window.inner_size();
-                    window_px = [current.width, current.height];
-                }
-                if let (Some(intro), Some(presenter)) = (&mut self.intro, &self.presenter) {
-                    if let Err(error) = intro.finish_live_graphics_update(
-                        presenter,
-                        window_px,
-                        update.frame_layout,
-                        effective_msaa,
-                        update.present_filter.is_some(),
-                        update.reprepare_scenes,
-                    ) {
-                        eprintln!("Graphics: live settings update failed: {error}");
-                    }
-                    self.next_redraw = Instant::now();
-                    presenter.window.request_redraw();
-                }
-            }
+            self.drain_intro_pending_updates();
             if handled {
                 return;
             }
@@ -1434,6 +1541,10 @@ impl App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                self.poll_gamepad(event_loop);
+                if self.failure.is_some() {
+                    return;
+                }
                 if self.stage == 0 && self.poll_splash() {
                     let image = &self.assets.loading;
                     if let Some(presenter) = &mut self.presenter
@@ -2164,6 +2275,12 @@ pub fn run(
     });
     let now = Instant::now();
     let audio_mixer = crate::audio_bus::AudioMixer::from_settings(&render_settings);
+    let gamepad_config = crate::gamepad::Config {
+        enabled: render_settings.controller_enabled,
+        cursor_speed: render_settings.controller_cursor_speed,
+        camera_speed: render_settings.controller_camera_speed,
+        magnetism: render_settings.controller_magnetism,
+    };
     let mut app = App {
         intro_loading,
         intro_worker_done,
@@ -2209,6 +2326,8 @@ pub fn run(
         participant_left: Default::default(),
         input_modal: false,
         window_focus: None,
+        gamepad: crate::gamepad::GamepadController::new(gamepad_config),
+        last_real_mouse: None,
         frame_profile: std::env::var_os("OPENMT2001_PROFILE_PACE").map(|_| FrameProfile {
             started: now,
             frames: 0,

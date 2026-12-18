@@ -1909,6 +1909,151 @@ impl State {
             self.refresh_business_preview();
         }
     }
+    /// True when the Build Planner is on Step 2 (7x7 lot footprint placement).
+    pub fn is_grid_step(&self) -> bool {
+        self.step == 2
+    }
+    /// Center of the Accept/Build checkmark button in logical `640x480` space
+    /// when a valid building quote can be confirmed.
+    pub fn accept_button_center(&self) -> Option<[f32; 2]> {
+        self.can_confirm()
+            .then(|| [(ACCEPT[0] + ACCEPT[2]) * 0.5, (ACCEPT[1] + ACCEPT[3]) * 0.5])
+    }
+    /// Step across the projected 7x7 block lot grid along screen-space direction
+    /// `(dx, dy)` (`+dx = right`, `+dy = down`) for controller D-Pad snapping,
+    /// returning the target cell center in logical `640x480` coordinates.
+    pub fn grid_step_target(&self, dx: i32, dy: i32) -> Option<[f32; 2]> {
+        if self.step != 2 || (dx == 0 && dy == 0) {
+            return None;
+        }
+        let grid = self.grid.as_ref()?;
+        let centers = build_panel::cell_centers(grid);
+        let cur_idx = self
+            .pointer
+            .and_then(|p| {
+                build_panel::nearest_cell(&centers, p.map(|v| (v * 2.) as i32))
+                    .ok()
+                    .flatten()
+            })
+            .unwrap_or(3 * 7 + 3) as usize;
+        let cur_x = (cur_idx / 7) as i32;
+        let cur_y = (cur_idx % 7) as i32;
+        let origin = centers[cur_idx];
+        let dir = [dx as f32, dy as f32];
+        let mut best_idx = cur_idx;
+        let mut best_score = 0.0f32;
+        for (ox, oy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let nx = cur_x + ox;
+            let ny = cur_y + oy;
+            if !(0..7).contains(&nx) || !(0..7).contains(&ny) {
+                continue;
+            }
+            let ni = (nx * 7 + ny) as usize;
+            let vx = centers[ni][0] - origin[0];
+            let vy = centers[ni][1] - origin[1];
+            let len = (vx * vx + vy * vy).sqrt();
+            if len <= 1e-4 {
+                continue;
+            }
+            let score = (vx * dir[0] + vy * dir[1]) / len;
+            if score > best_score {
+                best_score = score;
+                best_idx = ni;
+            }
+        }
+        let target = centers[best_idx];
+        Some([target[0] * 0.5, target[1] * 0.5])
+    }
+    /// Controller bumper adjustment inside the Build Planner: scrolls the
+    /// business list on Step 1, or steps floors (or style when floors are
+    /// disabled) on Step 3.
+    pub fn adjust_with_bumpers(&mut self, delta: i32) -> bool {
+        if delta == 0
+            || self.message.is_some()
+            || self.placement_choices_pending
+            || self.placement_pending.is_some()
+        {
+            return false;
+        }
+        match self.step {
+            1 => {
+                self.scroll(-delta);
+                true
+            }
+            3 if self.kind != 2 => {
+                if self.design_slider_enabled(0) {
+                    if let Some(row) = self
+                        .business
+                        .and_then(|id| self.context.catalog.row(id as usize))
+                    {
+                        let min = word(row, 0x48) as i32;
+                        let max = word(row, 0x44) as i32;
+                        let next = (self.height + delta).clamp(min, max);
+                        if next != self.height {
+                            self.height = next;
+                            self.changed();
+                            return true;
+                        }
+                    }
+                    // Never silently bleed from Floors into Style at min/max.
+                    return false;
+                }
+                self.adjust_style_with_dpad(delta)
+            }
+            _ => false,
+        }
+    }
+    /// Cycles the building style variant on Step 3 (via D-Pad Left/Right).
+    pub fn adjust_style_with_dpad(&mut self, delta: i32) -> bool {
+        if delta == 0
+            || self.step != 3
+            || self.kind == 2
+            || self.message.is_some()
+            || self.placement_choices_pending
+            || self.placement_pending.is_some()
+            || !self.design_slider_enabled(1)
+        {
+            return false;
+        }
+        let count = self.design_count() as i32;
+        if count > 1 {
+            let next = (self.choices[self.quality] + delta).rem_euclid(count);
+            if next != self.choices[self.quality] {
+                self.choices[self.quality] = next;
+                self.changed();
+                return true;
+            }
+        }
+        false
+    }
+    /// Controller `B` ("Back" / "Cancel"): steps back one stage (`3 -> 2 -> 1 -> 0`)
+    /// using the native `previous_step` reset, or cancels and closes on step 0 /
+    /// when a blocking message is shown.
+    pub fn step_back_or_cancel(&mut self) -> bool {
+        self.drag = None;
+        self.slider_capture = None;
+        self.pressed = None;
+        if self.message.is_some() || self.step == 0 {
+            self.restore_property_mode = true;
+            self.close = true;
+            return true;
+        }
+        let step = self.step - 1;
+        self.release_reservation();
+        self.step = step;
+        if step == 1 {
+            self.enter_use_stage();
+        }
+        if step == 2 {
+            self.plate_cells = PlateCells::default();
+        }
+        self.quote = None;
+        self.reset_preview();
+        if step == 2 {
+            self.tutorial_activated = Some(89);
+        }
+        true
+    }
     // 424600 refreshes the commodity list from the current use row every service.
     fn refresh_business_preview(&mut self) {
         if self.step == 1 {

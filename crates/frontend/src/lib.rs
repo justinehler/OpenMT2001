@@ -62,6 +62,8 @@ pub mod comparison;
 #[cfg(test)]
 #[path = "../../../src/bin/frontend/construction_scaffold.rs"]
 pub mod construction_scaffold;
+#[path = "../../../src/bin/frontend/controller_hints.rs"]
+pub mod controller_hints;
 #[path = "../../../src/bin/frontend/cursor.rs"]
 pub mod cursor;
 #[path = "../../../src/bin/frontend/desktop_quit.rs"]
@@ -84,6 +86,8 @@ pub mod frame_profile;
 pub mod frame_target;
 #[path = "../../../src/bin/frontend/game_options.rs"]
 pub mod game_options;
+#[path = "../../../src/bin/frontend/gamepad.rs"]
+pub mod gamepad;
 #[path = "../../../src/bin/frontend/gameplay_sound.rs"]
 pub mod gameplay_sound;
 #[path = "../../../src/bin/frontend/landlord_medallions.rs"]
