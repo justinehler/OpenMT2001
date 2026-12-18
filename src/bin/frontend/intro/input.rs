@@ -359,7 +359,10 @@ impl Intro {
         }
         if apply.controller_changed() {
             let s = &self.engine_settings_ui.settings;
-            self.controller_hints_mode = s.controller_hints;
+            if apply.controller_hints.is_some() {
+                self.controller_hints_mode = s.controller_hints;
+                self.controller_hints_tracker.on_mode_changed();
+            }
             self.pending_controller_config = Some(crate::gamepad::Config {
                 enabled: s.controller_enabled,
                 cursor_speed: s.controller_cursor_speed,
@@ -427,12 +430,15 @@ impl Intro {
             sync_cursor(self, moved);
         }
 
-        // R3 cycles controller button hint bar visibility (Auto -> Off -> Always).
+        // R3 peeks or dismisses the button hint bar on demand without changing the saved mode.
         if actions.r3_pressed {
-            let apply = self
-                .engine_settings_ui
-                .toggle_controller_hints(&self.engine_store);
-            self.apply_engine_live(presenter, size, apply);
+            let ctx = self.controller_hint_context();
+            self.controller_hints_tracker.toggle_peek(
+                self.controller_hints_mode,
+                self.controller_active,
+                ctx,
+                Instant::now(),
+            );
         }
 
         // File/content notice modal: A or B dismisses.

@@ -163,10 +163,13 @@ const CONTROLLER_ROWS: [SettingRow; 5] = [
 ];
 
 pub const CONTROLLER_HINTS_CHOICES: &[ControllerHintsMode] = &[
-    ControllerHintsMode::Auto,
+    ControllerHintsMode::FirstUse,
+    ControllerHintsMode::Brief,
     ControllerHintsMode::Always,
     ControllerHintsMode::Off,
 ];
+
+pub const CURSOR_SPEED_CHOICES: &[u16] = &[50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300];
 
 /// Ordered frame layout options; adding a new `FrameLayout` variant is a 1-line
 /// addition here and in `frame_layout_label`.
@@ -488,7 +491,8 @@ impl SettingRow {
             Self::AudioMuted => bool_on_off(settings.audio_muted).into(),
             Self::ControllerEnabled => bool_on_off(settings.controller_enabled).into(),
             Self::ControllerHints => match settings.controller_hints {
-                ControllerHintsMode::Auto => "Auto".into(),
+                ControllerHintsMode::FirstUse => "First Use".into(),
+                ControllerHintsMode::Brief => "Brief".into(),
                 ControllerHintsMode::Always => "Always".into(),
                 ControllerHintsMode::Off => "Off".into(),
             },
@@ -617,7 +621,7 @@ pub struct LiveApply {
     pub audio_muted: Option<bool>,
     pub controller_enabled: Option<bool>,
     pub controller_hints: Option<ControllerHintsMode>,
-    pub controller_cursor_speed: Option<u8>,
+    pub controller_cursor_speed: Option<u16>,
     pub controller_camera_speed: Option<u8>,
     pub controller_magnetism: Option<bool>,
     pub needs_next_launch: bool,
@@ -730,15 +734,14 @@ impl EngineSettingsUi {
         self.controller_active = active;
     }
 
-    /// Cycle button hint bar visibility from the controller's `R3` shortcut and persist.
-    pub fn toggle_controller_hints(&mut self, store: &storage::Store) -> LiveApply {
-        let before = self.settings.clone();
-        self.settings.controller_hints = match self.settings.controller_hints {
-            ControllerHintsMode::Auto => ControllerHintsMode::Off,
-            ControllerHintsMode::Off => ControllerHintsMode::Always,
-            ControllerHintsMode::Always => ControllerHintsMode::Auto,
-        };
-        self.commit_change(&before, store, false)
+    /// Persist newly seen `FirstUse` hint contexts without altering any other setting.
+    pub fn persist_controller_hints_seen(&mut self, seen_mask: u8, store: &storage::Store) {
+        if self.settings.controller_hints_seen == seen_mask {
+            return;
+        }
+        self.settings.controller_hints_seen = seen_mask;
+        self.startup.controller_hints_seen = seen_mask;
+        let _ = store.save(&self.settings);
     }
 
     pub fn visible(&self) -> bool {
@@ -1122,7 +1125,7 @@ impl EngineSettingsUi {
             }
             SettingRow::ControllerCursorSpeed => {
                 s.controller_cursor_speed =
-                    cycle_stepped_u8(s.controller_cursor_speed, CAMERA_SPEED_CHOICES, direction);
+                    cycle_stepped_u16(s.controller_cursor_speed, CURSOR_SPEED_CHOICES, direction);
             }
             SettingRow::ControllerCameraSpeed => {
                 s.controller_camera_speed =
@@ -1497,7 +1500,7 @@ impl EngineSettingsUi {
                     ("LB/RB", BadgeTone::Neutral, "Orbit Camera / Tabs"),
                     ("LT/RT", BadgeTone::Neutral, "Zoom Out / Zoom In"),
                     ("D-Pad", BadgeTone::Neutral, "Speed / Grid Snap / Nav"),
-                    ("L3/R3", BadgeTone::Neutral, "Center Cursor / Hints"),
+                    ("L3/R3", BadgeTone::Neutral, "Center / Peek Hints"),
                 ];
                 const RIGHT_COL: [(&str, BadgeTone, &str); 6] = [
                     ("A", BadgeTone::Green, "Select / Click / Bid +"),
@@ -1744,6 +1747,27 @@ fn cycle_stepped_u8(current: u8, values: &[u8], direction: i32) -> u8 {
     }
 }
 
+fn cycle_stepped_u16(current: u16, values: &[u16], direction: i32) -> u16 {
+    if let Some(index) = values.iter().position(|&v| v == current) {
+        let next = (index as i32 + direction).rem_euclid(values.len() as i32) as usize;
+        return values[next];
+    }
+    if direction < 0 {
+        values
+            .iter()
+            .rev()
+            .copied()
+            .find(|&v| v < current)
+            .unwrap_or(*values.last().unwrap())
+    } else {
+        values
+            .iter()
+            .copied()
+            .find(|&v| v > current)
+            .unwrap_or(values[0])
+    }
+}
+
 fn cycle_f32(current: f32, values: &[f32], direction: i32) -> f32 {
     let index = values.iter().position(|&v| (v - current).abs() < 1e-4);
     let index = index.map_or(if direction < 0 { values.len() - 1 } else { 0 }, |i| {
@@ -1856,7 +1880,7 @@ mod tests {
             (SettingRow::ControllerHints, CONTROLLER_HINTS_CHOICES.len()),
             (
                 SettingRow::ControllerCursorSpeed,
-                CAMERA_SPEED_CHOICES.len(),
+                CURSOR_SPEED_CHOICES.len(),
             ),
             (
                 SettingRow::ControllerCameraSpeed,
@@ -2686,27 +2710,32 @@ mod tests {
 
         ui.set_tab(SettingsTab::Controller);
         let hints = ui.cycle_row(SettingRow::ControllerHints, 1, &store);
-        assert_eq!(hints.controller_hints, Some(ControllerHintsMode::Always));
+        assert_eq!(hints.controller_hints, Some(ControllerHintsMode::Brief));
         assert!(hints.controller_changed());
         assert_eq!(ui.settings.preset, Preset::Enhanced);
 
         let cur = ui.cycle_row(SettingRow::ControllerCursorSpeed, 1, &store);
         assert_eq!(cur.controller_cursor_speed, Some(125));
+        // Stepping up reaches 300%.
+        for _ in 0..7 {
+            ui.cycle_row(SettingRow::ControllerCursorSpeed, 1, &store);
+        }
+        assert_eq!(ui.settings.controller_cursor_speed, 300);
         let cam = ui.cycle_row(SettingRow::ControllerCameraSpeed, -1, &store);
         assert_eq!(cam.controller_camera_speed, Some(75));
         let mag = ui.cycle_row(SettingRow::ControllerMagnetism, 1, &store);
         assert_eq!(mag.controller_magnetism, Some(false));
 
         let reloaded = storage::load(&scratch.0, &path).unwrap();
-        assert_eq!(reloaded.controller_hints, ControllerHintsMode::Always);
-        assert_eq!(reloaded.controller_cursor_speed, 125);
+        assert_eq!(reloaded.controller_hints, ControllerHintsMode::Brief);
+        assert_eq!(reloaded.controller_cursor_speed, 300);
         assert_eq!(reloaded.controller_camera_speed, 75);
         assert!(!reloaded.controller_magnetism);
 
         // Resetting graphics preset preserves controller host preferences.
         ui.reset_to_original(&store);
-        assert_eq!(ui.settings.controller_hints, ControllerHintsMode::Always);
-        assert_eq!(ui.settings.controller_cursor_speed, 125);
+        assert_eq!(ui.settings.controller_hints, ControllerHintsMode::Brief);
+        assert_eq!(ui.settings.controller_cursor_speed, 300);
         assert_eq!(ui.settings.controller_camera_speed, 75);
         assert!(!ui.settings.controller_magnetism);
     }
