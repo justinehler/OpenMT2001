@@ -551,6 +551,9 @@ impl Load {
         };
         ui::list_slider_extent(rows, visible) as usize
     }
+    pub fn back(&mut self) {
+        self.activate(1);
+    }
     pub fn scroll(&mut self, delta: i32) {
         if self.prompt_pending() {
             return;

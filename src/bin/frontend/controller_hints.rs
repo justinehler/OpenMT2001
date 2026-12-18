@@ -14,8 +14,9 @@ use crate::{
 use openmt2001::render::{PreparedScene, Renderer};
 use std::cell::RefCell;
 
-/// Standard bottom-edge bar bounds (`640x480` logical UI canvas).
-pub const BAR_BOUNDS: [f32; 4] = [18., 456., 622., 476.];
+/// Standard bottom-edge bar bounds (`640x480` logical UI canvas),
+/// 1px clear below `EngineSettingsButton::HINT_BOUNDS` (`y = 443..457`).
+pub const BAR_BOUNDS: [f32; 4] = [18., 458., 622., 477.];
 /// Raised bar bounds when the original `GAME PAUSED` band occupies `y = 450..480`.
 pub const PAUSED_BAR_BOUNDS: [f32; 4] = [18., 426., 622., 446.];
 
@@ -62,7 +63,6 @@ pub enum HintContext {
     MainMenu,
     CityView {
         paused: bool,
-        block_selected: bool,
     },
     StrategicMap {
         paused: bool,
@@ -276,9 +276,14 @@ impl HintContext {
                 label: "Back",
             },
             HintItem {
-                badge: "RS",
+                badge: "LB/RB",
                 tone: BadgeTone::Neutral,
-                label: "Pan",
+                label: "Orbit",
+            },
+            HintItem {
+                badge: "LT/RT",
+                tone: BadgeTone::Neutral,
+                label: "Zoom",
             },
         ];
         const BUILD_GRID_CONFIRM: &[HintItem] = &[
@@ -615,8 +620,8 @@ mod tests {
             // Original pause banner occupies y = 450..480.
             assert!(PAUSED_BAR_BOUNDS[3] < 450.0);
             assert!(PAUSED_BAR_BOUNDS[1] > 400.0);
-            // Non-paused bar stays below EngineSettingsButton HINT_BOUNDS (y = 443..457).
-            assert!(BAR_BOUNDS[1] >= 456.0);
+            // Non-paused bar stays cleanly below EngineSettingsButton HINT_BOUNDS (y = 443..457).
+            assert!(BAR_BOUNDS[1] > 457.0);
         }
     }
 
@@ -625,14 +630,8 @@ mod tests {
         let contexts = [
             HintContext::SplashOrIntro,
             HintContext::MainMenu,
-            HintContext::CityView {
-                paused: false,
-                block_selected: false,
-            },
-            HintContext::CityView {
-                paused: true,
-                block_selected: true,
-            },
+            HintContext::CityView { paused: false },
+            HintContext::CityView { paused: true },
             HintContext::StrategicMap { paused: false },
             HintContext::StrategicMap { paused: true },
             HintContext::BuildPlanner {

@@ -423,7 +423,8 @@ impl PhysicalInput {
         if !self.gamepad_camera.is_zero() {
             let gp = self.gamepad_camera;
             let orbit_dx = (gp.orbit_x * 10.0).round() as i32;
-            let raw_zoom_dy = (-gp.zoom * 12.0).round() as i32;
+            // Positive dy zooms in (matching wheel_zoom); gp.zoom = rt - lt (+1 = RT zoom in).
+            let raw_zoom_dy = (gp.zoom * 12.0).round() as i32;
             let zoom_dy = if invert_vertical {
                 -raw_zoom_dy
             } else {
@@ -1030,6 +1031,34 @@ mod modern_camera_tests {
         assert_eq!(
             input.camera_snapshot(false, false).unwrap().0,
             [false, true, false, false]
+        );
+    }
+
+    #[test]
+    fn gamepad_triggers_zoom_in_with_rt_and_out_with_lt() {
+        let mut input = PhysicalInput::default();
+        // RT (+1.0) produces positive dy (zoom in, matching scroll-up wheel_zoom).
+        input.set_gamepad_camera(crate::gamepad::CameraAxes {
+            zoom: 1.0,
+            ..Default::default()
+        });
+        let (_, buttons, delta) = input.camera_snapshot(false, false).unwrap();
+        assert_eq!(buttons, [false, true]);
+        assert!(
+            delta[1] > 0,
+            "RT zoom in must yield positive dy, got {delta:?}"
+        );
+
+        // LT (-1.0) produces negative dy (zoom out).
+        input.set_gamepad_camera(crate::gamepad::CameraAxes {
+            zoom: -1.0,
+            ..Default::default()
+        });
+        let (_, buttons, delta) = input.camera_snapshot(false, false).unwrap();
+        assert_eq!(buttons, [false, true]);
+        assert!(
+            delta[1] < 0,
+            "LT zoom out must yield negative dy, got {delta:?}"
         );
     }
 }

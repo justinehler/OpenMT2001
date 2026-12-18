@@ -2755,7 +2755,10 @@ impl Intro {
         self.controller_active = active;
         self.engine_settings_ui
             .set_controller_status(device, active);
-        if !active {
+        if active {
+            // Virtual cursor positioning must never trigger mouse edge-scrolling.
+            self.camera_physical.set_edge_pointer(None, [0, 0]);
+        } else {
             self.camera_physical
                 .set_gamepad_camera(crate::gamepad::CameraAxes::default());
         }
@@ -2787,7 +2790,15 @@ impl Intro {
         use crate::controller_hints::HintContext;
         if let Some(view) = &self.inspection {
             let paused = view.pause_blocks_options();
-            if view.prompts.visible() || view.game_options.quit_prompt.request().is_some() {
+            // Highest priority: Options quit prompt, then Options / Settings / Save modals
+            // (which can sit on top of city prompts, auctions, planning, or adjustment).
+            if view.game_options.quit_prompt.request().is_some() {
+                return HintContext::Dialog { paused };
+            }
+            if view.options_visible() || view.settings_visible() || view.save_visible() {
+                return HintContext::MainMenu;
+            }
+            if view.prompts.visible() {
                 return HintContext::Dialog { paused };
             }
             if view.auction_visible() {
@@ -2803,16 +2814,10 @@ impl Intro {
             if view.adjustment.is_some() {
                 return HintContext::BusinessAdjustment { paused };
             }
-            if view.options_visible() || view.settings_visible() || view.save_visible() {
-                return HintContext::MainMenu;
-            }
             if view.strategic {
                 return HintContext::StrategicMap { paused };
             }
-            return HintContext::CityView {
-                paused,
-                block_selected: view.selected.is_some(),
-            };
+            return HintContext::CityView { paused };
         }
         if self.menu.is_some() {
             HintContext::MainMenu

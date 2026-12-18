@@ -523,10 +523,11 @@ mod platform {
 
     impl PlatformBackend {
         pub fn new() -> Self {
-            unsafe {
-                // Keep controller input foreground-only, matching keyboard/mouse focus rules.
-                GCController::setShouldMonitorBackgroundEvents(false);
-            }
+            // Keep initialization completely lazy until the first `poll()`
+            // inside the active AppKit run loop (and avoid macOS 11.3-only
+            // selectors like `setShouldMonitorBackgroundEvents`; background
+            // monitoring already defaults to NO and `GamepadController::poll`
+            // gates on window focus).
             Self
         }
 
@@ -687,6 +688,8 @@ mod platform {
     const ABS_MAX: usize = 0x3f;
     const ABS_BYTES: usize = (ABS_MAX + 8) / 8;
 
+    const KEY_BACK: usize = 0x9e;
+
     const BTN_SOUTH: usize = 0x130;
     const BTN_EAST: usize = 0x131;
     const BTN_NORTH: usize = 0x133;
@@ -710,6 +713,8 @@ mod platform {
     const ABS_RX: u32 = 0x03;
     const ABS_RY: u32 = 0x04;
     const ABS_RZ: u32 = 0x05;
+    const ABS_GAS: u32 = 0x09;
+    const ABS_BRAKE: u32 = 0x0a;
     const ABS_HAT0X: u32 = 0x10;
     const ABS_HAT0Y: u32 = 0x11;
 
@@ -875,6 +880,9 @@ mod platform {
                     return None;
                 }
                 let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
                 if err.kind() == std::io::ErrorKind::WouldBlock {
                     break;
                 }
@@ -896,16 +904,37 @@ mod platform {
             let left_x = self.read_abs(ABS_X).map_or(0.0, normalize_signed);
             // Linux evdev ABS_Y/ABS_RY are negative=up; negate so +1.0 = up.
             let left_y = self.read_abs(ABS_Y).map_or(0.0, |i| -normalize_signed(i));
-            let right_x = self.read_abs(ABS_RX).map_or(0.0, normalize_signed);
-            let right_y = self.read_abs(ABS_RY).map_or(0.0, |i| -normalize_signed(i));
-            let left_trigger = self
-                .read_abs(ABS_Z)
-                .map(normalize_trigger)
-                .unwrap_or_else(|| if test_bit(&keys, BTN_TL2) { 1.0 } else { 0.0 });
-            let right_trigger = self
-                .read_abs(ABS_RZ)
-                .map(normalize_trigger)
-                .unwrap_or_else(|| if test_bit(&keys, BTN_TR2) { 1.0 } else { 0.0 });
+            // Stock Linux `hid-generic` Bluetooth Xbox controllers report right stick
+            // on ABS_Z/ABS_RZ (without ABS_RX/ABS_RY) and triggers on ABS_BRAKE/ABS_GAS.
+            let hid_generic_bt = !test_bit(&self.has_abs, ABS_RX as usize)
+                && !test_bit(&self.has_abs, ABS_RY as usize)
+                && (test_bit(&self.has_abs, ABS_BRAKE as usize)
+                    || test_bit(&self.has_abs, ABS_GAS as usize));
+            let (right_x, right_y, left_trigger, right_trigger) = if hid_generic_bt {
+                let rx = self.read_abs(ABS_Z).map_or(0.0, normalize_signed);
+                let ry = self.read_abs(ABS_RZ).map_or(0.0, |i| -normalize_signed(i));
+                let lt = self
+                    .read_abs(ABS_BRAKE)
+                    .map(normalize_trigger)
+                    .unwrap_or_else(|| if test_bit(&keys, BTN_TL2) { 1.0 } else { 0.0 });
+                let rt = self
+                    .read_abs(ABS_GAS)
+                    .map(normalize_trigger)
+                    .unwrap_or_else(|| if test_bit(&keys, BTN_TR2) { 1.0 } else { 0.0 });
+                (rx, ry, lt, rt)
+            } else {
+                let rx = self.read_abs(ABS_RX).map_or(0.0, normalize_signed);
+                let ry = self.read_abs(ABS_RY).map_or(0.0, |i| -normalize_signed(i));
+                let lt = self
+                    .read_abs(ABS_Z)
+                    .map(normalize_trigger)
+                    .unwrap_or_else(|| if test_bit(&keys, BTN_TL2) { 1.0 } else { 0.0 });
+                let rt = self
+                    .read_abs(ABS_RZ)
+                    .map(normalize_trigger)
+                    .unwrap_or_else(|| if test_bit(&keys, BTN_TR2) { 1.0 } else { 0.0 });
+                (rx, ry, lt, rt)
+            };
             let hat_x = self.read_abs(ABS_HAT0X).map_or(0, |i| i.value);
             let hat_y = self.read_abs(ABS_HAT0Y).map_or(0, |i| i.value);
 
@@ -925,7 +954,7 @@ mod platform {
                     y: test_bit(&keys, BTN_WEST),
                     lb: test_bit(&keys, BTN_TL),
                     rb: test_bit(&keys, BTN_TR),
-                    view: test_bit(&keys, BTN_SELECT),
+                    view: test_bit(&keys, BTN_SELECT) || test_bit(&keys, KEY_BACK),
                     start: test_bit(&keys, BTN_START),
                     l3: test_bit(&keys, BTN_THUMBL),
                     r3: test_bit(&keys, BTN_THUMBR),

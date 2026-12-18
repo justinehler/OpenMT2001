@@ -395,7 +395,7 @@ impl Intro {
         use crate::engine_settings_ui::KeyAction;
         use winit::{
             event::MouseButton,
-            keyboard::{Key, KeyCode, NamedKey, PhysicalKey},
+            keyboard::{KeyCode, NamedKey, PhysicalKey},
         };
 
         let _scope = self.assets.inputs.capabilities.enter();
@@ -465,26 +465,32 @@ impl Intro {
                 .set_gamepad_camera(crate::gamepad::CameraAxes::default());
             let mut apply = crate::engine_settings_ui::LiveApply::default();
             if actions.dpad.up {
+                self.engine_settings_ui.pointer(None);
                 apply = self
                     .engine_settings_ui
                     .handle_key(KeyAction::Up, &self.engine_store);
             } else if actions.dpad.down {
+                self.engine_settings_ui.pointer(None);
                 apply = self
                     .engine_settings_ui
                     .handle_key(KeyAction::Down, &self.engine_store);
             } else if actions.dpad.left {
+                self.engine_settings_ui.pointer(None);
                 apply = self
                     .engine_settings_ui
                     .handle_key(KeyAction::Left, &self.engine_store);
             } else if actions.dpad.right {
+                self.engine_settings_ui.pointer(None);
                 apply = self
                     .engine_settings_ui
                     .handle_key(KeyAction::Right, &self.engine_store);
             } else if actions.lb_pressed {
+                self.engine_settings_ui.pointer(None);
                 apply = self
                     .engine_settings_ui
                     .handle_key(KeyAction::PrevTab, &self.engine_store);
             } else if actions.rb_pressed {
+                self.engine_settings_ui.pointer(None);
                 apply = self
                     .engine_settings_ui
                     .handle_key(KeyAction::NextTab, &self.engine_store);
@@ -531,8 +537,8 @@ impl Intro {
                     }
                 }
                 if let Some(menu) = &mut self.menu {
-                    if actions.b_pressed && !menu.desktop_input_blocked() {
-                        menu.key(&Key::Named(NamedKey::Escape), false, false);
+                    if actions.b_pressed {
+                        menu.back();
                     }
                     let mut scroll = actions.scroll_steps;
                     if actions.dpad.up {
@@ -566,34 +572,93 @@ impl Intro {
                 .set_gamepad_camera(crate::gamepad::CameraAxes::default());
         }
 
-        // Priority 1: Modal prompt / confirmation dialog.
-        let prompt_visible = self.inspection.as_ref().is_some_and(|view| {
-            view.prompts.visible() || view.game_options.quit_prompt.request().is_some()
+        // Priority 1: Quit confirmation prompt over In-Game Options.
+        let quit_prompt_visible = self
+            .inspection
+            .as_ref()
+            .is_some_and(|view| view.game_options.quit_prompt.request().is_some());
+        if quit_prompt_visible {
+            if let Some(down) = actions.left_button {
+                if self.controller_hovering_interactive() || !down {
+                    self.inspection_mouse(MouseButton::Left, down);
+                } else if down {
+                    self.dialog_keys.tap_controller(0);
+                }
+            }
+            if actions.b_pressed {
+                self.dialog_keys.tap_controller(1);
+            }
+            return Ok((snapped_cursor, menu_click));
+        }
+
+        // Priority 2: In-Game Save / Settings / Options overlays (sit above prompts,
+        // auctions, build planning, and business adjustment when opened).
+        let options_overlay_visible = self.inspection.as_ref().is_some_and(|view| {
+            view.save_visible() || view.settings_visible() || view.options_visible()
         });
+        if options_overlay_visible {
+            if let Some(down) = actions.left_button {
+                let available = self.engine_button_available();
+                match self.engine_button.mouse_left(down, available) {
+                    crate::engine_settings_button::Click::Ignored => {
+                        self.inspection_mouse(MouseButton::Left, down);
+                    }
+                    crate::engine_settings_button::Click::Taken => {}
+                    crate::engine_settings_button::Click::Open => {
+                        self.open_engine_settings();
+                        return Ok((snapped_cursor, menu_click));
+                    }
+                }
+            }
+            if actions.b_pressed
+                && let Some(view) = &mut self.inspection
+            {
+                if view.save_visible() {
+                    view.save_dialog.back();
+                } else if view.settings_visible() {
+                    view.settings_menu.back();
+                } else if view.options_visible()
+                    && let Err(error) = view.close_options()
+                {
+                    eprintln!("[Options] {error}");
+                }
+            }
+            let mut scroll = actions.scroll_steps;
+            if actions.dpad.up {
+                scroll -= 1;
+            }
+            if actions.dpad.down {
+                scroll += 1;
+            }
+            if scroll != 0 {
+                self.inspection_scroll(scroll);
+            }
+            return Ok((snapped_cursor, menu_click));
+        }
+
+        // Priority 3: In-city modal prompt / notice dialog.
+        let prompt_visible = self
+            .inspection
+            .as_ref()
+            .is_some_and(|view| view.prompts.visible());
         if prompt_visible {
             if let Some(down) = actions.left_button {
                 if self.controller_hovering_interactive() || !down {
                     self.inspection_mouse(MouseButton::Left, down);
                 } else if down {
-                    self.dialog_physical_sample(process_frontend::PhysicalSample::Key {
-                        key: PhysicalKey::Code(KeyCode::Enter),
-                        down: true,
-                        repeat: false,
-                    });
-                    self.dialog_physical_sample(process_frontend::PhysicalSample::Key {
-                        key: PhysicalKey::Code(KeyCode::Enter),
-                        down: false,
-                        repeat: false,
-                    });
+                    self.dialog_keys.tap_controller(0);
                 }
             }
             if actions.b_pressed {
+                self.dialog_keys.tap_controller(1);
+            }
+            if actions.start_pressed {
                 self.inspection_keyboard(NamedKey::Escape, true, true)?;
             }
             return Ok((snapped_cursor, menu_click));
         }
 
-        // Priority 2: Auction panel — 1-button fast bidding (A/X/Y = Bid +/++/+++, B = Pass).
+        // Priority 4: Auction panel — 1-button fast bidding (A/X/Y = Bid +/++/+++, B = Pass).
         let auction_visible = self
             .inspection
             .as_ref()
@@ -612,7 +677,8 @@ impl Intro {
             } else if actions.y_pressed {
                 auction_shortcut = Some(2u32);
             } else if actions.b_pressed {
-                auction_shortcut = Some(3u32);
+                // Button indices: 0=+50, 1=+100, 2=+500, 3=Pull Out, 4=Pass.
+                auction_shortcut = Some(4u32);
             }
             if let Some(btn) = auction_shortcut
                 && let Some(view) = &mut self.inspection
@@ -643,7 +709,8 @@ impl Intro {
             return Ok((snapped_cursor, menu_click));
         }
 
-        // Priority 3: Build Planner — D-Pad 7x7 grid snapping, X = Build, LB/RB = Adjust.
+        // Priority 5: Build Planner — D-Pad 7x7 grid snapping (or Step 3 style),
+        // X = Build, LB/RB = Adjust, B = Step Back / Cancel.
         let planning_open = self
             .inspection
             .as_ref()
@@ -651,15 +718,21 @@ impl Intro {
         if planning_open {
             let dcol = i32::from(actions.dpad.right) - i32::from(actions.dpad.left);
             let drow = i32::from(actions.dpad.down) - i32::from(actions.dpad.up);
-            if (dcol != 0 || drow != 0)
-                && let Some(target) = self
+            if dcol != 0 || drow != 0 {
+                if let Some(target) = self
                     .inspection
                     .as_ref()
                     .and_then(|v| v.planning.as_ref())
                     .and_then(|p| p.grid_step_target(dcol, drow))
-            {
-                sync_cursor(self, target);
-                snapped_cursor = Some(target);
+                {
+                    sync_cursor(self, target);
+                    snapped_cursor = Some(target);
+                } else if dcol != 0
+                    && let Some(planning) =
+                        self.inspection.as_mut().and_then(|v| v.planning.as_mut())
+                {
+                    planning.adjust_style_with_dpad(dcol);
+                }
             }
             if actions.lb_pressed || actions.rb_pressed {
                 let delta = if actions.rb_pressed { 1 } else { -1 };
@@ -687,7 +760,15 @@ impl Intro {
             if let Some(down) = actions.left_button {
                 self.inspection_mouse(MouseButton::Left, down);
             }
-            if actions.b_pressed {
+            if actions.b_pressed
+                && let Some(planning) = self
+                    .inspection
+                    .as_mut()
+                    .and_then(|view| view.planning.as_mut())
+            {
+                planning.step_back_or_cancel();
+            }
+            if actions.start_pressed {
                 self.inspection_keyboard(NamedKey::Escape, true, true)?;
             }
             if actions.scroll_steps != 0 {
@@ -696,7 +777,7 @@ impl Intro {
             return Ok((snapped_cursor, menu_click));
         }
 
-        // Priority 4: Live City, Strategic Map, Business Adjustment, and In-Game Options.
+        // Priority 6: Live City, Strategic Map, Business Adjustment, and Resident View.
         if let Some(down) = actions.left_button {
             let available = self.engine_button_available();
             match self.engine_button.mouse_left(down, available) {
@@ -712,16 +793,21 @@ impl Intro {
         }
 
         if actions.b_pressed {
-            let close_overlay = self.inspection.as_ref().is_some_and(|view| {
-                view.adjustment.is_some()
-                    || view.save_visible()
-                    || view.options_visible()
-                    || view.settings_visible()
-                    || view.citizen.active.is_some()
-            });
-            if close_overlay {
-                self.inspection_keyboard(NamedKey::Escape, true, true)?;
-            } else {
+            let mut handled_overlay = false;
+            if let Some(view) = &mut self.inspection {
+                if let Some(adjustment) = &mut view.adjustment {
+                    if adjustment.request_close() {
+                        view.adjustment = None;
+                    }
+                    handled_overlay = true;
+                } else if view.citizen.active.is_some() {
+                    if let Err(error) = view.close_citizen() {
+                        eprintln!("[Citizen] {error}");
+                    }
+                    handled_overlay = true;
+                }
+            }
+            if !handled_overlay {
                 // In the open city, B acts as right-click back/deselect.
                 self.inspection_mouse(MouseButton::Right, true);
                 self.inspection_mouse(MouseButton::Right, false);
@@ -1234,7 +1320,14 @@ impl Intro {
         }
     }
     pub fn inspection_cursor(&mut self, position: [f64; 2], size: [u32; 2]) {
-        self.camera_physical.set_edge_pointer(Some(position), size);
+        self.camera_physical.set_edge_pointer(
+            if self.controller_active {
+                None
+            } else {
+                Some(position)
+            },
+            size,
+        );
         if let Some(view) = &mut self.inspection {
             if view.adjustment.is_none()
                 && !view.options_visible()

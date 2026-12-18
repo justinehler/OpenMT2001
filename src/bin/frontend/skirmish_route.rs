@@ -551,6 +551,25 @@ impl Route {
         Ok(())
     }
     /// A failed start returns to the roster; a successful one hides it.
+    pub fn back(&mut self) {
+        if self.notice.take().is_some() {
+            return;
+        }
+        if self.roster.as_ref().is_some_and(|r| r.visible) {
+            if let Some(setup) = &self.setup {
+                let catalog = setup.catalog.clone();
+                let profile = self.profile.clone();
+                if let Err(error) = self.open(catalog, &profile, self.token, self.save_root.clone())
+                {
+                    fail(error);
+                }
+            }
+            return;
+        }
+        if let Some(setup) = self.setup.as_mut().filter(|s| s.visible) {
+            setup.visible = false;
+        }
+    }
     pub fn finish(&mut self, error: Option<String>) {
         self.busy = false;
         self.press = None;

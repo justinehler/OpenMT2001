@@ -87,7 +87,7 @@ Once in the menu, create a profile, start a city, test saving/loading (`F5` / `F
 
 | Hotkey | Action |
 | --- | --- |
-| `F10` | Toggle **Engine Settings** (**Display**, **Controls & Sim**, **Audio**) anywhere. |
+| `Cmd+,` / `Ctrl+,` / `F10` | Toggle **Engine Settings** (**Display**, **Controls & Sim**, **Audio**, **Controller**) anywhere. |
 | `F3` | Toggle the live FPS / frame-time HUD. |
 | `F5` / `F9` | Quick-Save / Quick-Load (`quicksave.sav`, single-player only). |
 | `F8` or `Alt+Shift+M` | Quick-mute / unmute all audio. |
@@ -96,7 +96,7 @@ Once in the menu, create a profile, start a city, test saving/loading (`F5` / `F
 | `Shift+4` | Cycle `8x` / `16x` Turbo Speed (enable in `F10` → **Controls & Sim**; single-player only). |
 | `F12` or `Alt+F5` | Save a PNG screenshot (shows a brief HUD toast). |
 
-Audio mixer, camera feel, FPS cap, FPS HUD, and turbo speed apply live. Display/GPU pipeline changes (like switching presets or `frame_layout = widescreen`) apply after a restart.
+All display, audio, camera, simulation, and controller settings apply live without restarting (custom texture override packs take effect on the next scene load). Gamepads (Xbox, PlayStation, Steam Deck over Bluetooth or USB) work out of the box with auto-switching to/from mouse & keyboard; press `View` on the controller for **Engine Settings → Controller** to adjust cursor/camera speeds, magnetism, and button hints or view the controls card.
 
 For custom `<user_data>/maps/` Skirmish `.lua` maps, HD PNG texture overrides, and headless benchmarks, see [docs/MODDING.md](MODDING.md).
 

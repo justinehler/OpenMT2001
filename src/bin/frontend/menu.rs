@@ -1562,6 +1562,35 @@ impl Menu {
         self.select(self.selected, pressed);
         self.service_picker_controls(false, pressed);
     }
+    /// Controller `B` ("Back"): invokes the active frontend screen's native
+    /// Back/Cancel action one level at a time.
+    pub fn back(&mut self) {
+        if self.desktop_quit.active() {
+            self.desktop_reply(1);
+            return;
+        }
+        if self.desktop_input_blocked() {
+            return;
+        }
+        if self.multiplayer.visible {
+            self.multiplayer.back();
+        } else if self.skirmish.visible() {
+            self.skirmish.back();
+        } else if self.settings.page.is_some() {
+            self.settings.back();
+        } else if self.single.visible {
+            self.single.back();
+        } else if self.load.visible {
+            self.load.back();
+        } else if self.profile.visible {
+            self.profile.back();
+        } else if self.single_mode {
+            self.single_mode = false;
+            self.selected = None;
+        }
+        self.dirty = true;
+        self.sync_main_panel();
+    }
     pub fn activate(&mut self) {
         self.activate_inner();
         self.sync_main_panel();

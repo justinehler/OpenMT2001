@@ -755,6 +755,20 @@ impl View {
         self.scroll_capture = None;
         self.clear_arrow_repeats();
     }
+    /// Controller `B` ("Back"): dismisses an open confirmation/name modal first,
+    /// otherwise closes the Save dialog when idle.
+    pub fn back(&mut self) {
+        if self.busy {
+            return;
+        }
+        if self.modal.is_some() {
+            self.modal = None;
+            self.modal_pressed = None;
+            self.cue_latch = None;
+        } else {
+            self.close();
+        }
+    }
     pub fn selected_name(&self) -> Option<&str> {
         self.selected_slot().map(|s| s.name.as_str())
     }
