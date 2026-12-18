@@ -151,10 +151,11 @@ class WorkflowSigningTests(unittest.TestCase):
             publish = workflow_job("publish", name)
             self.assertIn(f"if: always() && needs.{dependency}.result == 'success' && "
                           f"needs.{dependency}.outputs.build-result == 'success'", publish)
-            self.assertRegex(publish, r"(?m)^    needs: \[build, macos-sign\]$")
+            self.assertRegex(publish, r"(?m)^    needs: \[build, macos-sign, windows-sign\]$")
             self.assertIn("macOS build is ad-hoc sealed (not notarized)", content)
             self.assertIn("${{ steps.archives.outputs.macos_signed }}", content)
-            self.assertIn('--notes "$macos_notice"' if name == "release.yml" else "${macos_notice}", content)
+            self.assertIn("${{ steps.archives.outputs.windows_signed }}", content)
+            self.assertIn('--notes "${macos_notice}. ${windows_notice}."' if name == "release.yml" else "${macos_notice}", content)
             self.assertIn("select-artifacts dist", content)
             self.assertNotIn("merge-multiple: true", content)
             steps = workflow_steps("publish", name)
@@ -297,8 +298,46 @@ class ArtifactSelectionTests(unittest.TestCase):
                 result = subprocess.run([sys.executable, str(ROOT / "packaging/package.py"), "select-artifacts",
                                          str(artifacts), "--github-output", str(output)],
                                         capture_output=True, text=True, check=True)
-                self.assertEqual(output.read_text(), f"macos_signed={str('signed' in kinds).lower()}\n")
+                self.assertEqual(
+                    output.read_text(),
+                    f"macos_signed={str('signed' in kinds).lower()}\nwindows_signed=false\n",
+                )
                 self.assertIn("Selected macOS artifact:", result.stdout)
+                self.assertIn("Selected Windows artifacts: unsigned", result.stdout)
+
+    def test_prefers_signed_windows_artifacts_and_rejects_half_signed_pair(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root, ("signed", "adhoc"))
+            for artifact, name, payload in (
+                ("openmt2001-windows-x86_64-signed", "openmt2001-windows-x86_64.zip", b"signed-win-zip"),
+                ("openmt2001-windows-x86_64-installer-signed", "openmt2001-windows-x86_64-setup.exe", b"signed-win-exe"),
+            ):
+                folder = root / artifact
+                folder.mkdir()
+                (folder / name).write_bytes(payload)
+            macos_signed, windows_signed = package.select_artifacts_status(root)
+            self.assertTrue(macos_signed)
+            self.assertTrue(windows_signed)
+            self.assertEqual((root / "openmt2001-windows-x86_64.zip").read_bytes(), b"signed-win-zip")
+            self.assertEqual((root / "openmt2001-windows-x86_64-setup.exe").read_bytes(), b"signed-win-exe")
+            self.assertFalse((root / "openmt2001-windows-x86_64-signed").exists())
+            self.assertFalse((root / "openmt2001-windows-x86_64-installer-signed").exists())
+
+        for single_artifact, filename in (
+            ("openmt2001-windows-x86_64-signed", "openmt2001-windows-x86_64.zip"),
+            ("openmt2001-windows-x86_64-installer-signed", "openmt2001-windows-x86_64-setup.exe"),
+        ):
+            with self.subTest(single=single_artifact), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.fixture(root, ("adhoc",))
+                folder = root / single_artifact
+                folder.mkdir()
+                (folder / filename).write_bytes(b"half-signed")
+                before = set(root.rglob("*"))
+                with self.assertRaisesRegex(ValueError, "Signed Windows zip and installer"):
+                    package.select_artifacts_status(root)
+                self.assertEqual(set(root.rglob("*")), before)
 
 
 class RearchiveTests(unittest.TestCase):
