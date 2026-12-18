@@ -141,6 +141,31 @@ same run (`gh run rerun <run-id> --failed`): signing runs again and the
 publish job, which depends on it, creates the release with the signed files.
 See Apple's [notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).
 
-The Windows signing step is an explicit disabled Authenticode placeholder.
-It currently uses no credentials and always ships unsigned. No certificate
-installation, repository settings changes or secret creation is automated.
+## Windows signing (Azure Artifact Signing)
+
+Unsigned Windows archives and installers are built first in `package.yml` so
+PRs, branch dispatches and forks never need signing credentials.
+
+Authenticode signing happens in the `windows-sign` job, which runs alongside
+`macos-sign` in both `alpha.yml` and `release.yml` with identical steps under
+the same `release` environment gate. It uses GitHub Actions OIDC (`id-token:
+write`, zero static client secrets) federated strictly to
+`environment:release`, reading six repository variables:
+
+| Repository variable | Value |
+| --- | --- |
+| `AZURE_CLIENT_ID` | Entra ID application (client) ID federated to `environment:release` |
+| `AZURE_TENANT_ID` | Azure Entra tenant ID |
+| `AZURE_SUBSCRIPTION_ID` | Azure subscription ID hosting the Artifact Signing account |
+| `AZURE_SIGNING_ENDPOINT` | Regional Artifact Signing endpoint URI |
+| `AZURE_SIGNING_ACCOUNT_NAME` | Azure Artifact Signing account name |
+| `AZURE_SIGNING_CERT_PROFILE` | Public Trust certificate profile name |
+
+When all six variables are present, `windows-sign` logs in via OIDC, signs both
+`openmt2001.exe` and `ffmpeg.exe` with SHA-256 and an RFC 3161 timestamp,
+verifies both signatures (`Get-AuthenticodeSignature`), re-archives the signed
+portable `.zip`, compiles the Inno Setup installer from those signed binaries,
+signs and verifies `openmt2001-windows-x86_64-setup.exe`, proves silent install
+and uninstall, and uploads both signed artifacts together. If variables are
+absent or signing fails, `publish` falls back cleanly to the unsigned Windows
+artifacts and notes that in the release notes.

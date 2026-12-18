@@ -167,8 +167,198 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  windows-sign:
+    needs: build
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    environment: release
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Check Azure Artifact Signing configuration
+        id: config
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT_NAME: ${{ vars.AZURE_SIGNING_ACCOUNT_NAME }}
+          AZURE_SIGNING_CERT_PROFILE: ${{ vars.AZURE_SIGNING_CERT_PROFILE }}
+        run: |
+          $configured = $true
+          foreach ($name in 'AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID',
+                            'AZURE_SIGNING_ENDPOINT', 'AZURE_SIGNING_ACCOUNT_NAME', 'AZURE_SIGNING_CERT_PROFILE') {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              $configured = $false
+            }
+          }
+          "configured=$($configured.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          if (-not $configured) {
+            Write-Output 'Azure Artifact Signing variables are not all set; skipping Windows signing.'
+          }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: steps.config.outputs.configured == 'true'
+        with:
+          name: openmt2001-windows-x86_64
+          path: unsigned
+      - name: Restore staged Windows package
+        if: steps.config.outputs.configured == 'true'
+        shell: python
+        run: |
+          from pathlib import Path
+          import sys
+          import zipfile
+
+          sys.path.insert(0, str(Path('packaging').resolve()))
+          import package
+
+          archive = Path('unsigned/openmt2001-windows-x86_64.zip')
+          package.inspect(archive)
+          with zipfile.ZipFile(archive) as bundle:
+              bundle.extractall('_package')
+      - name: Azure login (OIDC)
+        if: steps.config.outputs.configured == 'true'
+        uses: Azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign openmt2001.exe (Azure Artifact Signing)
+        if: steps.config.outputs.configured == 'true'
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_CERT_PROFILE }}
+          files: ${{ github.workspace }}\_package\openmt2001-windows-x86_64\openmt2001.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Sign ffmpeg.exe (Azure Artifact Signing)
+        if: steps.config.outputs.configured == 'true'
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_CERT_PROFILE }}
+          files: ${{ github.workspace }}\_package\openmt2001-windows-x86_64\ffmpeg.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Verify signed Windows binaries
+        if: steps.config.outputs.configured == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($exe in '_package\openmt2001-windows-x86_64\openmt2001.exe', '_package\openmt2001-windows-x86_64\ffmpeg.exe') {
+            $sig = Get-AuthenticodeSignature -FilePath $exe
+            Write-Output "$exe : $($sig.Status) ($($sig.SignerCertificate.Subject))"
+            if ($sig.Status -ne 'Valid') { throw "Authenticode signature invalid for ${exe}: $($sig.Status) - $($sig.StatusMessage)" }
+            if ($null -eq $sig.TimeStamperCertificate) { throw "Missing RFC3161 timestamp on $exe" }
+          }
+      - name: Archive and inspect signed Windows package
+        if: steps.config.outputs.configured == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python packaging/package.py archive --target windows-x86_64
+          python packaging/package.py inspect dist/openmt2001-windows-x86_64.zip
+      - name: Select pinned Inno Setup compiler
+        if: steps.config.outputs.configured == 'true'
+        shell: pwsh
+        run: |
+          $pinned = '6.7.1'
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          )
+          choco install innosetup --version=$pinned --no-progress --yes --allow-downgrade --force
+          if ($LASTEXITCODE -ne 0) { throw "Pinned Inno Setup installation failed: $LASTEXITCODE" }
+          $compiler = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $compiler) { throw "Inno Setup $pinned compiler not found" }
+          "OPENMT_ISCC=$compiler" >> $env:GITHUB_ENV
+      - name: Build Windows installer from signed binaries
+        if: steps.config.outputs.configured == 'true'
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+
+          sys.path.insert(0, str(Path('packaging').resolve()))
+          import package
+
+          payload = Path('_package/openmt2001-windows-x86_64').resolve()
+          version = package.build_version(Path.cwd())
+          numeric = package.VERSION.fullmatch(version)[1]
+          commit = (payload / 'COMMIT').read_text(encoding='utf-8').strip()
+          assert re.fullmatch(r'[0-9a-f]{40}', commit) and commit == os.environ['GITHUB_SHA'], commit
+          subprocess.run([os.environ['OPENMT_ISCC'], '/DPackageDir=' + str(payload),
+                          '/DAppVersion=' + version, '/DAppNumericVersion=' + numeric,
+                          '/DAppCommit=' + commit,
+                          '/O' + str(Path('installer-dist').resolve()),
+                          str(Path('packaging/windows/OpenMT2001.iss').resolve())], check=True)
+          package.inspect_installer(Path('installer-dist/openmt2001-windows-x86_64-setup.exe'))
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as environment:
+              environment.write(f'OPENMT_INSTALLER_VERSION={version}\nOPENMT_INSTALLER_COMMIT={commit}\n')
+      - name: Sign Windows installer (Azure Artifact Signing)
+        if: steps.config.outputs.configured == 'true'
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_CERT_PROFILE }}
+          files: ${{ github.workspace }}\installer-dist\openmt2001-windows-x86_64-setup.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Verify signed Windows installer and prove install
+        if: steps.config.outputs.configured == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = 'installer-dist\openmt2001-windows-x86_64-setup.exe'
+          $sig = Get-AuthenticodeSignature -FilePath $setup
+          Write-Output "$setup : $($sig.Status) ($($sig.SignerCertificate.Subject))"
+          if ($sig.Status -ne 'Valid') { throw "Authenticode signature invalid for ${setup}: $($sig.Status) - $($sig.StatusMessage)" }
+          if ($null -eq $sig.TimeStamperCertificate) { throw "Missing RFC3161 timestamp on $setup" }
+          python packaging/package.py inspect-installer $setup
+          if ($LASTEXITCODE -ne 0) { throw "Signed installer inspection failed: $LASTEXITCODE" }
+          python packaging/check_windows_installer.py `
+            $setup `
+            _package/openmt2001-windows-x86_64 `
+            "$env:OPENMT_INSTALLER_VERSION" "$env:OPENMT_INSTALLER_COMMIT" installer-logs
+          if ($LASTEXITCODE -ne 0) { throw "Signed Windows installer proof failed: $LASTEXITCODE" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.config.outputs.configured == 'true'
+        with:
+          name: openmt2001-windows-x86_64-signed
+          path: dist/openmt2001-windows-x86_64.zip
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.config.outputs.configured == 'true'
+        with:
+          name: openmt2001-windows-x86_64-installer-signed
+          path: installer-dist/openmt2001-windows-x86_64-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
   publish:
-    needs: [build, macos-sign]
+    needs: [build, macos-sign, windows-sign]
     # build-result requires all three package jobs: never publish a nightly
     # missing recommended downloads. A failed/skipped macos-sign never blocks it.
     if: always() && needs.build.result == 'success' && needs.build.outputs.build-result == 'success' && github.ref == 'refs/heads/main'
@@ -209,6 +399,7 @@ jobs:
       - name: Replace the nightly pre-release
         env:
           MACOS_SIGNED: ${{ steps.archives.outputs.macos_signed }}
+          WINDOWS_SIGNED: ${{ steps.archives.outputs.windows_signed }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
@@ -221,15 +412,19 @@ jobs:
               macos_notice='macOS build is Developer ID signed and notarized (archive and dmg)'
             fi
           fi
+          windows_notice='Windows build is unsigned'
+          if [[ "${WINDOWS_SIGNED:-false}" == true ]]; then
+            windows_notice='Windows build is Authenticode-signed (installer and zip)'
+          fi
           notes=$(cat <<EOF
-          Automated alpha build of main at $short. ${macos_notice}. Windows and Linux builds are unsigned. Untested beyond CI.
+          Automated alpha build of main at $short. ${macos_notice}. ${windows_notice}. Linux builds are unsigned. Untested beyond CI.
 
           ### Which file should I download?
 
           | Platform | Recommended file | Portable alternative | First launch |
           | --- | --- | --- | --- |
           | Linux x86_64 | openmt2001-linux-x86_64.AppImage | openmt2001-linux-x86_64.tar.gz | AppImage needs no install; make executable if asked, then double-click. |
-          | Windows x86_64 | openmt2001-windows-x86_64-setup.exe | openmt2001-windows-x86_64.zip | Per-user installer, no admin. Unsigned: SmartScreen **More info > Run anyway** for a download you trust. |
+          | Windows x86_64 | openmt2001-windows-x86_64-setup.exe | openmt2001-windows-x86_64.zip | Per-user installer, no admin. Authenticode-signed on official builds; for unsigned builds, use SmartScreen **More info > Run anyway** if you trust the download. |
           | macOS Apple Silicon | openmt2001-macos-arm64.dmg (when the signing job succeeded) | openmt2001-macos-arm64.tar.gz | Open DMG, drag to Applications. Signed and notarized when signing secrets were present; otherwise unsigned: **Open Anyway**. |
 
           Linux packages: openmt2001-linux-x86_64.deb for Ubuntu/Debian/Mint, or openmt2001-linux-x86_64.rpm for Fedora/openSUSE. SHA256SUMS covers every download. The macOS DMG is optional; use the macOS tarball when no DMG is listed. Builds from forks are ad-hoc sealed only unless configured with their own Apple signing credentials.

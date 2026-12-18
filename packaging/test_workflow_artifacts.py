@@ -62,6 +62,8 @@ EVENTS = [(event, ref) for event in ("push", "workflow_dispatch", "schedule", "p
                       "refs/pull/7/merge")]
 SIGNING_SECRETS = ("MACOS_CERT_P12_BASE64", "MACOS_CERT_PASSWORD", "APPLE_API_KEY_P8_BASE64",
                    "APPLE_API_KEY_ID", "APPLE_API_ISSUER_ID", "APPLE_TEAM_ID")
+AZURE_SIGNING_VARS = ("AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID",
+                      "AZURE_SIGNING_ENDPOINT", "AZURE_SIGNING_ACCOUNT_NAME", "AZURE_SIGNING_CERT_PROFILE")
 
 
 def triggers(text):
@@ -109,10 +111,17 @@ class WorkflowArtifactTests(unittest.TestCase):
             successful = all(value == "success" for value in values)
             with self.subTest(states=states):
                 self.assertEqual(allowed(checksum_gate, states), successful)
-                for signing in results:
-                    self.assertEqual(allowed(publish_gate, {"build": "success", "macos-sign": signing},
-                                             built="success" if successful else ""), successful)
-        self.assertFalse(allowed(publish_gate, {"build": "failure", "macos-sign": "success"}))
+                for mac_sign in results:
+                    for win_sign in results:
+                        self.assertEqual(
+                            allowed(
+                                publish_gate,
+                                {"build": "success", "macos-sign": mac_sign, "windows-sign": win_sign},
+                                built="success" if successful else "",
+                            ),
+                            successful,
+                        )
+        self.assertFalse(allowed(publish_gate, {"build": "failure", "macos-sign": "success", "windows-sign": "success"}))
 
     def test_versioned_release_signs_and_publishes_only_for_a_pushed_version_tag(self):
         text = (WORKFLOWS / "release.yml").read_text()
@@ -120,23 +129,47 @@ class WorkflowArtifactTests(unittest.TestCase):
         # No pull_request trigger: a fork or branch PR cannot start this workflow at all.
         self.assertEqual(triggers(text), {"push", "workflow_dispatch"})
         self.assertIn("\n  push:\n    tags: ['v*']\n", text)
-        sign_gate, publish_gate = condition(graph["macos-sign"]), condition(graph["publish"])
+        mac_gate = condition(graph["macos-sign"])
+        win_gate = condition(graph["windows-sign"])
+        publish_gate = condition(graph["publish"])
         results = ("success", "failure", "skipped", "cancelled")
         for event, ref in EVENTS:
             trusted = event == "push" and ref == "refs/tags/v0.1.1"
             with self.subTest(event=event, ref=ref):
-                self.assertEqual(allowed(sign_gate, {"build": "success"}, event=event, ref=ref), trusted)
+                self.assertEqual(allowed(mac_gate, {"build": "success"}, event=event, ref=ref), trusted)
+                self.assertEqual(allowed(win_gate, {"build": "success"}, event=event, ref=ref), trusted)
                 for signing in results:
-                    # A failed or skipped signing job ships the ad-hoc archive; it never blocks the release.
-                    self.assertEqual(allowed(publish_gate, {"build": "success", "macos-sign": signing},
-                                             event=event, ref=ref), trusted)
+                    # A failed or skipped signing job ships the unsigned fallback; it never blocks the release.
+                    self.assertEqual(
+                        allowed(
+                            publish_gate,
+                            {"build": "success", "macos-sign": signing, "windows-sign": signing},
+                            event=event,
+                            ref=ref,
+                        ),
+                        trusted,
+                    )
                     for built in ("", "failure"):
-                        self.assertFalse(allowed(publish_gate, {"build": "success", "macos-sign": signing},
-                                                 built=built, event=event, ref=ref))
-                    self.assertFalse(allowed(publish_gate, {"build": "failure", "macos-sign": signing},
-                                             event=event, ref=ref))
-                self.assertFalse(allowed(sign_gate, {"build": "failure"}, event=event, ref=ref))
-        self.assertEqual(field(graph["publish"], "needs", 4), "[build, macos-sign]")
+                        self.assertFalse(
+                            allowed(
+                                publish_gate,
+                                {"build": "success", "macos-sign": signing, "windows-sign": signing},
+                                built=built,
+                                event=event,
+                                ref=ref,
+                            )
+                        )
+                    self.assertFalse(
+                        allowed(
+                            publish_gate,
+                            {"build": "failure", "macos-sign": signing, "windows-sign": signing},
+                            event=event,
+                            ref=ref,
+                        )
+                    )
+                self.assertFalse(allowed(mac_gate, {"build": "failure"}, event=event, ref=ref))
+                self.assertFalse(allowed(win_gate, {"build": "failure"}, event=event, ref=ref))
+        self.assertEqual(field(graph["publish"], "needs", 4), "[build, macos-sign, windows-sign]")
         self.assertIn("--verify-tag", graph["publish"])
 
     def test_nightly_signs_only_on_main_and_never_for_a_pull_request(self):
@@ -144,18 +177,28 @@ class WorkflowArtifactTests(unittest.TestCase):
         graph = jobs(text)
         # pull_request_target would run for a fork with the base branch as its ref: never add it.
         self.assertEqual(triggers(text), {"schedule", "workflow_dispatch", "pull_request"})
-        sign_gate, publish_gate = condition(graph["macos-sign"]), condition(graph["publish"])
+        mac_gate = condition(graph["macos-sign"])
+        win_gate = condition(graph["windows-sign"])
+        publish_gate = condition(graph["publish"])
         for event, ref in EVENTS:
             with self.subTest(event=event, ref=ref):
-                self.assertEqual(allowed(sign_gate, {"build": "success"}, event=event, ref=ref),
-                                 ref == "refs/heads/main" and event in ("schedule", "workflow_dispatch"))
+                expected = ref == "refs/heads/main" and event in ("schedule", "workflow_dispatch")
+                self.assertEqual(allowed(mac_gate, {"build": "success"}, event=event, ref=ref), expected)
+                self.assertEqual(allowed(win_gate, {"build": "success"}, event=event, ref=ref), expected)
                 # A pull request's ref is refs/pull/N/merge, so the main-only gate excludes it.
                 if ref != "refs/heads/main":
-                    self.assertFalse(allowed(publish_gate, {"build": "success", "macos-sign": "success"},
-                                             event=event, ref=ref))
+                    self.assertFalse(
+                        allowed(
+                            publish_gate,
+                            {"build": "success", "macos-sign": "success", "windows-sign": "success"},
+                            event=event,
+                            ref=ref,
+                        )
+                    )
 
     def test_signing_secrets_stay_inside_the_release_environment_jobs(self):
-        signing = {}
+        mac_signing = {}
+        win_signing = {}
         for path in sorted(WORKFLOWS.glob("*.yml")):
             text = path.read_text()
             # Inherited secrets would hand every caller secret to the reusable package workflow.
@@ -166,25 +209,38 @@ class WorkflowArtifactTests(unittest.TestCase):
                     secrets = set(re.findall(r"secrets\.(\w+)", job))
                     if environment:
                         self.assertEqual(environment, "release")
-                        self.assertEqual(name, "macos-sign")
-                        self.assertEqual(secrets, set(SIGNING_SECRETS))
-                        # Read only; publishing is a separate job without the secrets.
-                        self.assertIn("    permissions:\n      contents: read\n", job)
+                        self.assertIn(name, ("macos-sign", "windows-sign"))
                         self.assertNotIn("contents: write", job)
                         self.assertIn("persist-credentials: false", job)
-                        signing[path.name] = job
+                        if name == "macos-sign":
+                            self.assertEqual(secrets, set(SIGNING_SECRETS))
+                            # Read only; publishing is a separate job without the secrets.
+                            self.assertIn("    permissions:\n      contents: read\n", job)
+                            self.assertNotIn("id-token: write", job)
+                            mac_signing[path.name] = job
+                        else:
+                            # Windows signing uses OIDC only (no static secrets).
+                            self.assertFalse(secrets)
+                            self.assertIn("    permissions:\n      contents: read\n      id-token: write\n", job)
+                            self.assertEqual(set(re.findall(r"vars\.(AZURE_\w+)", job)), set(AZURE_SIGNING_VARS))
+                            win_signing[path.name] = job
                     else:
                         self.assertFalse(secrets, "Secrets need the release environment's own gate")
+                        self.assertNotIn("id-token: write", job)
         # package.yml runs for pull requests, so it must never name a secret or an environment.
         self.assertFalse("secrets." in (WORKFLOWS / "package.yml").read_text())
-        self.assertEqual(set(signing), {"alpha.yml", "release.yml"})
-        # Environment secrets are empty inside a reusable workflow, so the job is repeated:
-        # everything after its gate must stay the same in both.
-        bodies = {name: job[job.index("    environment: release\n"):].rstrip() for name, job in signing.items()}
-        self.assertEqual(bodies["alpha.yml"], bodies["release.yml"])
-        # Third-party code in a job that holds secrets is pinned to a full commit.
-        for uses in re.findall(r"uses: (\S+)", bodies["release.yml"]):
+        self.assertEqual(set(mac_signing), {"alpha.yml", "release.yml"})
+        self.assertEqual(set(win_signing), {"alpha.yml", "release.yml"})
+        # Environment jobs are repeated in both callers: everything after the gate must stay identical.
+        mac_bodies = {name: job[job.index("    environment: release\n"):].rstrip() for name, job in mac_signing.items()}
+        self.assertEqual(mac_bodies["alpha.yml"], mac_bodies["release.yml"])
+        win_bodies = {name: job[job.index("    environment: release\n"):].rstrip() for name, job in win_signing.items()}
+        self.assertEqual(win_bodies["alpha.yml"], win_bodies["release.yml"])
+        # Third-party code in signing jobs is pinned to a full commit.
+        for uses in re.findall(r"uses: (\S+)", mac_bodies["release.yml"]):
             self.assertRegex(uses, r"\Aactions/[\w-]+@[0-9a-f]{40}\Z")
+        for uses in re.findall(r"uses: (\S+)", win_bodies["release.yml"]):
+            self.assertRegex(uses, r"\A(?:actions|Azure)/[\w-]+@[0-9a-f]{40}\Z")
 
     def test_release_pipeline_pins_every_action_to_a_full_commit(self):
         # A tag moved in someone else's repository must not change what builds, signs or publishes.
@@ -211,6 +267,12 @@ class WorkflowArtifactTests(unittest.TestCase):
         for name in sorted(documented):
             self.assertIn(name, scripts)
         self.assertIn("`release` environment", guide)
+        documented_azure = set(re.findall(r"`(AZURE_[A-Z0-9_]+)`", guide))
+        self.assertEqual(documented_azure, set(AZURE_SIGNING_VARS))
+        for workflow in ("alpha.yml", "release.yml"):
+            text = (WORKFLOWS / workflow).read_text()
+            with self.subTest(workflow=workflow, platform="windows"):
+                self.assertEqual(set(re.findall(r"vars\.(AZURE_\w+)", text)), documented_azure)
 
     def test_package_workflow_reads_the_build_version_from_one_place(self):
         # A v* tag can be ahead of Cargo's version. A step that reads Cargo.toml itself would

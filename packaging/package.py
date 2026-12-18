@@ -498,27 +498,43 @@ def checksums(directory, expected=()):
     (directory / "SHA256SUMS").write_text("".join(lines), encoding="ascii")
 
 
-def select_artifacts(directory):
-    """Flatten separate artifact downloads without racing two macOS archives."""
+def select_artifacts_status(directory):
+    """Flatten separate artifact downloads, preferring signed macOS and Windows builds."""
     macos_name = package_name("macos-arm64")
-    candidates = [directory / f"{macos_name}-{kind}" for kind in ("signed", "adhoc")]
-    selected = next((path for path in candidates if path.exists()), None)
-    if selected is None:
+    macos_candidates = [directory / f"{macos_name}-{kind}" for kind in ("signed", "adhoc")]
+    selected_macos = next((path for path in macos_candidates if path.exists()), None)
+    if selected_macos is None:
         raise ValueError("Missing macOS artifact (signed or ad-hoc)")
     dmg_artifact = directory / f"{macos_name}-dmg-signed"
-    if dmg_artifact.exists() and selected != candidates[0]:
+    if dmg_artifact.exists() and selected_macos != macos_candidates[0]:
         raise ValueError("Signed DMG requires the signed macOS app artifact")
+
+    win_name = package_name("windows-x86_64")
+    win_zip_candidates = [directory / f"{win_name}-signed", directory / win_name]
+    win_installer_candidates = [
+        directory / f"{win_name}-installer-signed",
+        directory / f"{win_name}-installer",
+    ]
+    win_zip_signed = win_zip_candidates[0].exists()
+    win_installer_signed = win_installer_candidates[0].exists()
+    if win_zip_signed != win_installer_signed:
+        raise ValueError("Signed Windows zip and installer artifacts must both be present together")
+    selected_win_zip = next((path for path in win_zip_candidates if path.exists()), None)
+    selected_win_installer = next((path for path in win_installer_candidates if path.exists()), None)
+
     files = []
     discarded = []
     # Validate every input before moving anything. Each artifact has an exact
-    # file inventory; only the macOS archive has signed/ad-hoc alternatives.
+    # file inventory; macOS and Windows archives may have signed/unsigned pairs.
     expected = {package_name(target): {archive_name(target)} for target in TARGETS if target != "macos-arm64"}
-    expected.update({path.name: {archive_name("macos-arm64")} for path in candidates})
+    expected.update({path.name: {archive_name("macos-arm64")} for path in macos_candidates})
     expected[dmg_artifact.name] = {MACOS_DMG}
+    expected[f"{win_name}-signed"] = {archive_name("windows-x86_64")}
     expected.update({
         "openmt2001-linux-x86_64-appimage": {"openmt2001-linux-x86_64.AppImage"},
         "openmt2001-linux-x86_64-packages": {"openmt2001-linux-x86_64.deb", "openmt2001-linux-x86_64.rpm"},
         "openmt2001-windows-x86_64-installer": {"openmt2001-windows-x86_64-setup.exe"},
+        "openmt2001-windows-x86_64-installer-signed": {"openmt2001-windows-x86_64-setup.exe"},
         "SHA256SUMS": {"SHA256SUMS"},
     })
     for artifact in sorted(directory.iterdir()):
@@ -526,9 +542,14 @@ def select_artifacts(directory):
             raise ValueError(f"Unexpected artifact: {artifact.name}")
         names = expected[artifact.name]
         validate_tree(artifact, names, names)
+        is_discarded = (
+            (artifact in macos_candidates and artifact != selected_macos)
+            or (artifact in win_zip_candidates and artifact != selected_win_zip)
+            or (artifact in win_installer_candidates and artifact != selected_win_installer)
+        )
         for name in sorted(names):
             source = regular_file(artifact, name)
-            (discarded if artifact in candidates and artifact != selected else files).append(source)
+            (discarded if is_discarded else files).append(source)
     for source in files:
         destination = directory / source.name
         if destination == source.parent:
@@ -545,11 +566,18 @@ def select_artifacts(directory):
         artifact = directory / name
         if artifact.is_dir():
             artifact.rmdir()
-    signed = selected == candidates[0]
-    print("Selected macOS artifact: " + ("signed and notarized" if signed else "ad-hoc sealed (not notarized)"))
+    macos_signed = selected_macos == macos_candidates[0]
+    windows_signed = win_zip_signed and win_installer_signed
+    print("Selected macOS artifact: " + ("signed and notarized" if macos_signed else "ad-hoc sealed (not notarized)"))
     if not (directory / MACOS_DMG).exists():
         print("No signed macOS DMG available; no unsigned DMG is built or published.")
-    return signed
+    print("Selected Windows artifacts: " + ("Authenticode-signed" if windows_signed else "unsigned"))
+    return macos_signed, windows_signed
+
+
+def select_artifacts(directory):
+    """Flatten separate artifact downloads and return whether macOS was signed."""
+    return select_artifacts_status(directory)[0]
 
 
 def main():
@@ -601,10 +629,11 @@ def main():
     elif args.command == "checksums":
         checksums(args.directory, args.expect)
     elif args.command == "select-artifacts":
-        signed = select_artifacts(args.directory)
+        macos_signed, windows_signed = select_artifacts_status(args.directory)
         if args.github_output:
             with args.github_output.open("a", encoding="utf-8") as output:
-                output.write(f"macos_signed={str(signed).lower()}\n")
+                output.write(f"macos_signed={str(macos_signed).lower()}\n")
+                output.write(f"windows_signed={str(windows_signed).lower()}\n")
     elif args.command == "inspect-installer":
         inspect_installer(args.installer)
 
