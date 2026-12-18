@@ -2024,6 +2024,7 @@ pub struct Intro {
     pending_controller_config: Option<crate::gamepad::Config>,
     controller_active: bool,
     controller_hints_mode: crate::render_settings::ControllerHintsMode,
+    controller_hints_tracker: crate::controller_hints::HintTracker,
     controller_hints_overlay: crate::controller_hints::ControllerHintsOverlay,
     fps_overlay: crate::fps_overlay::FpsOverlay,
     screenshot_toast: crate::screenshot_toast::ScreenshotToast,
@@ -2625,6 +2626,9 @@ impl Intro {
             pending_controller_config: None,
             controller_active: false,
             controller_hints_mode: settings.controller_hints,
+            controller_hints_tracker: crate::controller_hints::HintTracker::new(
+                settings.controller_hints_seen,
+            ),
             controller_hints_overlay: Default::default(),
             fps_overlay,
             screenshot_toast: Default::default(),
@@ -3084,15 +3088,26 @@ impl Intro {
             &self.renderer,
             &self.frame_target,
         )?;
-        let hints_visible = !self.engine_settings_ui.visible()
-            && self.end_failure.is_none()
-            && crate::controller_hints::ControllerHintsOverlay::should_show(
+        let hint_context = self.controller_hint_context();
+        let can_show_hints = !self.engine_settings_ui.visible() && self.end_failure.is_none();
+        let hints_visible = if can_show_hints {
+            let (tracker_visible, newly_seen_mask) = self.controller_hints_tracker.update(
                 self.controller_hints_mode,
                 self.controller_active,
+                hint_context,
+                Instant::now(),
             );
+            if let Some(mask) = newly_seen_mask {
+                self.engine_settings_ui
+                    .persist_controller_hints_seen(mask, &self.engine_store);
+            }
+            tracker_visible
+        } else {
+            false
+        };
         self.controller_hints_overlay.draw(
             hints_visible,
-            self.controller_hint_context(),
+            hint_context,
             &self.assets.settings_menu,
             &self.renderer,
             &self.frame_target,

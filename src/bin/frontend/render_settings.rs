@@ -62,7 +62,8 @@ named_values!(FpsCap {
     Unlimited => "unlimited",
 });
 named_values!(ControllerHintsMode {
-    Auto => "auto",
+    FirstUse => "first_use",
+    Brief => "brief",
     Always => "always",
     Off => "off",
 });
@@ -148,10 +149,12 @@ pub struct RenderSettings {
     /// strict no-op when no controller is connected or moved).
     pub controller_enabled: bool,
     /// Visibility policy for the on-screen controller button hint bar
-    /// (`Auto` shows only while using a controller, `Always`, or `Off`).
+    /// (`FirstUse` shows briefly once per screen context, `Brief`, `Always`, or `Off`).
     pub controller_hints: ControllerHintsMode,
-    /// Virtual cursor speed percentage when using a controller (`50..=200`, default `100`).
-    pub controller_cursor_speed: u8,
+    /// Persisted bitmask of screen contexts already shown once in `FirstUse` hint mode.
+    pub controller_hints_seen: u8,
+    /// Virtual cursor speed percentage when using a controller (`50..=300`, default `100`).
+    pub controller_cursor_speed: u16,
     /// Analog camera pan/orbit/zoom speed percentage when using a controller (`50..=200`, default `100`).
     pub controller_camera_speed: u8,
     /// Slow the virtual cursor while hovering interactive UI buttons and controls (ON by default).
@@ -191,7 +194,8 @@ impl RenderSettings {
             skip_splash: false,
             smooth_animations: false,
             controller_enabled: true,
-            controller_hints: ControllerHintsMode::Auto,
+            controller_hints: ControllerHintsMode::FirstUse,
+            controller_hints_seen: 0,
             controller_cursor_speed: 100,
             controller_camera_speed: 100,
             controller_magnetism: true,
@@ -322,6 +326,7 @@ impl RenderSettings {
         next.fps_cap = self.fps_cap;
         next.controller_enabled = self.controller_enabled;
         next.controller_hints = self.controller_hints;
+        next.controller_hints_seen = self.controller_hints_seen;
         next.controller_cursor_speed = self.controller_cursor_speed;
         next.controller_camera_speed = self.controller_camera_speed;
         next.controller_magnetism = self.controller_magnetism;
@@ -491,18 +496,36 @@ impl RenderSettings {
                     return Err(format!("invalid controller_enabled={value:?}"));
                 }
             },
-            "controller_hints" => match ControllerHintsMode::parse(value) {
-                Some(mode) => {
-                    self.controller_hints = mode;
+            "controller_hints" => {
+                // Accept legacy "auto" (v0.1.1 default) seamlessly as FirstUse.
+                let parsed = if value.eq_ignore_ascii_case("auto") {
+                    Some(ControllerHintsMode::FirstUse)
+                } else {
+                    ControllerHintsMode::parse(value)
+                };
+                match parsed {
+                    Some(mode) => {
+                        self.controller_hints = mode;
+                        return Ok(());
+                    }
+                    None => {
+                        self.controller_hints = original.controller_hints;
+                        return Err(format!("invalid controller_hints={value:?}"));
+                    }
+                }
+            }
+            "controller_hints_seen" => match value.parse::<u8>() {
+                Ok(mask) => {
+                    self.controller_hints_seen = mask;
                     return Ok(());
                 }
-                None => {
-                    self.controller_hints = original.controller_hints;
-                    return Err(format!("invalid controller_hints={value:?}"));
+                Err(_) => {
+                    self.controller_hints_seen = original.controller_hints_seen;
+                    return Err(format!("invalid controller_hints_seen={value:?}"));
                 }
             },
             "controller_cursor_speed" => {
-                match value.parse::<u32>().ok().map(|v| v.clamp(50, 200) as u8) {
+                match value.parse::<u32>().ok().map(|v| v.clamp(50, 300) as u16) {
                     Some(speed) => {
                         self.controller_cursor_speed = speed;
                         return Ok(());
@@ -540,7 +563,7 @@ impl RenderSettings {
         self.preset = Preset::Custom;
         Ok(())
     }
-    fn values(&self) -> [(&'static str, String); 29] {
+    fn values(&self) -> [(&'static str, String); 30] {
         [
             ("render_scale", self.render_scale.to_string()),
             ("msaa", self.msaa.to_string()),
@@ -568,6 +591,10 @@ impl RenderSettings {
             ("smooth_animations", self.smooth_animations.to_string()),
             ("controller_enabled", self.controller_enabled.to_string()),
             ("controller_hints", self.controller_hints.to_string()),
+            (
+                "controller_hints_seen",
+                self.controller_hints_seen.to_string(),
+            ),
             (
                 "controller_cursor_speed",
                 self.controller_cursor_speed.to_string(),
@@ -1540,5 +1567,25 @@ mod tests {
         assert!((i60.as_secs_f64() - 1.0 / 60.0).abs() < 1e-6);
         assert!((i120.as_secs_f64() - 1.0 / 120.0).abs() < 1e-6);
         assert!(i120 < i60);
+    }
+
+    #[test]
+    fn controller_hints_legacy_auto_seen_mask_and_300_cursor_speed_round_trip() {
+        let mut warnings = Vec::new();
+        let legacy = RenderSettings::parse_with_warning(
+            "controller_hints=auto\ncontroller_hints_seen=19\ncontroller_cursor_speed=300\n",
+            |w| warnings.push(w),
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(legacy.controller_hints, ControllerHintsMode::FirstUse);
+        assert_eq!(legacy.controller_hints_seen, 19);
+        assert_eq!(legacy.controller_cursor_speed, 300);
+        assert_eq!(RenderSettings::parse(&legacy.to_ini()), legacy);
+
+        let clamped =
+            RenderSettings::parse("controller_cursor_speed=500\ncontroller_hints=brief\n");
+        assert_eq!(clamped.controller_cursor_speed, 300);
+        assert_eq!(clamped.controller_hints, ControllerHintsMode::Brief);
+        assert_eq!(RenderSettings::parse(&clamped.to_ini()), clamped);
     }
 }

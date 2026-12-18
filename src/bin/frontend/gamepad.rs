@@ -24,7 +24,7 @@ const MAX_DT_SECS: f32 = 0.1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
     pub enabled: bool,
-    pub cursor_speed: u8,
+    pub cursor_speed: u16,
     pub camera_speed: u8,
     pub magnetism: bool,
 }
@@ -426,7 +426,7 @@ impl GamepadController {
             self.cursor = [320.0, 240.0];
             actions.cursor_moved = Some(self.cursor);
         } else if left != [0.0, 0.0] {
-            let speed_scale = f32::from(self.config.cursor_speed.clamp(50, 200)) / 100.0;
+            let speed_scale = f32::from(self.config.cursor_speed.clamp(50, 300)) / 100.0;
             let magnetism = if self.config.magnetism && hovering_interactive {
                 CURSOR_MAGNETISM_FACTOR
             } else {

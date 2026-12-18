@@ -13,6 +13,14 @@ use crate::{
 };
 use openmt2001::render::{PreparedScene, Renderer};
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
+
+/// Auto-hide duration when a context is shown for the first time (`FirstUse`).
+pub const FIRST_USE_DURATION: Duration = Duration::from_secs(10);
+/// Auto-hide duration in `Brief` mode when waking the controller or switching contexts.
+pub const BRIEF_DURATION: Duration = Duration::from_secs(8);
+/// Auto-hide duration for an on-demand `R3` hint peek.
+pub const PEEK_DURATION: Duration = Duration::from_secs(10);
 
 /// Standard bottom-edge bar bounds (`640x480` logical UI canvas),
 /// 1px clear below `EngineSettingsButton::HINT_BOUNDS` (`y = 443..457`).
@@ -82,6 +90,21 @@ pub enum HintContext {
 }
 
 impl HintContext {
+    /// Stable bitmask flag identifying this high-level screen context for
+    /// `FirstUse` persistence (`controller_hints_seen`) and `Brief` tracking.
+    pub const fn seen_bit(self) -> u8 {
+        match self {
+            Self::MainMenu => 1 << 0,
+            Self::CityView { .. } => 1 << 1,
+            Self::StrategicMap { .. } => 1 << 2,
+            Self::BuildPlanner { .. } => 1 << 3,
+            Self::Auction => 1 << 4,
+            Self::BusinessAdjustment { .. } => 1 << 5,
+            Self::Dialog { .. } => 1 << 6,
+            Self::SplashOrIntro => 1 << 7,
+        }
+    }
+
     pub fn is_paused(self) -> bool {
         match self {
             Self::CityView { paused, .. }
@@ -542,6 +565,167 @@ struct CacheKey {
     settings_generation: u64,
 }
 
+/// Stateful controller hint visibility scheduler supporting `FirstUse`
+/// (persisted once per context), `Brief` (per-session / context switch),
+/// `Always`, `Off`, and on-demand `R3` peek/dismiss.
+#[derive(Clone, Debug)]
+pub struct HintTracker {
+    seen_mask: u8,
+    session_seen_mask: u8,
+    active_bit: Option<u8>,
+    active_until: Option<Instant>,
+    peeking_until: Option<Instant>,
+    always_hidden: bool,
+}
+
+impl Default for HintTracker {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
+impl HintTracker {
+    pub fn new(seen_mask: u8) -> Self {
+        Self {
+            seen_mask,
+            session_seen_mask: 0,
+            active_bit: None,
+            active_until: None,
+            peeking_until: None,
+            always_hidden: false,
+        }
+    }
+
+    pub fn seen_mask(&self) -> u8 {
+        self.seen_mask
+    }
+
+    /// Reset transient timers when the user changes `Button Hints` in Engine Settings.
+    pub fn on_mode_changed(&mut self) {
+        self.session_seen_mask = 0;
+        self.active_bit = None;
+        self.active_until = None;
+        self.peeking_until = None;
+        self.always_hidden = false;
+    }
+
+    /// `R3` quick peek / dismiss without changing the user's saved hint preference.
+    pub fn toggle_peek(
+        &mut self,
+        mode: ControllerHintsMode,
+        controller_active: bool,
+        context: HintContext,
+        now: Instant,
+    ) {
+        let currently_visible = self.is_visible_now(mode, controller_active, context, now);
+        match mode {
+            ControllerHintsMode::Always => {
+                self.always_hidden = currently_visible;
+                self.peeking_until = None;
+                self.active_until = None;
+                self.active_bit = None;
+            }
+            ControllerHintsMode::FirstUse
+            | ControllerHintsMode::Brief
+            | ControllerHintsMode::Off => {
+                if currently_visible {
+                    self.peeking_until = None;
+                    self.active_until = None;
+                    self.active_bit = None;
+                } else {
+                    self.peeking_until = Some(now + PEEK_DURATION);
+                }
+            }
+        }
+    }
+
+    fn is_visible_now(
+        &self,
+        mode: ControllerHintsMode,
+        controller_active: bool,
+        context: HintContext,
+        now: Instant,
+    ) -> bool {
+        if self.peeking_until.is_some_and(|until| now < until) {
+            return true;
+        }
+        match mode {
+            ControllerHintsMode::Always => !self.always_hidden,
+            ControllerHintsMode::Off => false,
+            ControllerHintsMode::FirstUse | ControllerHintsMode::Brief => {
+                controller_active
+                    && self.active_bit == Some(context.seen_bit())
+                    && self.active_until.is_some_and(|until| now < until)
+            }
+        }
+    }
+
+    /// Evaluate visibility for the current frame. Returns `(visible, new_seen_mask)`
+    /// where `Some(mask)` indicates a newly shown `FirstUse` context that should be persisted.
+    pub fn update(
+        &mut self,
+        mode: ControllerHintsMode,
+        controller_active: bool,
+        context: HintContext,
+        now: Instant,
+    ) -> (bool, Option<u8>) {
+        if self.peeking_until.is_some_and(|until| now >= until) {
+            self.peeking_until = None;
+        }
+        if self.active_until.is_some_and(|until| now >= until) {
+            self.active_until = None;
+            self.active_bit = None;
+        }
+
+        if !controller_active {
+            self.session_seen_mask = 0;
+            self.active_until = None;
+            self.active_bit = None;
+            let visible = self.peeking_until.is_some()
+                || (mode == ControllerHintsMode::Always && !self.always_hidden);
+            return (visible, None);
+        }
+
+        if self.peeking_until.is_some() {
+            return (true, None);
+        }
+
+        let bit = context.seen_bit();
+        match mode {
+            ControllerHintsMode::Off => (false, None),
+            ControllerHintsMode::Always => (!self.always_hidden, None),
+            ControllerHintsMode::FirstUse => {
+                if self.seen_mask & bit == 0 {
+                    self.seen_mask |= bit;
+                    self.active_bit = Some(bit);
+                    self.active_until = Some(now + FIRST_USE_DURATION);
+                    (true, Some(self.seen_mask))
+                } else if self.active_bit == Some(bit) && self.active_until.is_some() {
+                    (true, None)
+                } else {
+                    self.active_bit = None;
+                    self.active_until = None;
+                    (false, None)
+                }
+            }
+            ControllerHintsMode::Brief => {
+                if self.session_seen_mask & bit == 0 {
+                    self.session_seen_mask |= bit;
+                    self.active_bit = Some(bit);
+                    self.active_until = Some(now + BRIEF_DURATION);
+                    (true, None)
+                } else if self.active_bit == Some(bit) && self.active_until.is_some() {
+                    (true, None)
+                } else {
+                    self.active_bit = None;
+                    self.active_until = None;
+                    (false, None)
+                }
+            }
+        }
+    }
+}
+
 /// Cached GPU renderer for the context-aware controller hint bar.
 #[derive(Default)]
 pub struct ControllerHintsOverlay {
@@ -549,14 +733,6 @@ pub struct ControllerHintsOverlay {
 }
 
 impl ControllerHintsOverlay {
-    pub fn should_show(mode: ControllerHintsMode, controller_active: bool) -> bool {
-        match mode {
-            ControllerHintsMode::Auto => controller_active,
-            ControllerHintsMode::Always => true,
-            ControllerHintsMode::Off => false,
-        }
-    }
-
     pub fn draw(
         &self,
         visible: bool,
@@ -593,23 +769,203 @@ mod tests {
     use super::*;
 
     #[test]
-    fn visibility_policy_matches_auto_always_and_off() {
-        assert!(!ControllerHintsOverlay::should_show(
-            ControllerHintsMode::Auto,
-            false
-        ));
-        assert!(ControllerHintsOverlay::should_show(
-            ControllerHintsMode::Auto,
-            true
-        ));
-        assert!(ControllerHintsOverlay::should_show(
-            ControllerHintsMode::Always,
-            false
-        ));
-        assert!(!ControllerHintsOverlay::should_show(
+    fn first_use_shows_once_per_context_then_persists_and_stays_hidden() {
+        let t0 = Instant::now();
+        let mut tracker = HintTracker::new(0);
+
+        // Inactive controller never triggers FirstUse hints.
+        let (vis, saved) = tracker.update(
+            ControllerHintsMode::FirstUse,
+            false,
+            HintContext::MainMenu,
+            t0,
+        );
+        assert!(!vis);
+        assert_eq!(saved, None);
+
+        // First active frame in MainMenu shows for 10s and emits persisted bitmask.
+        let (vis, saved) = tracker.update(
+            ControllerHintsMode::FirstUse,
+            true,
+            HintContext::MainMenu,
+            t0,
+        );
+        assert!(vis);
+        assert_eq!(saved, Some(HintContext::MainMenu.seen_bit()));
+
+        // Still visible within the 10s window, no redundant persistence.
+        let (vis, saved) = tracker.update(
+            ControllerHintsMode::FirstUse,
+            true,
+            HintContext::MainMenu,
+            t0 + Duration::from_secs(5),
+        );
+        assert!(vis);
+        assert_eq!(saved, None);
+
+        // Auto-hides after 10s and never returns in MainMenu.
+        let (vis, saved) = tracker.update(
+            ControllerHintsMode::FirstUse,
+            true,
+            HintContext::MainMenu,
+            t0 + FIRST_USE_DURATION,
+        );
+        assert!(!vis);
+        assert_eq!(saved, None);
+
+        // Entering CityView for the first time shows CityView hints and adds its bit.
+        let (vis, saved) = tracker.update(
+            ControllerHintsMode::FirstUse,
+            true,
+            HintContext::CityView { paused: false },
+            t0 + Duration::from_secs(12),
+        );
+        assert!(vis);
+        assert_eq!(
+            saved,
+            Some(
+                HintContext::MainMenu.seen_bit()
+                    | HintContext::CityView { paused: false }.seen_bit()
+            )
+        );
+
+        // New session initialized with persisted mask stays completely clean.
+        let mut reloaded = HintTracker::new(saved.unwrap());
+        let (vis, next_saved) = reloaded.update(
+            ControllerHintsMode::FirstUse,
+            true,
+            HintContext::CityView { paused: false },
+            t0 + Duration::from_secs(20),
+        );
+        assert!(!vis);
+        assert_eq!(next_saved, None);
+    }
+
+    #[test]
+    fn brief_always_off_and_r3_peek_dismiss_behave_cleanly() {
+        let t0 = Instant::now();
+        let mut tracker = HintTracker::new(0);
+
+        // Brief shows for 8s per context, resets after leaving controller mode.
+        assert!(
+            tracker
+                .update(ControllerHintsMode::Brief, true, HintContext::Auction, t0)
+                .0
+        );
+        assert!(
+            !tracker
+                .update(
+                    ControllerHintsMode::Brief,
+                    true,
+                    HintContext::Auction,
+                    t0 + BRIEF_DURATION
+                )
+                .0
+        );
+        // Mouse/keyboard switch resets session mask so picking controller back up shows brief refresher.
+        assert!(
+            !tracker
+                .update(
+                    ControllerHintsMode::Brief,
+                    false,
+                    HintContext::Auction,
+                    t0 + Duration::from_secs(9)
+                )
+                .0
+        );
+        assert!(
+            tracker
+                .update(
+                    ControllerHintsMode::Brief,
+                    true,
+                    HintContext::Auction,
+                    t0 + Duration::from_secs(10)
+                )
+                .0
+        );
+
+        // R3 dismisses immediately when visible, and peeks for 10s when hidden (even in Off mode).
+        tracker.toggle_peek(
+            ControllerHintsMode::Brief,
+            true,
+            HintContext::Auction,
+            t0 + Duration::from_secs(11),
+        );
+        assert!(
+            !tracker
+                .update(
+                    ControllerHintsMode::Brief,
+                    true,
+                    HintContext::Auction,
+                    t0 + Duration::from_secs(11)
+                )
+                .0
+        );
+
+        assert!(
+            !tracker
+                .update(
+                    ControllerHintsMode::Off,
+                    true,
+                    HintContext::MainMenu,
+                    t0 + Duration::from_secs(12)
+                )
+                .0
+        );
+        tracker.toggle_peek(
             ControllerHintsMode::Off,
-            true
-        ));
+            true,
+            HintContext::MainMenu,
+            t0 + Duration::from_secs(12),
+        );
+        assert!(
+            tracker
+                .update(
+                    ControllerHintsMode::Off,
+                    true,
+                    HintContext::MainMenu,
+                    t0 + Duration::from_secs(15)
+                )
+                .0
+        );
+        assert!(
+            !tracker
+                .update(
+                    ControllerHintsMode::Off,
+                    true,
+                    HintContext::MainMenu,
+                    t0 + Duration::from_secs(12) + PEEK_DURATION
+                )
+                .0
+        );
+
+        // Always shows even when controller isn't active unless dismissed with R3.
+        assert!(
+            tracker
+                .update(
+                    ControllerHintsMode::Always,
+                    false,
+                    HintContext::MainMenu,
+                    t0 + Duration::from_secs(30)
+                )
+                .0
+        );
+        tracker.toggle_peek(
+            ControllerHintsMode::Always,
+            false,
+            HintContext::MainMenu,
+            t0 + Duration::from_secs(30),
+        );
+        assert!(
+            !tracker
+                .update(
+                    ControllerHintsMode::Always,
+                    false,
+                    HintContext::MainMenu,
+                    t0 + Duration::from_secs(31)
+                )
+                .0
+        );
     }
 
     #[test]
