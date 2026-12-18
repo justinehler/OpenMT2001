@@ -61,6 +61,11 @@ named_values!(FpsCap {
     Cap120 => "120",
     Unlimited => "unlimited",
 });
+named_values!(ControllerHintsMode {
+    Auto => "auto",
+    Always => "always",
+    Off => "off",
+});
 impl FpsCap {
     /// Target frame interval for software pacing (`Cap60` / `Cap120`), or `None`
     /// when VSync or uncapped presentation controls the frame cadence.
@@ -139,6 +144,18 @@ pub struct RenderSettings {
     /// selection corners, ownership arrow, trains and aircraft) at the display rate.
     /// Off in Original (exact 25 Hz steps), on in Enhanced; never changes the simulation.
     pub smooth_animations: bool,
+    /// Enable native gamepad / Xbox / Steam Deck controller support (ON by default;
+    /// strict no-op when no controller is connected or moved).
+    pub controller_enabled: bool,
+    /// Visibility policy for the on-screen controller button hint bar
+    /// (`Auto` shows only while using a controller, `Always`, or `Off`).
+    pub controller_hints: ControllerHintsMode,
+    /// Virtual cursor speed percentage when using a controller (`50..=200`, default `100`).
+    pub controller_cursor_speed: u8,
+    /// Analog camera pan/orbit/zoom speed percentage when using a controller (`50..=200`, default `100`).
+    pub controller_camera_speed: u8,
+    /// Slow the virtual cursor while hovering interactive UI buttons and controls (ON by default).
+    pub controller_magnetism: bool,
 }
 impl Default for RenderSettings {
     fn default() -> Self {
@@ -173,6 +190,11 @@ impl RenderSettings {
             fps_cap: FpsCap::Vsync,
             skip_splash: false,
             smooth_animations: false,
+            controller_enabled: true,
+            controller_hints: ControllerHintsMode::Auto,
+            controller_cursor_speed: 100,
+            controller_camera_speed: 100,
+            controller_magnetism: true,
         }
     }
     pub fn enhanced() -> Self {
@@ -298,6 +320,11 @@ impl RenderSettings {
         next.camera_speed = self.camera_speed;
         next.edge_scroll = self.edge_scroll;
         next.fps_cap = self.fps_cap;
+        next.controller_enabled = self.controller_enabled;
+        next.controller_hints = self.controller_hints;
+        next.controller_cursor_speed = self.controller_cursor_speed;
+        next.controller_camera_speed = self.controller_camera_speed;
+        next.controller_magnetism = self.controller_magnetism;
         next
     }
     /// CLI precedence: file, then the selected preset, then overrides in order.
@@ -454,12 +481,66 @@ impl RenderSettings {
                     return Err(format!("invalid audio_muted={value:?}"));
                 }
             },
+            "controller_enabled" => match value.parse::<bool>().ok() {
+                Some(enabled) => {
+                    self.controller_enabled = enabled;
+                    return Ok(());
+                }
+                None => {
+                    self.controller_enabled = original.controller_enabled;
+                    return Err(format!("invalid controller_enabled={value:?}"));
+                }
+            },
+            "controller_hints" => match ControllerHintsMode::parse(value) {
+                Some(mode) => {
+                    self.controller_hints = mode;
+                    return Ok(());
+                }
+                None => {
+                    self.controller_hints = original.controller_hints;
+                    return Err(format!("invalid controller_hints={value:?}"));
+                }
+            },
+            "controller_cursor_speed" => {
+                match value.parse::<u32>().ok().map(|v| v.clamp(50, 200) as u8) {
+                    Some(speed) => {
+                        self.controller_cursor_speed = speed;
+                        return Ok(());
+                    }
+                    None => {
+                        self.controller_cursor_speed = original.controller_cursor_speed;
+                        return Err(format!("invalid controller_cursor_speed={value:?}"));
+                    }
+                }
+            }
+            "controller_camera_speed" => {
+                match value.parse::<u32>().ok().map(|v| v.clamp(50, 200) as u8) {
+                    Some(speed) => {
+                        self.controller_camera_speed = speed;
+                        return Ok(());
+                    }
+                    None => {
+                        self.controller_camera_speed = original.controller_camera_speed;
+                        return Err(format!("invalid controller_camera_speed={value:?}"));
+                    }
+                }
+            }
+            "controller_magnetism" => match value.parse::<bool>().ok() {
+                Some(enabled) => {
+                    self.controller_magnetism = enabled;
+                    return Ok(());
+                }
+                None => {
+                    self.controller_magnetism = original.controller_magnetism;
+                    return Err(format!("invalid controller_magnetism={value:?}"));
+                }
+            },
             _ => return Err(format!("unknown key {key:?}; ignored")),
         }
         self.preset = Preset::Custom;
         Ok(())
     }
-    fn values(&self) -> [(&'static str, String); 24] {
+    fn values(&self) -> [(&'static str, String); 29] {
         [
             ("render_scale", self.render_scale.to_string()),
             ("msaa", self.msaa.to_string()),
@@ -485,6 +566,20 @@ impl RenderSettings {
             ("fps_cap", self.fps_cap.to_string()),
             ("skip_splash", self.skip_splash.to_string()),
             ("smooth_animations", self.smooth_animations.to_string()),
+            ("controller_enabled", self.controller_enabled.to_string()),
+            ("controller_hints", self.controller_hints.to_string()),
+            (
+                "controller_cursor_speed",
+                self.controller_cursor_speed.to_string(),
+            ),
+            (
+                "controller_camera_speed",
+                self.controller_camera_speed.to_string(),
+            ),
+            (
+                "controller_magnetism",
+                self.controller_magnetism.to_string(),
+            ),
         ]
     }
     pub fn startup_line(&self) -> String {

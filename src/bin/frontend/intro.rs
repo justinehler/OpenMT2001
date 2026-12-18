@@ -2021,6 +2021,10 @@ pub struct Intro {
     pending_fps_cap: Option<crate::render_settings::FpsCap>,
     pending_audio_mixer: Option<crate::audio_bus::AudioMixer>,
     pending_presenter_update: Option<PresenterUpdate>,
+    pending_controller_config: Option<crate::gamepad::Config>,
+    controller_active: bool,
+    controller_hints_mode: crate::render_settings::ControllerHintsMode,
+    controller_hints_overlay: crate::controller_hints::ControllerHintsOverlay,
     fps_overlay: crate::fps_overlay::FpsOverlay,
     screenshot_toast: crate::screenshot_toast::ScreenshotToast,
     screenshot_toast_overlay: crate::screenshot_toast::ScreenshotToastOverlay,
@@ -2618,6 +2622,10 @@ impl Intro {
             pending_fps_cap: None,
             pending_audio_mixer: None,
             pending_presenter_update: None,
+            pending_controller_config: None,
+            controller_active: false,
+            controller_hints_mode: settings.controller_hints,
+            controller_hints_overlay: Default::default(),
             fps_overlay,
             screenshot_toast: Default::default(),
             screenshot_toast_overlay: Default::default(),
@@ -2737,6 +2745,80 @@ impl Intro {
     }
     pub(crate) fn take_pending_presenter_update(&mut self) -> Option<PresenterUpdate> {
         self.pending_presenter_update.take()
+    }
+
+    pub(crate) fn take_pending_controller_config(&mut self) -> Option<crate::gamepad::Config> {
+        self.pending_controller_config.take()
+    }
+
+    pub(crate) fn set_controller_status(&mut self, device: Option<&str>, active: bool) {
+        self.controller_active = active;
+        self.engine_settings_ui
+            .set_controller_status(device, active);
+        if !active {
+            self.camera_physical
+                .set_gamepad_camera(crate::gamepad::CameraAxes::default());
+        }
+    }
+
+    /// True when the virtual cursor is over any interactive button, slider,
+    /// menu item, block, or building so controller magnetism slows movement.
+    pub(crate) fn controller_hovering_interactive(&self) -> bool {
+        self.inspection_cursor_kind().is_some_and(|kind| kind != 0)
+    }
+
+    /// True when the Right Stick should scroll lists instead of panning the 3D city camera.
+    pub(crate) fn controller_allow_right_stick_scroll(&self) -> bool {
+        if self.engine_settings_ui.visible() || !self.inspecting() {
+            return true;
+        }
+        self.inspection.as_ref().is_some_and(|view| {
+            view.save_visible()
+                || view.options_visible()
+                || view.settings_visible()
+                || view.auction_visible()
+                || view.planning.as_ref().is_some_and(|p| !p.is_grid_step())
+                || view.adjustment.is_some()
+                || view.prompts.blocks_controls()
+        })
+    }
+
+    pub(crate) fn controller_hint_context(&self) -> crate::controller_hints::HintContext {
+        use crate::controller_hints::HintContext;
+        if let Some(view) = &self.inspection {
+            let paused = view.pause_blocks_options();
+            if view.prompts.visible() || view.game_options.quit_prompt.request().is_some() {
+                return HintContext::Dialog { paused };
+            }
+            if view.auction_visible() {
+                return HintContext::Auction;
+            }
+            if let Some(planning) = &view.planning {
+                return HintContext::BuildPlanner {
+                    grid_step: planning.is_grid_step(),
+                    can_confirm: planning.can_confirm(),
+                    paused,
+                };
+            }
+            if view.adjustment.is_some() {
+                return HintContext::BusinessAdjustment { paused };
+            }
+            if view.options_visible() || view.settings_visible() || view.save_visible() {
+                return HintContext::MainMenu;
+            }
+            if view.strategic {
+                return HintContext::StrategicMap { paused };
+            }
+            return HintContext::CityView {
+                paused,
+                block_selected: view.selected.is_some(),
+            };
+        }
+        if self.menu.is_some() {
+            HintContext::MainMenu
+        } else {
+            HintContext::SplashOrIntro
+        }
     }
 
     /// Finish applying live display settings after `App` has updated `Presenter`
@@ -2997,6 +3079,19 @@ impl Intro {
             &self.renderer,
             &self.frame_target,
         )?;
+        let hints_visible = !self.engine_settings_ui.visible()
+            && self.end_failure.is_none()
+            && crate::controller_hints::ControllerHintsOverlay::should_show(
+                self.controller_hints_mode,
+                self.controller_active,
+            );
+        self.controller_hints_overlay.draw(
+            hints_visible,
+            self.controller_hint_context(),
+            &self.assets.settings_menu,
+            &self.renderer,
+            &self.frame_target,
+        )?;
         let size = presenter.window.inner_size();
         let pointer = presenter.cursor_pointer.get().and_then(|point| {
             crate::cursor::pointer(point, [size.width, size.height], self.frame_layout)
@@ -3046,6 +3141,9 @@ impl Intro {
     /// The active profile's Hardware Cursor option. Off (the default) means the
     /// original's software cursor, drawn in 640x480 UI space.
     pub fn hardware_cursor(&self) -> bool {
+        if self.controller_active {
+            return false;
+        }
         match (&self.inspection, &self.menu) {
             (Some(view), _) => view.settings_menu.gameplay.hardware_cursor,
             (None, Some(menu)) => menu.settings.gameplay.hardware_cursor,

@@ -44,6 +44,8 @@ pub struct PhysicalInput {
     /// The window has input focus. An unfocused window still hears the pointer
     /// sliding over it, but that must never pan its camera from the screen edge.
     focused: bool,
+    /// Active analog gamepad camera axes (zero when idle or no controller used).
+    gamepad_camera: crate::gamepad::CameraAxes,
 }
 
 impl Default for PhysicalInput {
@@ -68,6 +70,7 @@ impl Default for PhysicalInput {
             alt_held: [false; 2],
             wheel_zoom_pending: 0,
             focused: true,
+            gamepad_camera: Default::default(),
         }
     }
 }
@@ -154,6 +157,12 @@ impl PhysicalInput {
         if !enabled {
             self.edge_pan = [false; 4];
         }
+    }
+
+    /// Update live analog camera axes from the gamepad controller.
+    /// Zero axes are a strict no-op, preserving Original parity.
+    pub fn set_gamepad_camera(&mut self, axes: crate::gamepad::CameraAxes) {
+        self.gamepad_camera = axes;
     }
 
     #[cfg(test)]
@@ -378,35 +387,72 @@ impl PhysicalInput {
         invert_vertical: bool,
     ) -> Result<CameraSnapshot, String> {
         let (mut keys, mut buttons, mut delta) = self.snapshot()?;
-        if !self.modern_camera || blocked {
+        if blocked {
             return Ok((keys, buttons, delta));
         }
-        let modern_keys = self.modern_pan_keys(false);
-        if self.modern_pan_steps() > 0 {
-            for (slot, active) in keys.iter_mut().zip(modern_keys) {
-                *slot |= active;
+        if self.modern_camera {
+            let modern_keys = self.modern_pan_keys(false);
+            if self.modern_pan_steps() > 0 {
+                for (slot, active) in keys.iter_mut().zip(modern_keys) {
+                    *slot |= active;
+                }
+            }
+            if buttons == [false, false] && self.middle_button {
+                delta = self.scale_modern_delta(delta);
+                if self.shift_held() {
+                    buttons = [true, true];
+                } else {
+                    buttons = [false, true];
+                }
+            }
+            let wheel_step = self.wheel_zoom_step();
+            if wheel_step != 0 {
+                let zoom_dy = if invert_vertical {
+                    -wheel_step
+                } else {
+                    wheel_step
+                };
+                if buttons == [false, false] {
+                    buttons = [false, true];
+                    delta = [0, zoom_dy];
+                } else if buttons == [false, true] {
+                    delta[1] = delta[1].saturating_add(zoom_dy);
+                }
             }
         }
-        if buttons == [false, false] && self.middle_button {
-            delta = self.scale_modern_delta(delta);
-            if self.shift_held() {
-                buttons = [true, true];
-            } else {
-                buttons = [false, true];
-            }
-        }
-        let wheel_step = self.wheel_zoom_step();
-        if wheel_step != 0 {
+        if !self.gamepad_camera.is_zero() {
+            let gp = self.gamepad_camera;
+            let orbit_dx = (gp.orbit_x * 10.0).round() as i32;
+            let raw_zoom_dy = (-gp.zoom * 12.0).round() as i32;
             let zoom_dy = if invert_vertical {
-                -wheel_step
+                -raw_zoom_dy
             } else {
-                wheel_step
+                raw_zoom_dy
             };
-            if buttons == [false, false] {
-                buttons = [false, true];
-                delta = [0, zoom_dy];
-            } else if buttons == [false, true] {
-                delta[1] = delta[1].saturating_add(zoom_dy);
+            let pan_dx = (gp.pan_x * 9.0).round() as i32;
+            let pan_dy = (-gp.pan_y * 9.0).round() as i32;
+            if orbit_dx != 0 || zoom_dy != 0 {
+                if buttons == [false, false] {
+                    buttons = [false, true];
+                    delta = [orbit_dx, zoom_dy];
+                } else if buttons == [false, true] {
+                    delta[0] = delta[0].saturating_add(orbit_dx);
+                    delta[1] = delta[1].saturating_add(zoom_dy);
+                }
+                // Allow simultaneous directional pan while orbiting or zooming.
+                if gp.pan_x > 0.35 {
+                    keys[0] = true;
+                } else if gp.pan_x < -0.35 {
+                    keys[1] = true;
+                }
+                if gp.pan_y < -0.35 {
+                    keys[2] = true;
+                } else if gp.pan_y > 0.35 {
+                    keys[3] = true;
+                }
+            } else if (pan_dx != 0 || pan_dy != 0) && buttons == [false, false] {
+                buttons = [true, true];
+                delta = [pan_dx, pan_dy];
             }
         }
         Ok((keys, buttons, delta))
@@ -480,6 +526,7 @@ impl PhysicalInput {
         self.delta = [0; 2];
         self.remainder = [0.; 2];
         self.wheel_zoom_pending = 0;
+        self.gamepad_camera = Default::default();
     }
 }
 

@@ -7,9 +7,10 @@
 //! and mouse navigation, saves changes immediately via `render_settings::storage`,
 //! and emits structured `LiveApply` signals for live-reconfigurable settings.
 use crate::{
+    controller_hints::{BadgeTone, draw_button_badge},
     render_settings::{
-        FpsCap, FrameLayout, PostAa, PresentFilter, Preset, RenderScale, RenderSettings, UiFilter,
-        WindowMode, storage,
+        ControllerHintsMode, FpsCap, FrameLayout, PostAa, PresentFilter, Preset, RenderScale,
+        RenderSettings, UiFilter, WindowMode, storage,
     },
     settings_menu::{Assets as SettingsAssets, OverlayFonts},
     ui::Surface,
@@ -71,16 +72,18 @@ pub enum SettingsTab {
     Display,
     Controls,
     Audio,
+    Controller,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 3] = [Self::Display, Self::Controls, Self::Audio];
+    pub const ALL: [Self; 4] = [Self::Display, Self::Controls, Self::Audio, Self::Controller];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Display => "Display",
             Self::Controls => "Controls & Sim",
             Self::Audio => "Audio",
+            Self::Controller => "Controller",
         }
     }
 
@@ -89,6 +92,7 @@ impl SettingsTab {
             Self::Display => 0,
             Self::Controls => 1,
             Self::Audio => 2,
+            Self::Controller => 3,
         }
     }
 
@@ -102,14 +106,16 @@ impl SettingsTab {
             Self::Display => &DISPLAY_ROWS,
             Self::Controls => &CONTROLS_ROWS,
             Self::Audio => &AUDIO_ROWS,
+            Self::Controller => &CONTROLLER_ROWS,
         }
     }
 
     pub fn bounds(self) -> [f32; 4] {
         match self {
-            Self::Display => [40., TAB_TOP, 221., TAB_BOTTOM],
-            Self::Controls => [229., TAB_TOP, 411., TAB_BOTTOM],
-            Self::Audio => [419., TAB_TOP, 600., TAB_BOTTOM],
+            Self::Display => [40., TAB_TOP, 175., TAB_BOTTOM],
+            Self::Controls => [181., TAB_TOP, 317., TAB_BOTTOM],
+            Self::Audio => [323., TAB_TOP, 459., TAB_BOTTOM],
+            Self::Controller => [465., TAB_TOP, 600., TAB_BOTTOM],
         }
     }
 }
@@ -146,6 +152,20 @@ const AUDIO_ROWS: [SettingRow; 4] = [
     SettingRow::MusicVolume,
     SettingRow::SfxVolume,
     SettingRow::AudioMuted,
+];
+
+const CONTROLLER_ROWS: [SettingRow; 5] = [
+    SettingRow::ControllerEnabled,
+    SettingRow::ControllerHints,
+    SettingRow::ControllerCursorSpeed,
+    SettingRow::ControllerCameraSpeed,
+    SettingRow::ControllerMagnetism,
+];
+
+pub const CONTROLLER_HINTS_CHOICES: &[ControllerHintsMode] = &[
+    ControllerHintsMode::Auto,
+    ControllerHintsMode::Always,
+    ControllerHintsMode::Off,
 ];
 
 /// Ordered frame layout options; adding a new `FrameLayout` variant is a 1-line
@@ -257,10 +277,15 @@ pub enum SettingRow {
     MusicVolume,
     SfxVolume,
     AudioMuted,
+    ControllerEnabled,
+    ControllerHints,
+    ControllerCursorSpeed,
+    ControllerCameraSpeed,
+    ControllerMagnetism,
 }
 
 impl SettingRow {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 30] = [
         Self::Preset,
         Self::WindowMode,
         Self::WindowSize,
@@ -286,6 +311,11 @@ impl SettingRow {
         Self::MusicVolume,
         Self::SfxVolume,
         Self::AudioMuted,
+        Self::ControllerEnabled,
+        Self::ControllerHints,
+        Self::ControllerCursorSpeed,
+        Self::ControllerCameraSpeed,
+        Self::ControllerMagnetism,
     ];
 
     pub fn tab(self) -> SettingsTab {
@@ -314,6 +344,11 @@ impl SettingRow {
             Self::MasterVolume | Self::MusicVolume | Self::SfxVolume | Self::AudioMuted => {
                 SettingsTab::Audio
             }
+            Self::ControllerEnabled
+            | Self::ControllerHints
+            | Self::ControllerCursorSpeed
+            | Self::ControllerCameraSpeed
+            | Self::ControllerMagnetism => SettingsTab::Controller,
         }
     }
 
@@ -352,6 +387,11 @@ impl SettingRow {
             Self::MusicVolume => "Music Level",
             Self::SfxVolume => "SFX Level",
             Self::AudioMuted => "Mute Audio (F8)",
+            Self::ControllerEnabled => "Controller Support",
+            Self::ControllerHints => "Button Hints",
+            Self::ControllerCursorSpeed => "Cursor Speed",
+            Self::ControllerCameraSpeed => "Stick Camera Speed",
+            Self::ControllerMagnetism => "Cursor Magnetism",
         }
     }
 
@@ -381,7 +421,12 @@ impl SettingRow {
             | Self::MasterVolume
             | Self::MusicVolume
             | Self::SfxVolume
-            | Self::AudioMuted => ApplyTiming::Live,
+            | Self::AudioMuted
+            | Self::ControllerEnabled
+            | Self::ControllerHints
+            | Self::ControllerCursorSpeed
+            | Self::ControllerCameraSpeed
+            | Self::ControllerMagnetism => ApplyTiming::Live,
         }
     }
 
@@ -441,6 +486,15 @@ impl SettingRow {
             Self::MusicVolume => format!("{}%", settings.music_volume),
             Self::SfxVolume => format!("{}%", settings.sfx_volume),
             Self::AudioMuted => bool_on_off(settings.audio_muted).into(),
+            Self::ControllerEnabled => bool_on_off(settings.controller_enabled).into(),
+            Self::ControllerHints => match settings.controller_hints {
+                ControllerHintsMode::Auto => "Auto".into(),
+                ControllerHintsMode::Always => "Always".into(),
+                ControllerHintsMode::Off => "Off".into(),
+            },
+            Self::ControllerCursorSpeed => format!("{}%", settings.controller_cursor_speed),
+            Self::ControllerCameraSpeed => format!("{}%", settings.controller_camera_speed),
+            Self::ControllerMagnetism => bool_on_off(settings.controller_magnetism).into(),
         }
     }
 
@@ -483,6 +537,17 @@ impl SettingRow {
             Self::MusicVolume => current.music_volume != startup.music_volume,
             Self::SfxVolume => current.sfx_volume != startup.sfx_volume,
             Self::AudioMuted => current.audio_muted != startup.audio_muted,
+            Self::ControllerEnabled => current.controller_enabled != startup.controller_enabled,
+            Self::ControllerHints => current.controller_hints != startup.controller_hints,
+            Self::ControllerCursorSpeed => {
+                current.controller_cursor_speed != startup.controller_cursor_speed
+            }
+            Self::ControllerCameraSpeed => {
+                current.controller_camera_speed != startup.controller_camera_speed
+            }
+            Self::ControllerMagnetism => {
+                current.controller_magnetism != startup.controller_magnetism
+            }
         }
     }
 }
@@ -550,6 +615,11 @@ pub struct LiveApply {
     pub music_volume: Option<u8>,
     pub sfx_volume: Option<u8>,
     pub audio_muted: Option<bool>,
+    pub controller_enabled: Option<bool>,
+    pub controller_hints: Option<ControllerHintsMode>,
+    pub controller_cursor_speed: Option<u8>,
+    pub controller_camera_speed: Option<u8>,
+    pub controller_magnetism: Option<bool>,
     pub needs_next_launch: bool,
 }
 
@@ -559,6 +629,14 @@ impl LiveApply {
             || self.music_volume.is_some()
             || self.sfx_volume.is_some()
             || self.audio_muted.is_some()
+    }
+
+    pub fn controller_changed(&self) -> bool {
+        self.controller_enabled.is_some()
+            || self.controller_hints.is_some()
+            || self.controller_cursor_speed.is_some()
+            || self.controller_camera_speed.is_some()
+            || self.controller_magnetism.is_some()
     }
 
     pub fn has_live_change(&self) -> bool {
@@ -582,6 +660,7 @@ impl LiveApply {
             || self.camera_speed.is_some()
             || self.edge_scroll.is_some()
             || self.audio_mixer_changed()
+            || self.controller_changed()
     }
 }
 
@@ -595,6 +674,8 @@ struct RenderKey {
     save_error: Option<String>,
     saved_notice: bool,
     last_next_launch_only: bool,
+    controller_device: Option<String>,
+    controller_active: bool,
     settings_generation: u64,
 }
 
@@ -613,6 +694,8 @@ pub struct EngineSettingsUi {
     pub save_error: Option<String>,
     saved_notice: bool,
     last_next_launch_only: bool,
+    controller_device: Option<String>,
+    controller_active: bool,
     prepared: Option<(RenderKey, PreparedScene)>,
 }
 
@@ -634,8 +717,28 @@ impl EngineSettingsUi {
             save_error: None,
             saved_notice: false,
             last_next_launch_only: false,
+            controller_device: None,
+            controller_active: false,
             prepared: None,
         }
+    }
+
+    pub fn set_controller_status(&mut self, device: Option<&str>, active: bool) {
+        if self.controller_device.as_deref() != device {
+            self.controller_device = device.map(str::to_owned);
+        }
+        self.controller_active = active;
+    }
+
+    /// Cycle button hint bar visibility from the controller's `R3` shortcut and persist.
+    pub fn toggle_controller_hints(&mut self, store: &storage::Store) -> LiveApply {
+        let before = self.settings.clone();
+        self.settings.controller_hints = match self.settings.controller_hints {
+            ControllerHintsMode::Auto => ControllerHintsMode::Off,
+            ControllerHintsMode::Off => ControllerHintsMode::Always,
+            ControllerHintsMode::Always => ControllerHintsMode::Auto,
+        };
+        self.commit_change(&before, store, false)
     }
 
     pub fn visible(&self) -> bool {
@@ -1010,6 +1113,24 @@ impl EngineSettingsUi {
             SettingRow::AudioMuted => {
                 s.audio_muted = !s.audio_muted;
             }
+            SettingRow::ControllerEnabled => {
+                s.controller_enabled = !s.controller_enabled;
+            }
+            SettingRow::ControllerHints => {
+                s.controller_hints =
+                    cycle_slice(s.controller_hints, CONTROLLER_HINTS_CHOICES, direction);
+            }
+            SettingRow::ControllerCursorSpeed => {
+                s.controller_cursor_speed =
+                    cycle_stepped_u8(s.controller_cursor_speed, CAMERA_SPEED_CHOICES, direction);
+            }
+            SettingRow::ControllerCameraSpeed => {
+                s.controller_camera_speed =
+                    cycle_stepped_u8(s.controller_camera_speed, CAMERA_SPEED_CHOICES, direction);
+            }
+            SettingRow::ControllerMagnetism => {
+                s.controller_magnetism = !s.controller_magnetism;
+            }
         }
         self.commit_change(&before, store, preset_changed)
     }
@@ -1084,6 +1205,18 @@ impl EngineSettingsUi {
             music_volume: (after.music_volume != before.music_volume).then_some(after.music_volume),
             sfx_volume: (after.sfx_volume != before.sfx_volume).then_some(after.sfx_volume),
             audio_muted: (after.audio_muted != before.audio_muted).then_some(after.audio_muted),
+            controller_enabled: (after.controller_enabled != before.controller_enabled)
+                .then_some(after.controller_enabled),
+            controller_hints: (after.controller_hints != before.controller_hints)
+                .then_some(after.controller_hints),
+            controller_cursor_speed: (after.controller_cursor_speed
+                != before.controller_cursor_speed)
+                .then_some(after.controller_cursor_speed),
+            controller_camera_speed: (after.controller_camera_speed
+                != before.controller_camera_speed)
+                .then_some(after.controller_camera_speed),
+            controller_magnetism: (after.controller_magnetism != before.controller_magnetism)
+                .then_some(after.controller_magnetism),
             needs_next_launch: self.needs_next_launch(),
         };
         self.last_next_launch_only =
@@ -1131,6 +1264,8 @@ impl EngineSettingsUi {
             save_error: self.save_error.clone(),
             saved_notice: self.saved_notice,
             last_next_launch_only: self.last_next_launch_only,
+            controller_device: self.controller_device.clone(),
+            controller_active: self.controller_active,
             settings_generation,
         }
     }
@@ -1332,6 +1467,83 @@ impl EngineSettingsUi {
                     },
                 )?;
             }
+            SettingsTab::Controller => {
+                let card = [ROW_LEFT, 212., ROW_RIGHT, 381.];
+                art.rect(card, [0x4c16233a; 4]);
+                draw_border(&mut art, card, 0xff3b5478);
+                // Live device status header strip.
+                art.rect([ROW_LEFT + 1., 213., ROW_RIGHT - 1., 234.], [0x901e2e4a; 4]);
+                art.rect([ROW_LEFT + 1., 234., ROW_RIGHT - 1., 235.], [0xff334966; 4]);
+                let (status_text, status_color) = match &self.controller_device {
+                    Some(name) => (format!("Connected: {name}"), 0xff6ee7b7),
+                    None => (
+                        "No controller detected  -  Connect Xbox / Gamepad via Bluetooth or USB"
+                            .into(),
+                        0xffcbd5e1,
+                    ),
+                };
+                draw_ascii_style9(
+                    &mut small,
+                    fonts.small_tab,
+                    &status_text,
+                    [ROW_LEFT + 8., 215., ROW_RIGHT - 8., 233.],
+                    status_color,
+                )?;
+
+                // Two-column native button reference guide.
+                const LEFT_COL: [(&str, BadgeTone, &str); 6] = [
+                    ("LS", BadgeTone::Neutral, "Move Cursor (Magnetic)"),
+                    ("RS", BadgeTone::Neutral, "Pan City Camera / Scroll"),
+                    ("LB/RB", BadgeTone::Neutral, "Orbit Camera / Tabs"),
+                    ("LT/RT", BadgeTone::Neutral, "Zoom Out / Zoom In"),
+                    ("D-Pad", BadgeTone::Neutral, "Speed / Grid Snap / Nav"),
+                    ("L3/R3", BadgeTone::Neutral, "Center Cursor / Hints"),
+                ];
+                const RIGHT_COL: [(&str, BadgeTone, &str); 6] = [
+                    ("A", BadgeTone::Green, "Select / Click / Bid +"),
+                    ("B", BadgeTone::Red, "Back / Cancel / Pass"),
+                    ("X", BadgeTone::Blue, "Pause / Build / Bid ++"),
+                    ("Y", BadgeTone::Yellow, "City Map / Bid +++"),
+                    ("Start", BadgeTone::Neutral, "Game Options (Esc)"),
+                    ("View", BadgeTone::Neutral, "Engine Settings"),
+                ];
+                for (i, (badge, tone, desc)) in LEFT_COL.iter().enumerate() {
+                    let y = 240. + i as f32 * 22.5;
+                    draw_button_badge(
+                        &mut art,
+                        &mut small,
+                        fonts.small_tab,
+                        [ROW_LEFT + 8., y, ROW_LEFT + 54., y + 17.],
+                        badge,
+                        *tone,
+                    )?;
+                    draw_ascii_left(
+                        &mut small,
+                        fonts.small_tab,
+                        desc,
+                        [ROW_LEFT + 60., y + 2., 314., y + 16.],
+                        0xffe2e8f0,
+                    )?;
+                }
+                for (i, (badge, tone, desc)) in RIGHT_COL.iter().enumerate() {
+                    let y = 240. + i as f32 * 22.5;
+                    draw_button_badge(
+                        &mut art,
+                        &mut small,
+                        fonts.small_tab,
+                        [324., y, 370., y + 17.],
+                        badge,
+                        *tone,
+                    )?;
+                    draw_ascii_left(
+                        &mut small,
+                        fonts.small_tab,
+                        desc,
+                        [376., y + 2., ROW_RIGHT - 8., y + 16.],
+                        0xffe2e8f0,
+                    )?;
+                }
+            }
             SettingsTab::Display => {}
         }
 
@@ -1383,10 +1595,15 @@ impl EngineSettingsUi {
             [pl + 12., 418., pr - 12., 436.],
             status_color,
         )?;
+        let legend = if self.controller_active {
+            "D-Pad: Move / Change   LB/RB: Switch Tab   A: Toggle   B: Close"
+        } else {
+            "Tab: Switch tab   Up/Down: Move   Left/Right/Click: Change   Esc/F10: Close"
+        };
         draw_ascii_style9(
             &mut small,
             fonts.small_tab,
-            "Tab: Switch tab   Up/Down: Move   Left/Right/Click: Change   Esc/F10: Close",
+            legend,
             [pl + 12., 438., pr - 12., 456.],
             0xff94a3b8,
         )?;
@@ -1589,7 +1806,7 @@ mod tests {
         ui.handle_key(KeyAction::Down, &store);
         assert_eq!(ui.selected, 0);
 
-        // Tab cycling switches cleanly Display -> Controls -> Audio -> Display.
+        // Tab cycling switches cleanly Display -> Controls -> Audio -> Controller -> Display.
         ui.handle_key(KeyAction::NextTab, &store);
         assert_eq!(ui.active_tab(), SettingsTab::Controls);
         assert_eq!(ui.selected, 0);
@@ -1597,16 +1814,19 @@ mod tests {
         assert_eq!(ui.active_tab(), SettingsTab::Audio);
         assert_eq!(ui.selected, 0);
         ui.handle_key(KeyAction::NextTab, &store);
+        assert_eq!(ui.active_tab(), SettingsTab::Controller);
+        assert_eq!(ui.selected, 0);
+        ui.handle_key(KeyAction::NextTab, &store);
         assert_eq!(ui.active_tab(), SettingsTab::Display);
         ui.handle_key(KeyAction::PrevTab, &store);
-        assert_eq!(ui.active_tab(), SettingsTab::Audio);
+        assert_eq!(ui.active_tab(), SettingsTab::Controller);
 
-        // Verify every row appears on exactly one tab and covers all 25 settings.
+        // Verify every row appears on exactly one tab and covers all 30 settings.
         let total_tab_rows: usize = SettingsTab::ALL.iter().map(|t| t.rows().len()).sum();
         assert_eq!(total_tab_rows, SettingRow::ALL.len());
-        assert_eq!(SettingRow::ALL.len(), 25);
+        assert_eq!(SettingRow::ALL.len(), 30);
 
-        // Verify exact cycle lengths for every non-preset row across all 3 tabs.
+        // Verify exact cycle lengths for every non-preset row across all 4 tabs.
         for (row, expected_count) in [
             (SettingRow::WindowMode, 2),
             (SettingRow::WindowSize, WINDOW_SIZE_CHOICES.len()),
@@ -1632,6 +1852,17 @@ mod tests {
             (SettingRow::MusicVolume, VOLUME_CHOICES.len()),
             (SettingRow::SfxVolume, VOLUME_CHOICES.len()),
             (SettingRow::AudioMuted, 2),
+            (SettingRow::ControllerEnabled, 2),
+            (SettingRow::ControllerHints, CONTROLLER_HINTS_CHOICES.len()),
+            (
+                SettingRow::ControllerCursorSpeed,
+                CAMERA_SPEED_CHOICES.len(),
+            ),
+            (
+                SettingRow::ControllerCameraSpeed,
+                CAMERA_SPEED_CHOICES.len(),
+            ),
+            (SettingRow::ControllerMagnetism, 2),
         ] {
             ui.settings = RenderSettings::original();
             ui.select_row(row);
@@ -2426,5 +2657,57 @@ mod tests {
         assert_eq!(original.ui_filter, Some(UiFilter::Original));
         assert_eq!(original.texture_overrides, Some(false));
         assert!(!original.needs_next_launch);
+    }
+
+    #[test]
+    fn controller_tab_persists_live_settings_and_preserves_graphics_preset() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-ui-controller-tab");
+        let path = scratch.0.join("config.json");
+        let store = shared_store(&path);
+        let mut ui = EngineSettingsUi::new(RenderSettings::enhanced(), RenderSettings::enhanced());
+        ui.open();
+
+        // All 4 tabs stay within the panel bounds without overlap.
+        let tabs = SettingsTab::ALL;
+        for pair in tabs.windows(2) {
+            assert!(
+                pair[0].bounds()[2] < pair[1].bounds()[0],
+                "{:?} overlaps {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert!(tabs[0].bounds()[0] >= PANEL_BOUNDS[0]);
+        assert!(tabs[3].bounds()[2] <= PANEL_BOUNDS[2]);
+
+        // Controller rows sit cleanly above the Controls Reference Card (y = 212..381).
+        let last_ctrl_row = EngineSettingsUi::row_bounds(SettingsTab::Controller.rows().len() - 1);
+        assert!(last_ctrl_row[3] < 212.0);
+
+        ui.set_tab(SettingsTab::Controller);
+        let hints = ui.cycle_row(SettingRow::ControllerHints, 1, &store);
+        assert_eq!(hints.controller_hints, Some(ControllerHintsMode::Always));
+        assert!(hints.controller_changed());
+        assert_eq!(ui.settings.preset, Preset::Enhanced);
+
+        let cur = ui.cycle_row(SettingRow::ControllerCursorSpeed, 1, &store);
+        assert_eq!(cur.controller_cursor_speed, Some(125));
+        let cam = ui.cycle_row(SettingRow::ControllerCameraSpeed, -1, &store);
+        assert_eq!(cam.controller_camera_speed, Some(75));
+        let mag = ui.cycle_row(SettingRow::ControllerMagnetism, 1, &store);
+        assert_eq!(mag.controller_magnetism, Some(false));
+
+        let reloaded = storage::load(&scratch.0, &path).unwrap();
+        assert_eq!(reloaded.controller_hints, ControllerHintsMode::Always);
+        assert_eq!(reloaded.controller_cursor_speed, 125);
+        assert_eq!(reloaded.controller_camera_speed, 75);
+        assert!(!reloaded.controller_magnetism);
+
+        // Resetting graphics preset preserves controller host preferences.
+        ui.reset_to_original(&store);
+        assert_eq!(ui.settings.controller_hints, ControllerHintsMode::Always);
+        assert_eq!(ui.settings.controller_cursor_speed, 125);
+        assert_eq!(ui.settings.controller_camera_speed, 75);
+        assert!(!ui.settings.controller_magnetism);
     }
 }
